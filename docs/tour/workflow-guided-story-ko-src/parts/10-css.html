@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEM 사진에서 레지스트레이션 오차까지: AffineRANSAC 처리 흐름 3D 투어</title>
+<meta name="description" content="포토마스크의 레지스트레이션 오차를 재는 AffineRANSAC 저장소의 처리 흐름(컨택 검출, 스티칭, 설계 짝짓기, 드리프트 보정, RANSAC 아핀, 오차 보고)을 처리 단계를 쌓은 3D 모델 위에서 한두 문장씩 설명하는 투어.">
+<link rel="icon" href="data:,">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0;background:#07080B}
+:root{color-scheme:dark}
+a{color:#B7ADFF}a:hover{color:#D6D0FF}
+:where(.st-app button, .st-dialog button){font:inherit;cursor:pointer}
+:root{--st-font:'Pretendard','Apple SD Gothic Neo','Malgun Gothic','맑은 고딕','Noto Sans KR','Noto Sans CJK KR',system-ui,-apple-system,'Segoe UI',sans-serif}
+.st-app{position:relative;overflow:hidden;height:100vh;height:100dvh;min-height:560px;background:#07080B;color:#F2F4F8;font-family:var(--st-font);font-size:14px;line-height:1.55;word-break:keep-all;overflow-wrap:break-word}
+.st-app button:hover{filter:brightness(1.15)}
+.st-app button:focus-visible,.st-app summary:focus-visible,.st-dialog button:focus-visible{outline:2px solid #9A8CFF;outline-offset:2px}
+kbd{display:inline-block;min-width:22px;padding:0 6px;border:1px solid #3A414E;border-bottom-width:2px;border-radius:5px;background:#151820;font:600 12px/1.6 var(--st-font);text-align:center;color:#C9CFDA}
+
+/* 3D scene */
+.st-scene{position:absolute;inset:0}
+.lms-root{position:absolute;inset:0;overflow:hidden;background:#0C0E12;font-family:var(--st-font)}
+.lms-root canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.lms-markers{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.lms-marker{position:absolute;left:0;top:0;display:flex;align-items:center;gap:6px;height:40px;margin:-20px 0 0 -13px;padding:0;border:0;background:transparent;color:inherit;pointer-events:auto;visibility:hidden;white-space:nowrap}
+.lms-marker-n{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;font-size:11px;font-weight:600;background:#151820;color:#E8EBF1;border:1px solid #5A6272}
+.lms-marker-label{padding:3px 8px;border-radius:6px;font-size:12.5px;font-weight:500;background:rgba(16,18,23,0.88);color:#C9CFDA;border:1px solid #2B313C}
+.lms-marker.is-sel .lms-marker-n{background:#9A8CFF;color:#0C0E12;border-color:#9A8CFF}
+.lms-marker.is-sel .lms-marker-label{color:#F2F4F8;border-color:rgba(154,140,255,0.75)}
+.lms-marker[data-name="w"]{flex-direction:row-reverse}
+.lms-marker[data-name="n"] .lms-marker-label,.lms-marker[data-name="s"] .lms-marker-label{position:absolute;left:13px;transform:translateX(-50%)}
+.lms-marker[data-name="n"] .lms-marker-label{bottom:37px}
+.lms-marker[data-name="s"] .lms-marker-label{top:37px}
+.lms-marker[data-name="off"] .lms-marker-label{position:absolute;left:32px;opacity:0;pointer-events:none}
+.lms-marker[data-name="off"]:hover,.lms-marker[data-name="off"]:focus-visible{z-index:1}
+.lms-marker[data-name="off"]:hover .lms-marker-label,.lms-marker[data-name="off"]:focus-visible .lms-marker-label{opacity:1}
+.lms-msg{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);padding:10px 16px;border-radius:10px;font-size:13px;background:rgba(16,18,23,0.9);color:#A3ACBA;border:1px solid #262B35}
+.lms-err{max-width:360px;padding:16px 18px;border-radius:12px;font-size:14px}
+
+/* top bar */
+.st-top{position:absolute;left:0;top:0;right:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:14px 18px;pointer-events:none}
+.st-brand{display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:12px;background:rgba(7,8,11,0.74);border:1px solid #1F232B}
+.st-brand-title{font-family:var(--st-font);font-size:15px;font-weight:600}
+.st-brand-count{font-size:12px;color:#A3ACBA;font-variant-numeric:tabular-nums}
+.st-controls{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+.st-pill{display:flex;align-items:center;gap:8px;min-height:44px;border-radius:22px;font-size:13px}
+.st-free{padding:0 14px;border:1px solid #2B313C;background:rgba(7,8,11,0.74);color:#E8EBF1;font-weight:500}
+.st-free[aria-pressed="true"]{border-color:rgba(154,140,255,0.7);background:rgba(154,140,255,0.16)}
+.st-play{padding:0 16px;border:1px solid #2B313C;background:rgba(7,8,11,0.74);color:#E8EBF1;font-weight:500}
+.st-play.is-on{border-color:rgba(154,140,255,0.7);background:rgba(154,140,255,0.16)}
+.st-round{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:22px;border:1px solid #2B313C;background:transparent;color:#E8EBF1}
+.st-restart{background:rgba(7,8,11,0.74)}
+
+/* intro: sits below the top bar, whose height is measured because it wraps on narrow screens */
+.st-hero{position:absolute;left:28px;top:calc(var(--st-top-h, 72px) + 24px);max-width:560px;max-height:calc(100% - var(--st-top-h, 72px) - var(--st-nav-h, 64px) - 40px);overflow-y:auto;display:flex;flex-direction:column;gap:16px;padding:28px;border-radius:18px;background:rgba(7,8,11,0.8);border:1px solid #1F232B}
+.st-hero .st-about-link{align-self:flex-start}
+.st-kicker{font-size:12.5px;font-weight:600;letter-spacing:0.04em;color:#B7ADFF}
+.st-h1{margin:0;font-family:var(--st-font);font-size:42px;line-height:1.18;font-weight:700;letter-spacing:-0.02em}
+.st-intro{margin:0;font-size:16px;line-height:1.75;color:#C9CFDA}
+.st-how{margin:0;padding:0;list-style:none;font-size:14px;line-height:1.75;color:#A3ACBA}
+.st-how li{position:relative;padding-left:15px}
+.st-how li::before{content:'';position:absolute;left:2px;top:0.72em;width:5px;height:5px;border-radius:50%;background:#5A6272}
+.st-hero-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
+.st-begin{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 22px;border-radius:24px;border:0;background:#9A8CFF;color:#07080B;font-size:15px;font-weight:700}
+.st-link{padding:6px 2px;border:0;background:none;color:#B7ADFF;font-size:13.5px;text-decoration:underline;text-decoration-color:rgba(183,173,255,0.45);text-underline-offset:3px}
+
+/* side card: the step's brief. It does not change while the reader moves through the step's beats. */
+.st-card{position:absolute;left:24px;top:calc(var(--st-top-h, 72px) + 6px);width:316px;max-height:calc(100% - var(--st-top-h, 72px) - var(--st-nav-h, 64px) - 22px);overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:16px 20px 14px;border-radius:18px;background:rgba(9,10,14,0.9);border:1px solid #1F232B;scrollbar-width:thin;scrollbar-color:#3A414E transparent}
+.st-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.st-group{font-size:13px;font-weight:600;color:#B7ADFF}
+.st-num{font-size:12.5px;color:#8E97A6;font-variant-numeric:tabular-nums;white-space:nowrap}
+.st-title{margin:-3px 0 0;font-family:var(--st-font);font-size:20.5px;line-height:1.4;font-weight:700;letter-spacing:-0.01em}
+.st-brief{margin:0;font-size:14.5px;line-height:1.75;color:#C9CFDA}
+.st-terms{display:flex;flex-direction:column;gap:5px;margin:2px 0 0;padding:10px 12px;border-radius:10px;background:rgba(154,140,255,0.07);border:1px solid rgba(154,140,255,0.18)}
+.st-terms-h{margin:0;font-size:11.5px;font-weight:600;color:#8E97A6}
+.st-terms div{font-size:13px;line-height:1.6}
+.st-terms dt{display:inline;font-weight:700;color:#D6D0FF}
+.st-terms dt::after{content:' — ';font-weight:400;color:#5A6272}
+.st-terms dd{display:inline;margin:0;color:#C9CFDA}
+.st-illus{margin:0;font-size:12px;line-height:1.5;color:#7F8898}
+.st-guide{align-self:flex-start;display:flex;align-items:center;gap:6px;min-height:40px;padding:0 14px 0 16px;border-radius:20px;border:0;background:#9A8CFF;color:#07080B;font-size:14px;font-weight:700}
+.st-guide[hidden]{display:none}
+.st-more{margin:0;padding-top:2px;border-top:1px solid #1F232B}
+.st-more summary{display:flex;align-items:center;gap:9px;min-height:40px;cursor:pointer;list-style:none;font-size:13.5px;font-weight:600;color:#B7ADFF}
+.st-more summary::-webkit-details-marker{display:none}
+.st-more summary::before{content:'';width:6px;height:6px;margin-left:3px;border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:rotate(-45deg);transition:transform 0.2s}
+.st-more[open] summary::before{transform:rotate(45deg)}
+.st-more > :not(summary){margin-top:9px}
+.st-more-text{display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.75;color:#C9CFDA}
+.st-more-text p,.st-more-text ul{margin:0}
+.st-more-text ul{padding-left:18px}
+.st-src{margin:0;font-size:12px;line-height:1.6;color:#7F8898}
+.st-src a{color:#A9A0F0;text-decoration-color:rgba(169,160,240,0.4);text-underline-offset:2px}
+.st-src a:hover{color:#D6D0FF}
+.st-about-link{padding:0;border:0;background:none;color:#B7ADFF;font-size:13px;text-decoration:underline;text-decoration-color:rgba(183,173,255,0.45);text-underline-offset:3px}
+.st-more-links{display:flex;flex-wrap:wrap;gap:4px 16px;padding-bottom:4px}
+
+/* the note: the beat's sentence (and a close-up when the 3D model cannot show the idea), placed in
+   the 3D view beside the part it describes, with the controls right under the text. A leader line
+   ties it to that part and follows the part while it moves; the note itself stays still. */
+.st-leader{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.st-leader-line{fill:none;stroke:#B7ADFF;stroke-width:1.4;opacity:0.9}
+.st-leader-ring{fill:none;stroke:#B7ADFF;stroke-width:1.3;opacity:0.6}
+.st-leader-dot{fill:#E6E1FF}
+.st-note{position:absolute;left:0;top:0;width:var(--st-note-w, 352px);display:flex;flex-direction:column;gap:9px;padding:13px 15px 9px;border-radius:15px;background:rgba(11,12,17,0.94);border:1px solid rgba(154,140,255,0.55);box-shadow:0 10px 34px rgba(0,0,0,0.5)}
+.st-note.is-in{animation:st-in 0.4s ease-out}
+@keyframes st-in{from{opacity:0}to{opacity:1}}
+.st-fig{display:flex;flex-direction:column;gap:4px;margin:0}
+.st-mech{display:block;width:100%;aspect-ratio:300/170;border-radius:9px;background:#0C0E13;border:1px solid #1F232B}
+.st-say{margin:0;font-size:16px;line-height:1.72;color:#E3E6EC}
+.st-say strong{font-weight:700;color:#D6D0FF}
+/* the one phrase of the beat to hold on to */
+.st-say mark.st-key{padding:0 1px;border-radius:2px;background:none;color:#FFFFFF;font-weight:600;box-shadow:inset 0 -0.42em rgba(154,140,255,0.32);-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.st-say .nw{white-space:nowrap}
+/* the way back to the chapter the reader left by clicking a part of the model */
+.st-back{align-self:flex-start;display:flex;align-items:center;gap:6px;min-height:30px;margin:-3px 0 -2px;padding:0 12px 0 9px;border-radius:15px;border:1px solid rgba(154,140,255,0.5);background:rgba(154,140,255,0.12);color:#D6D0FF;font-size:12.5px;font-weight:600;white-space:nowrap}
+.st-note-nav{display:flex;align-items:center;gap:6px;margin:0 -5px;padding-top:2px}
+.st-dots{flex:1;display:flex;justify-content:center;gap:0;min-width:0}
+.st-dot{flex:1 1 0;min-width:10px;max-width:22px;display:flex;align-items:center;justify-content:center;height:36px;padding:0;border:0;background:transparent}
+.st-dot::before{content:'';display:block;width:min(8px, calc(100% - 2px));height:8px;border-radius:4px;background:#3A414E;transition:width 0.2s,background 0.2s}
+.st-dot[data-past]::before{background:rgba(154,140,255,0.5)}
+.st-dot[aria-pressed="true"]::before{width:min(20px, calc(100% - 2px));background:#9A8CFF}
+/* the part of the model under the pointer: its chapter, and what a click does */
+.st-tip{position:absolute;left:0;top:0;z-index:4;pointer-events:none;padding:6px 11px 7px;border-radius:9px;background:rgba(12,14,18,0.95);border:1px solid #3A414E;box-shadow:0 6px 20px rgba(0,0,0,0.45);white-space:nowrap}
+.st-tip-name{display:block;font-size:13px;font-weight:700;color:#F2F4F8}
+.st-tip-hint{display:block;font-size:12px;color:#A3ACBA}
+.st-mini{flex:none;display:flex;align-items:center;justify-content:center;width:40px;height:40px;padding:0;border-radius:20px;border:1px solid #2B313C;background:transparent;color:#C9CFDA}
+.st-mini:disabled{opacity:0.35;cursor:default}
+.st-next{flex:none;display:flex;align-items:center;gap:6px;min-height:40px;padding:0 14px 0 16px;border-radius:20px;border:0;background:#9A8CFF;color:#07080B;font-size:14px;font-weight:700;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.st-note.is-in{animation:none}}
+/* the deep dive a beat offers: quieter than 다음, between the sentence and the controls; what it explains
+   and how many beats it has, and once seen, a way to see it again */
+.st-deep{display:flex;align-items:center;gap:9px;width:100%;min-height:46px;margin:1px 0 0;padding:6px 12px 6px 10px;border-radius:10px;border:1px solid rgba(154,140,255,0.42);background:rgba(154,140,255,0.09);color:#D6D0FF;text-align:left}
+.st-deep svg{flex:none;color:#B7ADFF}
+.st-deep-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;line-height:1.3}
+.st-deep-tag{font-size:11.5px;font-weight:700;letter-spacing:0.02em;color:#B7ADFF}
+.st-deep-label{font-size:14px;font-weight:600;color:#F2F4F8}
+.st-deep-n{flex:none;font-size:12px;color:#98A2B3;white-space:nowrap}
+.st-deep.is-seen{border-style:dashed;background:transparent}
+/* inside a deep dive the note and the card say so; the button above the note leads out of it */
+.st-note.is-deep{border-color:rgba(183,173,255,0.9);box-shadow:0 10px 34px rgba(0,0,0,0.5),inset 3px 0 0 rgba(154,140,255,0.85)}
+.st-card.is-deep{border-color:rgba(154,140,255,0.42)}
+.st-card.is-deep .st-group{color:#D6D0FF}
+.st-back.is-ret{background:rgba(154,140,255,0.2);border-color:rgba(183,173,255,0.7)}
+/* in the sheet the way out of a deep dive sits in the card's top row, in place of the chapter count */
+.st-card.has-back .st-card-head{align-items:center}
+.st-card.has-back .st-num{display:none}
+.st-card-head .st-back{flex:none;align-self:center;min-height:28px;margin:-4px 0}
+.st-card-head .st-back-to{display:none}
+
+/* names and values pinned to the 3D model */
+.st-plabels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.st-plabel{position:absolute;left:0;top:0;width:0;height:0;visibility:hidden}
+.st-plabel::after{content:'';position:absolute;left:-2.5px;top:-2.5px;width:5px;height:5px;border-radius:50%;background:#E8EBF1;box-shadow:0 0 0 1.5px rgba(7,8,11,0.8)}
+.st-plabel::before{content:'';position:absolute;background:rgba(232,235,241,0.55)}
+.st-plabel[data-side="n"]::before{left:-0.5px;top:-12px;width:1px;height:10px}
+.st-plabel[data-side="s"]::before{left:-0.5px;top:2px;width:1px;height:10px}
+.st-plabel[data-side="e"]::before{left:2px;top:-0.5px;width:10px;height:1px}
+.st-plabel[data-side="w"]::before{left:-12px;top:-0.5px;width:10px;height:1px}
+.st-plabel-t{position:absolute;padding:2px 8px;border-radius:6px;font-size:13px;line-height:1.45;font-weight:600;white-space:nowrap;background:rgba(12,14,18,0.9);color:#E1E5EC;border:1px solid #333A47}
+.st-plabel[data-side="n"] .st-plabel-t{left:0;bottom:12px;transform:translateX(-50%)}
+.st-plabel[data-side="s"] .st-plabel-t{left:0;top:12px;transform:translateX(-50%)}
+.st-plabel[data-side="e"] .st-plabel-t{left:12px;top:0;transform:translateY(-50%)}
+.st-plabel[data-side="w"] .st-plabel-t{right:12px;top:0;transform:translateY(-50%)}
+/* a value: no dot, the number itself is the mark */
+.st-plabel.is-num::after,.st-plabel.is-num::before,.st-plabel.is-tok::after,.st-plabel.is-tok::before{display:none}
+/* values and token names sit in rows, one per column or bar: narrow sides keep neighbours apart on a laptop */
+.st-plabel.is-num .st-plabel-t,.st-plabel.is-tok .st-plabel-t{padding:2px 5px}
+.st-plabel.is-num .st-plabel-t{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;color:#F2F4F8}
+/* token numbers: identifiers, not quantities, and up to six digits under tiles set close together */
+.st-plabel.is-id .st-plabel-t{font-size:12px;font-weight:600;padding:2px 4px;color:#C9CED8}
+.st-plabel.is-num[data-side="n"] .st-plabel-t{bottom:4px}
+.st-plabel.is-num[data-side="s"] .st-plabel-t{top:4px}
+.st-plabel.is-tok .st-plabel-t{font-size:12.5px;font-weight:600;color:#A3ACBA;background:rgba(12,14,18,0.7);border-color:transparent}
+/* a bar's label: the token's name, smaller, over its value */
+.st-plabel.is-bar .st-plabel-t{white-space:pre;text-align:center;line-height:1.3;padding:3px 6px}
+.st-plabel.is-bar .st-plabel-t::first-line{font-size:12px;font-weight:600;color:#A3ACBA}
+.st-plabel.is-bar.is-hot .st-plabel-t::first-line{color:#3A3366}
+/* a name written on two lines */
+.st-plabel.is-wrap .st-plabel-t{white-space:pre;line-height:1.4}
+.st-plabel.is-tok[data-side="s"] .st-plabel-t{top:4px}
+.st-plabel.is-hot .st-plabel-t{color:#0C0E12;background:#B7ADFF;border-color:#B7ADFF}
+.st-plabel.is-att .st-plabel-t{color:#8FD3FF;border-color:rgba(143,211,255,0.5)}
+.st-plabel.is-mlp .st-plabel-t{color:#F2A65A;border-color:rgba(242,166,90,0.5)}
+.st-plabel.is-q .st-plabel-t{color:#FF9BCB;border-color:rgba(255,155,203,0.5)}
+.st-plabel.is-k .st-plabel-t{color:#6CC8FF;border-color:rgba(108,200,255,0.5)}
+.st-plabel.is-v .st-plabel-t{color:#7FE0B0;border-color:rgba(127,224,176,0.5)}
+.st-plabel.is-gold .st-plabel-t{color:#F6E3B8;border-color:rgba(230,188,106,0.6)}
+.st-plabel.is-loss .st-plabel-t{color:#FFB08F;border-color:rgba(255,138,92,0.5)}
+.st-plabel.is-bad .st-plabel-t{color:#FF9B9B;border-color:rgba(255,107,107,0.6)}
+.st-plabel.is-f0 .st-plabel-t{color:#C9C0FF;border-color:rgba(169,155,255,0.5)}
+.st-plabel.is-f1 .st-plabel-t{color:#8FD3FF;border-color:rgba(143,211,255,0.5)}
+.st-plabel.is-f2 .st-plabel-t{color:#F2A65A;border-color:rgba(242,166,90,0.5)}
+.st-plabel.is-c0 .st-plabel-t{color:#C9C0FF}
+.st-plabel.is-c1 .st-plabel-t{color:#9FE2FF}
+.st-plabel.is-c2 .st-plabel-t{color:#9FEBC6}
+.st-plabel.is-c3 .st-plabel-t{color:#F6D38C}
+.st-plabel.is-h0 .st-plabel-t{color:#7FE0B0;border-color:rgba(127,224,176,0.5)}
+.st-plabel.is-h1 .st-plabel-t{color:#7FD8FF;border-color:rgba(127,216,255,0.5)}
+.st-plabel.is-h2 .st-plabel-t{color:#C9BBFF;border-color:rgba(185,166,255,0.5)}
+.st-plabel.is-h3 .st-plabel-t{color:#FF9BCB;border-color:rgba(255,155,203,0.5)}
+.st-plabel.is-dim .st-plabel-t{opacity:0.42}
+/* a candidate a cut (top-k, top-p) left out */
+.st-plabel.is-cut .st-plabel-t{color:#98A2B3;background:rgba(12,14,18,0.7);border-style:dashed}
+.st-plabel.is-cat::after,.st-plabel.is-cat::before{display:none}
+.st-plabel.is-cat .st-plabel-t{font-size:13.5px;font-weight:700;letter-spacing:0.02em;background:rgba(12,14,18,0.55);border:1px dashed currentColor}
+/* values, token names and group names sit 4px from their point on every side (the story places them so) */
+.st-plabel.is-num[data-side="e"] .st-plabel-t,.st-plabel.is-tok[data-side="e"] .st-plabel-t,.st-plabel.is-cat[data-side="e"] .st-plabel-t{left:4px}
+.st-plabel.is-num[data-side="w"] .st-plabel-t,.st-plabel.is-tok[data-side="w"] .st-plabel-t,.st-plabel.is-cat[data-side="w"] .st-plabel-t{right:4px}
+.st-plabel.is-tok[data-side="n"] .st-plabel-t,.st-plabel.is-cat[data-side="n"] .st-plabel-t{bottom:4px}
+.st-plabel.is-cat[data-side="s"] .st-plabel-t{top:4px}
+
+/* bottom strip: one button per chapter in the order of the model's parts, bottom to top, each as wide
+   as the chapter is long, with a track that fills as its beats pass */
+.st-nav{position:absolute;left:0;right:0;bottom:0;padding:6px 16px 8px;background:rgba(7,8,11,0.9);border-top:1px solid #1A1D24}
+.st-parts{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#3A414E transparent}
+.st-chap{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 5px;min-width:max-content;padding:5px 2px 6px;border:0;background:transparent;color:#8E97A6;font-size:12.5px;font-weight:500;white-space:nowrap;text-align:left}
+.st-chap-n{font-size:11px;color:#5A6272;font-variant-numeric:tabular-nums}
+.st-chap[aria-current]{color:#F2F4F8}
+.st-chap[aria-current] .st-chap-n{color:#B7ADFF}
+.st-track{display:block;flex:1 0 100%;height:4px;margin-top:6px;border-radius:2px;background:#2A2F3B;overflow:hidden}
+.st-chap[aria-current] .st-track{height:6px;margin-top:5px;border-radius:3px;background:#3A3F55}
+.st-fill{display:block;width:0;height:100%;background:#9A8CFF}
+
+/* dialogs */
+.st-dialog{width:min(760px,calc(100% - 24px));max-height:calc(100% - 48px);padding:0;border:1px solid #2B313C;border-radius:16px;background:#0D0F14;color:#E8EBF1;font-family:var(--st-font);word-break:keep-all;overflow-wrap:break-word;scrollbar-width:thin;scrollbar-color:#3A414E transparent}
+.st-dialog::backdrop{background:rgba(4,5,8,0.72)}
+.st-dialog-in{padding:24px 28px 28px;font-size:14.5px;line-height:1.7}
+.st-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.st-dialog h2{margin:0;font-size:22px;line-height:1.3}
+.st-dialog h3{margin:22px 0 6px;font-size:15.5px;color:#C9C2FF}
+.st-dialog h3 small{font-weight:400;color:#8E97A6}
+.st-dialog p{margin:10px 0 0;color:#C9CFDA}
+.st-dialog ul,.st-dialog ol{margin:6px 0 0;padding-left:20px;color:#C9CFDA}
+.st-dialog li{margin:3px 0}
+.st-dialog ol{font-size:13px}
+.st-dialog a{overflow-wrap:anywhere}
+.st-close{flex:none;width:40px;height:40px;border-radius:20px;border:1px solid #2B313C;background:transparent;color:#E8EBF1;font-size:20px;line-height:1}
+.st-tbl-wrap{margin-top:10px;overflow-x:auto}
+.st-tbl{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+.st-tbl th,.st-tbl td{padding:7px 10px;border-bottom:1px solid #1F232B;text-align:left;white-space:nowrap}
+.st-tbl th:first-child,.st-tbl td:first-child{text-align:left}
+.st-tbl thead th{font-weight:600;color:#8E97A6;font-size:12.5px}
+.st-tbl small{color:#8E97A6}
+.st-gloss{margin:8px 0 0}
+.st-gloss div{padding:8px 0;border-bottom:1px solid #1F232B}
+.st-gloss dt{font-weight:700;color:#F2F4F8}
+.st-gloss dt button{margin-left:8px;padding:0;border:0;background:none;font-size:12px;font-weight:400;color:#B7ADFF;text-decoration:underline;text-underline-offset:2px}
+.st-gloss dd{margin:2px 0 0;color:#C9CFDA}
+
+/* camera tools: zoom in, zoom out, back to the guided view, and the name toggle */
+.st-tools{position:absolute;right:18px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:6px;padding:5px;border-radius:26px;background:rgba(7,8,11,0.74);border:1px solid #1F232B}
+.st-tool{display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border-radius:22px;border:1px solid transparent;background:transparent;color:#E8EBF1}
+.st-tool[aria-pressed="true"]{background:rgba(154,140,255,0.16);border-color:rgba(154,140,255,0.55);color:#D6D0FF}
+.st-tool-sep{height:1px;margin:2px 8px;background:#262B35}
+
+/* static text version: shown without JavaScript and in print */
+.st-static{display:none;max-width:780px;margin:0 auto;padding:32px 20px 60px;font-family:var(--st-font);font-size:16px;line-height:1.8;color:#E8EBF1;word-break:keep-all}
+.st-static h1{font-size:30px;line-height:1.3}
+.st-static h2{margin-top:36px;padding-bottom:6px;border-bottom:1px solid #2B313C;font-size:21px}
+.st-static h3{margin:24px 0 0;font-size:17.5px}
+.st-static p{margin:8px 0 0}
+.st-static ol{margin:8px 0 0;padding-left:24px}
+.st-static dl{margin:8px 0 0;padding:8px 14px;border-left:3px solid #2B313C}
+.st-static dt{display:inline;font-weight:700}
+.st-static dt::after{content:' — '}
+.st-static dd{display:inline;margin:0}
+.st-static dd::after{content:'';display:block}
+.st-static .sx-more,.st-static .sx-src{font-size:14.5px;color:#A3ACBA}
+.st-static mark{background:none;color:inherit;font-weight:700}
+.st-static .sx-deep{margin:16px 0 0;padding:2px 0 4px 16px;border-left:3px solid #4A4380}
+.st-static .sx-deep-tag{margin:0;font-size:13px;font-weight:700;color:#B7ADFF}
+.st-static h4{margin:2px 0 0;font-size:16px}
+.st-static table{margin-top:10px;border-collapse:collapse;font-size:14.5px}
+.st-static th,.st-static td{padding:5px 12px 5px 0;border-bottom:1px solid #2B313C;text-align:left}
+
+/* Narrow or short windows ("sheet"): the card sits under the 3D view and carries the note, so the
+   sentence and its controls stay in one place. The story sets .is-sheet from the window size.
+   A landscape window under 1100 px (a tablet held sideways) adds .is-side: the card, still carrying
+   the note, keeps its laptop place at the left and the tools theirs at the right, and the model gets
+   the space between them instead of a strip above a sheet. */
+.is-sheet:not(.is-side) .st-tools{top:calc(var(--st-top-h, 72px) + 2px);right:10px;transform:none;flex-direction:row;gap:2px;padding:3px}
+.is-sheet:not(.is-side) .st-tool{width:40px;height:40px}
+.is-sheet:not(.is-side) .st-tool-sep{width:1px;height:auto;margin:8px 2px}
+.is-sheet:not(.is-side).is-hero .st-tools{display:none}
+.is-sheet:not(.is-side) .st-card{left:10px;right:10px;top:auto;bottom:calc(var(--st-nav-h, 64px) + 8px);width:auto;max-height:min(46%, calc(100% - var(--st-top-h, 72px) - var(--st-nav-h, 64px) - 190px));gap:8px;padding:12px 16px 12px}
+/* a landscape sheet: under half the height, so that the model above it is not a thin strip (the sheet
+   scrolls; the beat's sentence and its controls are at its top) */
+@media (min-aspect-ratio:1/1) and (min-height:640px){
+.is-sheet:not(.is-side) .st-card{max-height:min(44%, calc(100% - var(--st-top-h, 72px) - var(--st-nav-h, 64px) - 240px))}
+}
+.is-sheet.is-side .st-note-nav{bottom:-14px;margin:0 -20px;padding:8px 16px 10px}
+.is-sheet .st-title{font-size:17px;margin-top:-2px}
+/* 자유 탐색 on a small screen: the sheet keeps the step's name and the button back to its explanation */
+.is-sheet.is-peek .st-card > :not(.st-card-head):not(.st-title):not(.st-guide){display:none}
+.is-sheet .st-note{position:static;width:auto;padding:0;border:0;border-radius:0;background:none;box-shadow:none;gap:8px}
+.is-sheet .st-note.is-in{animation:none}
+.is-sheet .st-say{font-size:15.5px;line-height:1.7}
+.is-sheet .st-note-nav{position:sticky;bottom:-12px;margin:0 -16px;padding:8px 12px 10px;background:linear-gradient(rgba(10,11,15,0.6),#0A0B0F 40%)}
+.is-sheet .st-mech{max-width:420px;align-self:center}
+.is-sheet .st-brief{font-size:14px;line-height:1.7;color:#A3ACBA}
+.is-sheet .st-h1{font-size:30px}
+.is-sheet .st-intro{font-size:15px}
+.is-sheet:not(.is-side) .st-hero{left:12px;right:12px;top:calc(var(--st-top-h, 72px) + 4px);padding:20px;gap:14px}
+/* a phone: the sentence before its picture, so that the sentence is never under the controls that stay
+   at the sheet's bottom; the picture follows it as the sheet scrolls */
+@media (max-width:699px){
+.is-sheet:not(.is-side) .st-say{order:1}
+.is-sheet:not(.is-side) .st-fig{order:2}
+.is-sheet:not(.is-side) .st-deep{order:3}
+.is-sheet:not(.is-side) .st-note-nav{order:4}
+}
+@media (min-width:700px){
+.is-sheet:not(.is-side) .st-note.has-pic{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);grid-template-areas:"back back" "fig say" "fig deep" "fig nav";column-gap:16px;align-items:start}
+.is-sheet:not(.is-side) .st-note.has-pic .st-back{grid-area:back;justify-self:start}
+.is-sheet:not(.is-side) .st-note.has-pic .st-fig{grid-area:fig}
+.is-sheet:not(.is-side) .st-note.has-pic .st-say{grid-area:say}
+.is-sheet:not(.is-side) .st-note.has-pic .st-deep{grid-area:deep}
+.is-sheet:not(.is-side) .st-note.has-pic .st-note-nav{grid-area:nav;align-self:end}
+}
+@media (max-width:860px){
+.st-dialog-in{padding:18px 18px 22px}
+}
+
+@media print{
+html,body{background:#fff}
+.st-app,.st-dialog{display:none !important}
+.st-static{display:block !important;max-width:none;padding:0;color:#111}
+.st-static .sx-more,.st-static .sx-src{color:#444}
+.st-static h2,.st-static dl,.st-static th,.st-static td,.st-static .sx-deep{border-color:#999}
+.st-static .sx-deep-tag{color:#444}
+.st-static a{color:#111}
+.sx-step{break-inside:avoid}
+}
+</style>
+<noscript><style>.st-app{display:none !important}.st-static{display:block !important}</style></noscript>
