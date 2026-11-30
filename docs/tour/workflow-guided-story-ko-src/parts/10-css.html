@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SEM 사진에서 레지스트레이션 오차까지: AffineRANSAC 처리 흐름 3D 투어</title>
-<meta name="description" content="포토마스크의 레지스트레이션 오차를 재는 AffineRANSAC 저장소의 처리 흐름(컨택 검출, 스티칭, 설계 짝짓기, 드리프트 보정, RANSAC 아핀, 오차 보고)을 처리 단계를 쌓은 3D 모델 위에서 한두 문장씩 설명하는 투어.">
+<title>SEM 이미지로 마스크 패턴의 위치 오차를 측정하는 과정: AffineRANSAC 3D 투어</title>
+<meta name="description" content="포토마스크의 레지스트레이션 오차를 구하는 AffineRANSAC 저장소의 측정 과정(컨택홀 중심 찾기, 스티칭, 설계와 비교, 드리프트 보정, RANSAC 아핀, 결과)을 3D 모델 위에서 단계별로 설명하는 투어.">
 <link rel="icon" href="data:,">
 <style>
 *,*::before,*::after{box-sizing:border-box}
@@ -59,6 +59,11 @@ kbd{display:inline-block;min-width:22px;padding:0 6px;border:1px solid #3A414E;b
 .st-kicker{font-size:12.5px;font-weight:600;letter-spacing:0.04em;color:#B7ADFF}
 .st-h1{margin:0;font-family:var(--st-font);font-size:42px;line-height:1.18;font-weight:700;letter-spacing:-0.02em}
 .st-intro{margin:0;font-size:16px;line-height:1.75;color:#C9CFDA}
+/* the five parts of the workflow, in order, as chips joined by arrows */
+.st-flow{display:flex;flex-wrap:wrap;gap:6px 0;margin:0;padding:0;list-style:none;counter-reset:flow}
+.st-flow li{display:flex;align-items:center;padding:4px 9px;border-radius:8px;border:1px solid #2B313C;background:rgba(154,140,255,0.07);font-size:12.5px;font-weight:600;color:#D5DAE3;white-space:nowrap}
+.st-flow li:not(:last-child){margin-right:19px;position:relative}
+.st-flow li:not(:last-child)::after{content:'';position:absolute;right:-13px;top:50%;width:5px;height:5px;margin-top:-3.5px;border-right:1.6px solid #5A6272;border-top:1.6px solid #5A6272;transform:rotate(45deg)}
 .st-how{margin:0;padding:0;list-style:none;font-size:14px;line-height:1.75;color:#A3ACBA}
 .st-how li{position:relative;padding-left:15px}
 .st-how li::before{content:'';position:absolute;left:2px;top:0.72em;width:5px;height:5px;border-radius:50%;background:#5A6272}
@@ -73,6 +78,13 @@ kbd{display:inline-block;min-width:22px;padding:0 6px;border:1px solid #3A414E;b
 .st-num{font-size:12.5px;color:#8E97A6;font-variant-numeric:tabular-nums;white-space:nowrap}
 .st-title{margin:-3px 0 0;font-family:var(--st-font);font-size:20.5px;line-height:1.4;font-weight:700;letter-spacing:-0.01em}
 .st-brief{margin:0;font-size:14.5px;line-height:1.75;color:#C9CFDA}
+/* what goes into the step and what comes out of it */
+.st-io{display:flex;flex-direction:column;gap:0;margin:1px 0 0;border-radius:10px;border:1px solid #262B35;background:rgba(255,255,255,0.025);overflow:hidden}
+.st-io div{display:flex;gap:10px;align-items:baseline;padding:7px 12px;font-size:13px;line-height:1.55}
+.st-io div + div{border-top:1px solid #262B35}
+.st-io dt{flex:none;width:28px;font-size:11.5px;font-weight:700;color:#8E97A6}
+.st-io div + div dt{color:#7FE0B0}
+.st-io dd{margin:0;color:#D5DAE3}
 .st-terms{display:flex;flex-direction:column;gap:5px;margin:2px 0 0;padding:10px 12px;border-radius:10px;background:rgba(154,140,255,0.07);border:1px solid rgba(154,140,255,0.18)}
 .st-terms-h{margin:0;font-size:11.5px;font-weight:600;color:#8E97A6}
 .st-terms div{font-size:13px;line-height:1.6}
@@ -217,6 +229,10 @@ kbd{display:inline-block;min-width:22px;padding:0 6px;border:1px solid #3A414E;b
 .st-nav{position:absolute;left:0;right:0;bottom:0;padding:6px 16px 8px;background:rgba(7,8,11,0.9);border-top:1px solid #1A1D24}
 .st-parts{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#3A414E transparent}
 .st-chap{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 5px;min-width:max-content;padding:5px 2px 6px;border:0;background:transparent;color:#8E97A6;font-size:12.5px;font-weight:500;white-space:nowrap;text-align:left}
+/* the group's name above its first chapter; the other chapters keep the row empty, so that all line up */
+.st-chap-g{display:block;flex:1 0 100%;height:15px;margin-bottom:1px;font-size:10.5px;font-weight:700;letter-spacing:0.02em;color:#6F7888;overflow:visible}
+.st-chap.is-first{margin-left:8px}
+.st-chap.is-first:first-child{margin-left:0}
 .st-chap-n{font-size:11px;color:#5A6272;font-variant-numeric:tabular-nums}
 .st-chap[aria-current]{color:#F2F4F8}
 .st-chap[aria-current] .st-chap-n{color:#B7ADFF}

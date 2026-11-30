@@ -35,9 +35,9 @@ try {
   process.exit(1);
 }
 
-// The content parts (2x-*.js: the text, the deep dives, the running example) are plain data and pure
-// helpers, so they can be evaluated here.
-const contentSrc = names.filter((f) => /^2\d-.*\.js$/.test(f)).map((f) => readFileSync(join(partsDir, f), 'utf8')).join('\n');
+// The content parts (18-data.js: the running example, whose numbers the text quotes; 2x-*.js: the text and
+// the deep dives) are plain data and pure helpers, so they can be evaluated here.
+const contentSrc = names.filter((f) => /^(18|2\d)-.*\.js$/.test(f)).map((f) => readFileSync(join(partsDir, f), 'utf8')).join('\n');
 const content = vm.runInNewContext('(function () {' + contentSrc +
   '\nreturn { G: G, CHAPTERS: CHAPTERS, DEEP: DEEP, PARTS: PARTS, SOURCES: SOURCES, FLOWS: FLOWS };})()');
 const { CHAPTERS, DEEP, PARTS, SOURCES, FLOWS } = content;
@@ -82,6 +82,7 @@ STEPS.forEach((s) => {
   if (dive && (!s.label || !s.short)) problems.push(s.id + ': a deep dive needs a label and a short name');
   (s.src || []).forEach((k) => { if (!SOURCES[k]) problems.push(s.id + ': unknown source ' + k); });
   if (!s.beats || !s.beats.length) problems.push(s.id + ': no beats');
+  if (!dive && s.io !== null && !(Array.isArray(s.io) && s.io.length === 2 && s.io[0] && s.io[1])) problems.push(s.id + ': io must be [what goes in, what comes out] or null');
   (s.beats || []).forEach((b, i) => {
     const where = s.id + ' beat ' + (i + 1);
     if (b.deep) {
@@ -160,7 +161,9 @@ content.G.forEach((g) => {
   if (!steps.length) return;
   html += '<section class="sx-part">\n<h2>' + esc(g) + '</h2>\n';
   steps.forEach((s) => {
-    html += '<article class="sx-step">\n<h3>' + s.n + '. ' + esc(s.name) + '</h3>\n<p>' + rich(s.brief) + '</p>\n' + body(s);
+    html += '<article class="sx-step">\n<h3>' + s.n + '. ' + esc(s.name) + '</h3>\n<p>' + rich(s.brief) + '</p>\n';
+    if (s.io) html += '<p class="sx-io"><strong>입력</strong> ' + esc(s.io[0]) + ' → <strong>결과</strong> ' + esc(s.io[1]) + '</p>\n';
+    html += body(s);
     DEEP.filter((d) => d.parent === s.id).forEach((d) => {
       html += '<section class="sx-deep">\n<p class="sx-deep-tag">더 깊이 보기 · ' + esc(d.label) + ' (' + ORD[d.from] + ' 번째 설명에서)</p>\n<h4>' + esc(d.name) + '</h4>\n<p>' + rich(d.brief) + '</p>\n' + body(d) + '</section>\n';
     });
@@ -169,8 +172,8 @@ content.G.forEach((g) => {
   html += '</section>\n';
 });
 html += ['<section class="sx-part">',
-  '<h2>어느 프로그램이 어느 단계를 하는가</h2>',
-  '<p>화면에 나오는 사진, 컨택, 오차의 수치는 모두 설명을 위해 정한 예이며 실제 데이터에서 잰 값이 아닙니다.</p>',
+  '<h2>프로그램별 수행 단계</h2>',
+  '<p>이 글에 나오는 이미지, 컨택홀, 오차의 수치는 모두 설명을 위해 만든 예이며 실제 데이터에서 측정한 값이 아닙니다.</p>',
   '<table>',
   '<thead><tr><th>단계</th><th>연구용 앱과 노트북</th><th>MaskReg</th></tr></thead>',
   '<tbody>'].join('\n') + '\n';

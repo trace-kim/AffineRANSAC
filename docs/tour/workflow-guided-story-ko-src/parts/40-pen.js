@@ -41,7 +41,9 @@
       },
       text(s, x, y, o) {
         o = o || {};
-        ctx.font = (o.w || 500) + ' ' + (o.size || 10) + 'px ' + FONT;
+        // nothing smaller than 10.5: the note shows the canvas at about its logical size
+        o.size = Math.max(10.5, o.size || 10.5);
+        ctx.font = (o.w || 500) + ' ' + o.size + 'px ' + FONT;
         ctx.textAlign = o.align || 'left';
         ctx.textBaseline = 'alphabetic';
         if (o.bg) {

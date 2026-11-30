@@ -74,9 +74,13 @@
     const spreadXY = (t) => [(t.s - 1) * SPR, (t.r - 1.5) * SPR];
     // a point of image t (design X, Y) on the images' plate
     const onTile = (t, X, Y) => { const s = spreadXY(t); return [X - t.X + s[0], Y - t.Y + s[1]]; };
-    const KS = 0.012;                     // stitching plates: units per nm (stage errors of a few nm)
-    const KP = 0.075;                     // pairs: SEM − design (the example's median 1.2 nm ≈ a third of the pitch)
-    const KG = 0.1;                       // RANSAC: the affine's grid
+    // How much larger than life the errors are drawn, in scene units per nm (1 unit is 1280 nm, so 0.012
+    // is 15 times, 0.075 about 100 times, 0.3 about 400 times).
+    const KS = 0.012;                     // the mask and the stitching plates (errors of a few nm)
+    const KREC = 0.04;                    // the mask: an image's true place against its recorded one
+    const KA = 0.085;                     // stitching: the arrows of the images' shifts
+    const KP = 0.075;                     // pairs: SEM − design
+    const K7 = 0.15;                      // RANSAC: SEM − design, larger so that the 0.5 nm circles can be seen
     const KR = 0.3;                       // report: the residual
     const KD = 0.5;                       // drift fences: height per nm
     const KW = 2.0;                       // report profiles: height per nm
@@ -85,9 +89,11 @@
     const AY = CON[IA].Y;
     const BX = CON[IB].X;
     const BY = CON[IB].Y;
-    // contact A's place in image 6 on the images' plate
+    // contact A's place in image 6 and in image 11 on the images' plate, and B's in image 7
     const A1 = onTile(T5, AX, AY);
     const A1b = onTile(TILES[10], AX, AY);
+    const TB = TILES[OBS.find((o) => o.c === IB).t];
+    const B1 = onTile(TB, BX, BY);
     const MOS = { x0: -2.925, x1: 2.925, y0: -3.825, y1: 3.825 };
 
     // ---------- materials: each belongs to a group and a level; groups outside the beat's set fade ----------
@@ -116,7 +122,7 @@
       drift: ['drift', 'p6'],
       ransac: ['ransac', 'p7'],
       report: ['report', 'p8'],
-      flowA: ['laneA', 'p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'],
+      flowA: ['laneA', 'mask', 'tiles', 'nominal', 'stitched', 'design', 'pairs', 'drift', 'ransac', 'report', 'p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'],
       recapLow: ['mask', 'tiles', 'p0', 'p1'],
       recapMid: ['nominal', 'stitched', 'p2', 'p3'],
       recapHigh: ['design', 'pairs', 'drift', 'p4', 'p5', 'p6'],
@@ -271,65 +277,71 @@
     // the levels' own anchors: the east edge, where the note meets a whole plate
     ['maskE', 'tilesE', 'nomE', 'stE', 'desE', 'parE', 'drE', 'raE', 'reE'].forEach((key, k) => anc(key, V(PW / 2 - 0.35, LVY(k) + TOP, -0.6)));
     anc('towerE', V(PW / 2, LVY(4), 0));
-    anc('half1', V(PW / 2, LVY(2.5), 0));
-    anc('half2', V(PW / 2, LVY(6), 0));
+    // the two halves of the work, named at the front-left corners of the plates in the middle of each half
+    anc('half1', V(-PW / 2, LVY(1.5), PD / 2));
+    anc('half2', V(-PW / 2, LVY(6), PD / 2));
 
     // ---------- 0. the photomask, the images' footprints and the beam ----------
     const MW = PW - 0.5;
     const MD = PD - 0.5;
-    const maskTex = canvasTex(1024, Math.round(1024 * MD / MW), (ctx, w, h) => {
+    const maskTex = canvasTex(64, 64, (ctx, w, h) => {
       const gr = ctx.createLinearGradient(0, 0, w, h);
       gr.addColorStop(0, '#7d8592');
       gr.addColorStop(1, '#a9b0bb');
       ctx.fillStyle = gr;
       ctx.fillRect(0, 0, w, h);
-      const sx = w / MW;
-      ctx.fillStyle = '#161b24';
-      for (let j = -17; j <= 17; j++) {
-        for (let i = -12; i <= 12; i++) {
-          const X = 0.1 + PITCH * i;
-          const Y = 0.1 + PITCH * j;
-          if (Math.abs(X) > MW / 2 - 0.15 || Math.abs(Y) > MD / 2 - 0.15) continue;
-          if (Math.abs(X - AX) < 0.01 && Math.abs(Y - AY) < 0.01) continue;
-          ctx.beginPath();
-          ctx.arc((X + MW / 2) * sx, (MD / 2 - Y) * sx, CR * sx, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
     });
     const maskTop = new T.Mesh(flatGeo(new T.PlaneGeometry(MW, MD)), basic('mask', 0, { map: maskTex }));
     maskTop.position.set(0, LVY(0) + TOP + 0.002, 0);
     scene.add(maskTop);
-    // contact A as made: off its design place (the offset is drawn hundreds of times larger)
-    const A_OFF = [0.028, 0.02];
-    const aHole = new T.Mesh(discGeo(CR, 28), basic('mask', 0, { color: 0x161b24 }));
-    aHole.position.copy(at(AX + A_OFF[0], AY + A_OFF[1], 0, 0.004));
-    scene.add(aHole);
-    const aDesign = new T.LineLoop(new T.BufferGeometry().setFromPoints(Array.from({ length: 8 }, (_, i) => {
+    // The holes are discs rather than paint on the plate, so that they stay sharp in a close view. B is made
+    // off its design place (drawn 15 times larger); every other hole's error is too small to see at that scale.
+    const B_OFF = [KS * B_TRUE[0], KS * B_TRUE[1]];
+    const holeXY = [];
+    for (let j = -17; j <= 17; j++) {
+      for (let i = -12; i <= 12; i++) {
+        const X = r3(0.1 + PITCH * i);
+        const Y = r3(0.1 + PITCH * j);
+        if (Math.abs(X) > MW / 2 - 0.15 || Math.abs(Y) > MD / 2 - 0.15) continue;
+        const isB = Math.abs(X - BX) < 0.01 && Math.abs(Y - BY) < 0.01;
+        holeXY.push(isB ? [X + B_OFF[0], Y + B_OFF[1]] : [X, Y]);
+      }
+    }
+    const maskHoles = inst(discGeo(CR, 28), basic('mask', 0, { color: 0x161b24 }), holeXY.length);
+    holeXY.forEach((p, i) => putInst(maskHoles, i, p[0], LVY(0) + TOP + 0.004, -p[1], 1));
+    // B's design place: its outline, and the arrow from there to the hole as made
+    const bDesignMat = lineMat('mask', 0, 0x6cc8ff, 1);
+    const bDesign = new T.LineLoop(new T.BufferGeometry().setFromPoints(Array.from({ length: 8 }, (_, i) => {
       const a = Math.PI / 8 + i * Math.PI / 4;
-      return at(AX + CR * Math.cos(a), AY + CR * Math.sin(a), 0, 0.006);
-    })), lineMat('mask', 0, 0x6cc8ff, 1));
-    scene.add(aDesign);
-    const aDesignFill = new T.Mesh(octGeo, glow('mask', 0, 0x6cc8ff, 0.18));
-    aDesignFill.position.copy(at(AX, AY, 0, 0.005));
-    scene.add(aDesignFill);
-    const aArrow = arrowSet(1, basic('mask', 0, { color: 0xffd36e }), 0.006, 0.014);
-    putArrow(aArrow, 0, AX, LVY(0) + TOP + 0.008, -AY, A_OFF[0], -A_OFF[1]);
-    doneArrows(aArrow);
-    anc('maskA', at(AX + A_OFF[0] + CR, AY + A_OFF[1], 0, 0.004));
-    anc('desOutA', at(AX, AY + CR, 0, 0.006));
-    // footprints of the twelve images, their numbers, and the order they were taken in
-    const fpFill = [];
-    const fpLine = [];
+      return at(BX + CR * Math.cos(a), BY + CR * Math.sin(a), 0, 0.006);
+    })), bDesignMat);
+    scene.add(bDesign);
+    const bDesignFillMat = glow('mask', 0, 0x6cc8ff, 0.2);
+    const bDesignFill = new T.Mesh(octGeo, bDesignFillMat);
+    bDesignFill.position.copy(at(BX, BY, 0, 0.005));
+    scene.add(bDesignFill);
+    const bArrow = arrowSet(1, basic('mask', 0, { color: 0xffd36e }), 0.007, 0.02);
+    putArrow(bArrow, 0, BX, LVY(0) + TOP + 0.008, -BY, B_OFF[0], -B_OFF[1]);
+    doneArrows(bArrow);
+    anc('maskB', at(BX + B_OFF[0], BY + B_OFF[1] - CR, 0, 0.004));
+    anc('desOutB', at(BX, BY + CR, 0, 0.006));
+    // Footprints of the twelve images, their numbers, and the order they were taken in. A footprint is drawn
+    // at the image's recorded place; S.recK moves it to where the image really was (the stage error, drawn
+    // larger), while the dashed frames keep the recorded places.
     const fpMatA = TILES.map(() => glow('mask', 0, 0xf2c265, 0.16));
-    TILES.forEach((t, i) => {
+    const fps = TILES.map((t, i) => {
       const f = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, TS)), fpMatA[i]);
-      f.position.copy(at(t.X, t.Y, 0, 0.01 + i * 0.0004));
       scene.add(f);
-      fpFill.push(f);
-      const l = staticLine(rectPts(t.X - TS / 2, -t.Y - TS / 2, t.X + TS / 2, -t.Y + TS / 2, LVY(0) + TOP + 0.014), lineMat('mask', 0, 0xf2c265, 0.9), true);
-      fpLine.push(l);
+      const l = staticLine(rectPts(-TS / 2, -TS / 2, TS / 2, TS / 2, 0), lineMat('mask', 0, 0xf2c265, 0.9), true);
+      return { f: f, l: l };
     });
+    const fpAt = (t, k) => [t.X + KREC * STAGE[t.i][0] * k, t.Y + KREC * STAGE[t.i][1] * k];
+    const recMat = dashMat('mask', 0, 0xf2f4f8, 0.85, 0.09);
+    TILES.forEach((t) => staticLine(rectPts(t.X - TS / 2, -t.Y - TS / 2, t.X + TS / 2, -t.Y + TS / 2, LVY(0) + TOP + 0.017), recMat, true));
+    // the image whose two frames the tour names: the top-left one, whose stage error is the largest
+    const TREC = TILES[3];
+    anc('fpRec', at(TREC.X + 0.5, TREC.Y + TS / 2, 0, 0.017));
+    ancFn('fpAct', () => { const p = fpAt(TREC, S.recK); return at(p[0] - TS / 2, p[1] - 0.3, 0, 0.017); });
     const numMats = TILES.map((t, i) => basic('mask', 0, {
       transparent: true, depthWrite: false,
       map: canvasTex(128, 128, (ctx, w, h) => {
@@ -484,18 +496,6 @@
     cross.position.copy(at(A1[0], A1[1], 1, 0.016));
     scene.add(cross);
     anc('zoomC', V(A1[0] + RE, LVY(1) + TOP + 0.014, -A1[1]));
-    // the pixel frame of image 6: the origin at the top-left pixel, x to the right, y down
-    const axMat = basic('tiles', 1, { color: 0xffd36e });
-    const axes = new T.Group();
-    const o6 = [s5[0] - TS / 2 + PXU / 2, s5[1] + TS / 2 - PXU / 2];
-    const axX = arrowSet(2, axMat, 0.018, 0.09);
-    putArrow(axX, 0, o6[0], LVY(1) + TOP + 0.02, -o6[1], 0.8, 0);
-    putArrow(axX, 1, o6[0], LVY(1) + TOP + 0.02, -o6[1], 0, 0.8);
-    doneArrows(axX);
-    [axX.shaft, axX.head].forEach((m) => axes.add(m));
-    scene.add(axes);
-    anc('pxX', V(o6[0] + 0.8, LVY(1) + TOP + 0.02, -o6[1]));
-    anc('pxY', V(o6[0], LVY(1) + TOP + 0.02, -o6[1] + 0.8));
     // contours (any shape): closed around every whole hole, open where an image's edge cuts one
     const contPts = [];
     const ringAt = (cx, cy, a0, a1, keep) => {
@@ -530,12 +530,14 @@
           return m;
         }),
         dots: inst(discGeo(0.028, 14), basic(grp, lv), OBS.length),
+        // each hole's outline as its image saw it: in an overlap the same hole shows as two outlines
+        outs: inst(ringGeo(CR - 0.009, CR), basic(grp, lv, { transparent: true, depthWrite: false }), OBS.length),
         ties: liveLine(TIES.length * 2, lineMat(grp, lv, 0xffffff, 0.85), true),
         tieMat: null,
         lv: lv
       };
       set.tieMat = set.ties.material;
-      OBS.forEach((o) => set.dots.setColorAt(o.k, HUE[o.t]));
+      OBS.forEach((o) => { set.dots.setColorAt(o.k, HUE[o.t]); set.outs.setColorAt(o.k, HUE[o.t]); });
       return set;
     };
     const NOM = tileSet(2, 'nominal');
@@ -559,11 +561,12 @@
     const ringA2 = inst(ringGeo(0.04, 0.05), ringAMat, 2);
     const ringA3Mat = basic('stitched', 3, { color: 0xffd36e, transparent: true, depthWrite: false });
     const ringA3 = inst(ringGeo(0.04, 0.05), ringA3Mat, 2);
-    // a contact in the overlap of images 6 and 11, just above A (seen twice there)
-    anc('ovA', at(0.9, 1.5, 2, 0));
+    // the images' shifts on the stitched plate, as arrows from the images' centres
+    const shiftMat = basic('stitched', 3, { color: 0xf2f4f8, transparent: true, depthWrite: false });
+    const shiftArr = arrowSet(TILES.length, shiftMat, 0.05, 0.19);
     // inside images 6 and 11, either side of the overlap where A lies (in the close view of it)
-    anc('nom6', at(AX - 0.5, AY - 0.3, 2, 0));
-    anc('nom10', at(AX + 0.5, AY - 0.3, 2, 0));
+    anc('nom6', at(AX - 0.42, AY + 0.3, 2, 0));
+    anc('nom10', at(AX + 0.48, AY + 0.3, 2, 0));
 
     // ---------- 4. the design ----------
     const desMat = basic('design', 4, { color: 0x6cc8ff });
@@ -625,7 +628,21 @@
     const sem5 = inst(discGeo(0.026, 14), basic('pairs', 5, { color: 0x7fe0b0 }), OBS.length);
     const arr5 = arrowSet(CON.length, basic('pairs', 5, { color: 0xffb46e }), 0.011, 0.04);
     const link5 = liveLine(OBS.length * 2, lineMat('pairs', 5, 0xffffff, 0.8), true);
-    anc('parA', at(AX + 0.06, AY, 5, 0.01));
+    // A and B are ringed wherever the tour names them: gold for A, red for B
+    const markOn = (lv, grp) => {
+      const mA = basic(grp, lv, { color: 0xffd36e, transparent: true, depthWrite: false });
+      const mB = basic(grp, lv, { color: 0xff6b6b, transparent: true, depthWrite: false });
+      const a = new T.Mesh(ringGeo(0.088, 0.108), mA);
+      const b = new T.Mesh(ringGeo(0.088, 0.108), mB);
+      a.position.copy(at(AX, AY, lv, 0.014));
+      b.position.copy(at(BX, BY, lv, 0.014));
+      scene.add(a);
+      scene.add(b);
+      return { a: a, b: b, mA: mA, mB: mB };
+    };
+    const mark5 = markOn(5, 'pairs');
+    anc('parA', at(AX + 0.11, AY, 5, 0.01));
+    anc('parB', at(BX - 0.11, BY, 5, 0.01));
 
     // ---------- 6. the drift fences: per stripe, the row means of dx along y ----------
     const FCOL = [0xa99bff, 0x8fd3ff, 0xf2a65a];
@@ -646,6 +663,7 @@
       // posts at the two ends, so that a fence reads as standing on the plate
       const posts = staticLine([at((s - 1) * STEP, f.rows[0][0], 6, 0), at((s - 1) * STEP, f.rows[0][0], 6, FB + 0.8), at((s - 1) * STEP, f.rows[n - 1][0], 6, FB + 0.8), at((s - 1) * STEP, f.rows[n - 1][0], 6, 0)], lineMat('drift', 6, 0x4a5366, 0.8));
       anc('fenceS' + s, at((s - 1) * STEP, f.rows[n - 1][0], 6, FB + 0.8));
+      anc('st6S' + s, at((s - 1) * STEP, MOS.y1, 6, 0.02));
       return { rib: rib, curve: curve, base: base, line: line, posts: posts, n: n };
     });
     const stripeBand = [0, 1, 2].map((s) => {
@@ -654,6 +672,11 @@
       scene.add(m);
       return m;
     });
+    // the holes of the three stripes, and the order each stripe was taken in as an arrow along it
+    const dot6 = inst(discGeo(0.024, 12), basic('drift', 6, { color: 0x8b93a3, transparent: true, depthWrite: false }), CON.length);
+    CON.forEach((c) => putInst(dot6, c.k, c.X, LVY(6) + TOP + 0.006, -c.Y, 1));
+    const timeMat = basic('drift', 6, { color: 0xf2f4f8, transparent: true, depthWrite: false });
+    const timeArr = arrowSet(3, timeMat, 0.05, 0.24);
     // fence 2's widest bend, where the note about bends points
     {
       const f = FENCE[2];
@@ -662,9 +685,18 @@
       ancFn('fence2', () => at(STEP, f.curve[k][0], 6, FB + KD * lerp(f.curve[k][1], LINE_X[0] + LINE_X[1] * f.curve[k][0], S.subT)));
     }
 
-    // ---------- 7. RANSAC: the holes, three sampled, the affine as a warped grid ----------
-    const pts7 = inst(discGeo(0.032, 14), basic('ransac', 7), CON.length);
-    CON.forEach((c) => putInst(pts7, c.k, c.X, LVY(7) + TOP + 0.004, -c.Y, 1));
+    // ---------- 7. RANSAC: design places with their 0.5 nm circles, the SEM centres, the affine as a grid ----------
+    // A hole's design place is the middle of a circle of radius τ = 0.5 nm (at this plate's scale). Its SEM
+    // centre is a dot, off the middle by its SEM − design less the model being tried, with a tail back to the
+    // middle. A dot inside its circle agrees with the model.
+    const tauMat = basic('ransac', 7, { color: 0x6cc8ff, transparent: true, opacity: 0.85, depthWrite: false });
+    const tau7 = inst(ringGeo(TAU * K7 - 0.011, TAU * K7), tauMat, CON.length);
+    CON.forEach((c) => putInst(tau7, c.k, c.X, LVY(7) + TOP + 0.004, -c.Y, 1));
+    const pts7 = inst(discGeo(0.03, 14), basic('ransac', 7), CON.length);
+    const tailMat = lineMat('ransac', 7, 0xffb46e, 0.75);
+    const tail7 = liveLine(CON.length * 2, tailMat, true);
+    const pos7 = new Float32Array(CON.length * 2);   // where each dot is this frame (X, Y)
+    CON.forEach((c) => { pos7[c.k * 2] = c.X; pos7[c.k * 2 + 1] = c.Y; });
     const GX = [];
     for (let x = -3; x <= 3.001; x += 0.6) GX.push(x);
     const GY = [];
@@ -674,17 +706,19 @@
     const triMat = lineMat('ransac', 7, 0xffd36e, 1);
     const triLine = liveLine(3, triMat, false, true);
     const triRingMat = basic('ransac', 7, { color: 0xffd36e, transparent: true, depthWrite: false });
-    const triRings = inst(ringGeo(0.05, 0.07), triRingMat, 3);
+    const triRings = inst(ringGeo(0.055, 0.075), triRingMat, 3);
+    // B's dot (red ring) and A's (gold), where the tour names them
     const bRingMat = basic('ransac', 7, { color: 0xff6b6b, transparent: true, depthWrite: false });
-    const bRing = new T.Mesh(ringGeo(0.07, 0.095), bRingMat);
-    bRing.position.copy(at(BX, BY, 7, 0.008));
+    const bRing = new T.Mesh(ringGeo(0.06, 0.08), bRingMat);
     scene.add(bRing);
-    anc('raB', at(BX + 0.1, BY, 7, 0.008));
+    ancFn('raB', () => at(pos7[IB * 2] + 0.08, pos7[IB * 2 + 1], 7, 0.01));
     anc('raNE', at(MOS.x1 - 0.6, MOS.y1, 7, 0.01));
     ancFn('tri', () => {
-      const it = ITERS[clamp(S.iter, 0, ITERS.length - 1)];
-      const c = it.tri.map((k) => CON[k]);
-      return at((c[0].X + c[1].X + c[2].X) / 3, (c[0].Y + c[1].Y + c[2].Y) / 3, 7, 0.01);
+      const tri = S.degK > 0 ? DEGEN : ITERS[clamp(S.iter, 0, ITERS.length - 1)].tri;
+      const c = tri.map((k) => CON[k]);
+      // the corner furthest east, where the note beside the plate is nearest
+      const e = c.reduce((b, q) => (q.X > b.X ? q : b), c[0]);
+      return at(e.X + 0.08, e.Y, 7, 0.01);
     });
     // MaskReg's moving window: a band across the stripes (or one per stripe) that moves along y
     const winMat = glow('ransac', 7, 0x8fd3ff, 0.16);
@@ -734,11 +768,15 @@
     const walls = [rowBoard, colBoard, rowProf, colProf, rowZero, colZero];
     anc('rowWall', V(MOS.x1 + 0.45, LVY(8) + TOP + WALL_H, -1.5));
     anc('colWall', V(1.2, LVY(8) + TOP, -MOS.y0 + 0.45));
-    anc('reA', at(AX + 0.1, AY, 8, 0.01));
+    const mark8 = markOn(8, 'report');
+    anc('reA', at(AX + 0.11, AY, 8, 0.01));
     anc('reNE', at(MOS.x1 - 1.0, MOS.y1, 8, 0.01));
+    // the tip of B's arrow, and B's design place
     anc('reB', at(BX + KR * RES[IB][0], BY + KR * RES[IB][1], 8, 0.01));
+    anc('reB0', at(BX - 0.11, BY, 8, 0.01));
 
-    // ---------- contact A's lane up the stack ----------
+    // ---------- the lanes of contact A (gold) and contact B (red) up the stack ----------
+    // A is in two images, so its lane forks on the images' plate; B is in one.
     const laneMat = dashMat('laneA', -1, 0xffd36e, 0.9, 0.09);
     const lanePts = [at(AX, AY, 0, 0.02), at(A1[0], A1[1], 1, 0.02), at(AX, AY, 0, 0.02), at(A1b[0], A1b[1], 1, 0.02),
       at(A1[0], A1[1], 1, 0.02), at(AX, AY, 2, 0.02), at(A1b[0], A1b[1], 1, 0.02), at(AX, AY, 2, 0.02),
@@ -750,6 +788,20 @@
     const laneRingPos = [[AX, AY, 0], [A1[0], A1[1], 1], [A1b[0], A1b[1], 1]].concat([2, 3, 4, 5, 6, 7, 8].map((k) => [AX, AY, k]));
     const laneRings = inst(ringGeo(0.1, 0.13), laneRingMat, laneRingPos.length);
     laneRingPos.forEach((p, i) => putInst(laneRings, i, p[0], LVY(p[2]) + TOP + 0.02, -p[1], 1));
+    const laneBMat = dashMat('laneA', -1, 0xff6b6b, 0.9, 0.09);
+    const laneBPts = [at(BX, BY, 0, 0.02), at(B1[0], B1[1], 1, 0.02), at(B1[0], B1[1], 1, 0.02), at(BX, BY, 2, 0.02),
+      at(BX, BY, 2, 0.02), at(BX, BY, 8, 0.6)];
+    const laneB = new T.LineSegments(new T.BufferGeometry().setFromPoints(laneBPts), laneBMat);
+    laneB.computeLineDistances();
+    scene.add(laneB);
+    const laneBRingMat = basic('laneA', -1, { color: 0xff6b6b, transparent: true, depthWrite: false });
+    const laneBRingPos = [[BX, BY, 0], [B1[0], B1[1], 1]].concat([2, 3, 4, 5, 6, 7, 8].map((k) => [BX, BY, k]));
+    const laneBRings = inst(ringGeo(0.1, 0.13), laneBRingMat, laneBRingPos.length);
+    laneBRingPos.forEach((p, i) => putInst(laneBRings, i, p[0], LVY(p[2]) + TOP + 0.02, -p[1], 1));
+    anc('laneA0', at(AX + 0.13, AY, 0, 0.02));
+    anc('laneB0', at(BX - 0.13, BY, 0, 0.02));
+    anc('laneA8', at(AX + 0.13, AY, 8, 0.6));
+    anc('laneB8', at(BX - 0.13, BY, 8, 0.6));
 
     // ---------- pick regions (invisible; a click opens the level's chapter) and the hover outline ----------
     // One region per plate; a plate faded out (above the subject) cannot be picked, so that a click on the

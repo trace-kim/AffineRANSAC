@@ -34,6 +34,7 @@ Photomask registration-error measurement: OASIS design vs. stitched SEM images, 
 - Asked "is this just X?", answer yes or no first, then only the differences. Rank options by what they answer and how surely, not by what already exists in the code or is cheaper to build.
 - A decision the user made covers the case it was made for. Before using it elsewhere, restate that case and check the new one against it.
 - For choices about how something reaches users (packaging, installer, updates), show the standard complete solution too, not only the one with the least setup: "never overengineer" is about code structure.
+- A page that explains the workflow to other people (`docs/tour/`): tell each step as what is in the way, what the step does about it and what there is afterwards, on one running example; parameter names and defaults stay behind the details. Write Korean in the words engineers use, never a word coined from the English, and have every picture show what its sentence says (the rules are in the tour's `brief.md`). A list of what the code does is not an explanation (user, 2026-11-30).
 
 ## Development approach — never overengineer
 - Build the smallest useful version of one feature or fix at a time. New behaviour is an option, off by default, unless the user asked for it to replace the old behaviour.

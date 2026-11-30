@@ -37,25 +37,34 @@
     const zoomV = (k, w) => [V(AX, LVY(k) + TOP, -AY + 0.05), 0.25, 1.0, w, w * 0.9, 'e'];
     const VIEWS = {
       all: [V(0, 8.9, 0), 0.55, 0.36, 12.6, 21.6, 'e'],
-      // contact A on the mask: its hole and its design outline
-      maskA: [V(AX + 0.02, LVY(0) + TOP, -AY - 0.01), 0.25, 1.0, 0.42, 0.36, 'e'],
+      // the mask from above, without the SEM's column
+      maskTop: [V(0.2, LVY(0) + TOP, 0), 0.32, 0.92, 8.9, 10.9, 'e'],
+      // contact B on the mask with its neighbours: the hole as made against its design outline
+      maskB: [V(BX + 0.02, LVY(0) + TOP, -BY), 0.25, 1.0, 0.74, 0.62, 'e'],
       // the mask with the SEM's column above it
       mask: [V(0.1, LVY(0) + 1.5, 0), 0.4, 0.68, 10.6, 12.0, 'e'],
       tile: [V(s5[0], LVY(1) + TOP, -s5[1]), 0.22, 1.02, 2.7, 2.4, 'e'],
       contact: [V(A1[0], LVY(1) + TOP, -A1[1]), 0.2, 1.05, 0.3, 0.27, 'e'],
+      // all twelve images, spread out on their plate
+      tiles: [V(0.15, LVY(1) + TOP, 0), 0.32, 0.92, 8.3, 10.6, 'e'],
       place: plateV(2),
       nominal: plateV(2),
-      ovZoom: zoomV(2, 1.5),
+      // contact A in the overlap of images 6 and 11, and the whole of that overlap
+      ovZoom: zoomV(2, 0.95),
+      ovStrip: [V(0.95, LVY(2) + TOP, -0.9), 0.25, 1.0, 1.7, 2.5, 'e'],
       stitched: plateV(3),
-      stZoom: zoomV(3, 1.5),
+      stZoom: zoomV(3, 0.95),
       design: plateV(4),
       desZoom: zoomV(4, 0.42),
       pairs: plateV(5),
       parZoom: zoomV(5, 0.8),
       // the fences stand up along the stripes: a lower view from the side, so that they do not hide each other
       drift: [V(0.3, LVY(6) + 0.9, 0), 1.0, 0.5, 8.6, 5.0, 'e'],
+      driftTop: plateV(6),
       ransac: plateV(7),
       report: plateV(8),
+      // A and B on the report, with B's arrow
+      reAB: [V(0.35, LVY(8) + TOP, 0.3), 0.3, 0.95, 4.6, 4.8, 'e'],
       // the report with its side profiles
       reWalls: [V(0.5, LVY(8) + 0.5, 0.3), 0.55, 0.62, 11.2, 9.8, 'e'],
       recapLow: [V(0, LVY(0.5), 0), 0.55, 0.42, 11.8, 7.8, 'e'],

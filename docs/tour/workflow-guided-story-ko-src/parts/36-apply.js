@@ -1,7 +1,7 @@
     // ---------- apply S to the meshes ----------
     // Colours by meaning, as in the close-ups: design sky blue, SEM centres mint, errors orange, an outlier
     // red, contact A gold; images alternate amber and pink so that neighbours differ.
-    const cGrey = new T.Color('#8B93A3');
+    const cGrey = new T.Color('#C7CCD6');
     const cMint = new T.Color('#7FE0B0');
     const cRed = new T.Color('#FF6B6B');
     const cOrange = new T.Color('#FFB46E');
@@ -16,7 +16,7 @@
       const t = clamp((v + 1) / 2, 0, 1);
       return out.setRGB(clamp(1.5 - Math.abs(4 * t - 3), 0, 1), clamp(1.5 - Math.abs(4 * t - 2), 0, 1), clamp(1.5 - Math.abs(4 * t - 1), 0, 1)).convertSRGBToLinear();
     };
-    const JET_NM = 0.6;
+    const JET_NM = 0.4;
     // the report's fixed parts: residual arrows, the colour map, the grid average
     CON.forEach((c) => {
       putArrow(arr8, c.k, c.X, LVY(8) + TOP + 0.01, -c.Y, KR * RES[c.k][0], -KR * RES[c.k][1]);
@@ -27,8 +27,8 @@
     heat.instanceColor.needsUpdate = true;
     cells.forEach((c, i) => cellMesh.setColorAt(i, jet(tmpA, c.v / (JET_NM * 0.5))));
     cellMesh.instanceColor.needsUpdate = true;
-    CON.forEach((c) => colArrow(arr5, c.k, c.k === IB ? cRed : cOrange));
-    // ties that a slip of image 11 pairs with the next hole instead
+    CON.forEach((c) => colArrow(arr5, c.k, FAR.indexOf(c.k) >= 0 ? cRed : cOrange));
+    // pairs that a slip of image 11 makes with the next hole instead
     const SLIPPED = TIES.map((tie) => {
       const a = OBS[tie[0]];
       const b = OBS[tie[1]];
@@ -75,13 +75,15 @@
           pos[k * 3 + 1] = y + 0.008;
           pos[k * 3 + 2] = -p[1];
           putInst(set.dots, k, p[0], y + 0.008, -p[1], 1);
+          putInst(set.outs, k, p[0], y + 0.006 + (t.i % 2) * 0.0006, -p[1], 1);
         });
       });
       set.dots.instanceMatrix.needsUpdate = true;
+      set.outs.instanceMatrix.needsUpdate = true;
       const a = set.ties.geometry.attributes.position.array;
       TIES.forEach((tie, i) => {
         const p = tie[0] * 3;
-        // observations are numbered image by image, so tie[1] is image 11's side of a 6–11 tie
+        // observations are numbered image by image, so tie[1] is image 11's side of a 6–11 pair
         const q = (slip > 0.5 && SLIPPED[i] >= 0 ? SLIPPED[i] : tie[1]) * 3;
         for (let d = 0; d < 3; d++) {
           a[i * 6 + d] = pos[p + d] + (d === 1 ? 0.002 : 0);
@@ -99,21 +101,29 @@
     let des4A = -1;
     const vis = (k) => first || lvF[k] > 0.001;
     const apply = () => {
-      // plates: the halves of the work tinted in the intro
+      // plates: the two halves of the work tinted in the intro
       plateEdgeMats.forEach((m, k) => m.color.copy(cEdge).lerp(k <= 3 ? cLow : cHigh, S.halves));
       setK(laneMat, S.laneK);
       setK(laneRingMat, S.laneK);
+      setK(laneBMat, S.laneK);
+      setK(laneBRingMat, S.laneK);
 
       // 0 the mask
       if (vis(0)) {
-        fpMatA.forEach((m, i) => setK(m, S.fp[i] * (i === S.fpHi ? 2.4 : 1)));
-        fpLine.forEach((l, i) => setK(l.material, Math.min(1, S.fp[i] * 1.2)));
+        fps.forEach((fp, i) => {
+          const p = fpAt(TILES[i], S.recK);
+          fp.f.position.copy(at(p[0], p[1], 0, 0.01 + i * 0.0004));
+          fp.l.position.copy(at(p[0], p[1], 0, 0.014));
+          setK(fpMatA[i], S.fp[i] * (i === S.fpHi ? 2.4 : 1));
+          setK(fp.l.material, Math.min(1, S.fp[i] * 1.2));
+        });
+        setK(recMat, S.recFrameK);
         numMats.forEach((m) => setK(m, S.numK));
         setK(pathMat, S.pathK);
         path.geometry.setDrawRange(0, Math.max(1, Math.floor(S.pathN)));
-        setK(aArrow.shaft.material, S.offK);
-        setK(aDesign.material, 0.35 + 0.65 * S.offK);
-        setK(aDesignFill.material, S.offK);
+        setK(bArrow.shaft.material, S.offK);
+        setK(bDesignMat, S.offK);
+        setK(bDesignFillMat, S.offK);
         const bi = Math.floor(S.beamAt);
         const bf = S.beamAt - bi;
         const ta = TILES[clamp(bi, 0, TILES.length - 1)];
@@ -138,7 +148,6 @@
         setK(normMat, S.normK);
         setK(smoothMat, S.smoothK);
         setK(crossMat, S.crossK);
-        setK(axMat, S.axesK);
         setK(contMat, S.contK);
         OBS.forEach((o) => {
           const t = TILES[o.t];
@@ -156,6 +165,7 @@
           return [lerp(s[0], t.X, S.nomT) + (t.i === 10 ? -0.19 * S.slip : 0), lerp(s[1], t.Y, S.nomT)];
         }, 0, 0, posN, S.slip);
         setK(NOM.tieMat, S.tie2);
+        setK(NOM.outs.material, S.out2);
         setK(stripMat, S.stripK);
         setK(ringAMat, S.ringA2);
         ringOn(ringA2, posN);
@@ -165,8 +175,12 @@
       if (vis(3)) {
         updSet(STI, 3, (t) => [t.X + KS * SHIFT[t.i][0] * S.solveT + S.gauge[0], t.Y + KS * SHIFT[t.i][1] * S.solveT + S.gauge[1]], S.rotK, S.warpK, posS, 0);
         setK(STI.tieMat, S.tie3);
+        setK(STI.outs.material, S.out3);
         setK(ringA3Mat, S.ringA3);
         ringOn(ringA3, posS);
+        TILES.forEach((t) => putArrow(shiftArr, t.i, t.X, LVY(3) + TOP + 0.03, -t.Y, KA * SHIFT[t.i][0] * S.shiftK, -KA * SHIFT[t.i][1] * S.shiftK));
+        doneArrows(shiftArr);
+        setK(shiftMat, S.shiftK > 0.02 ? 1 : 0);
       }
 
       // 4 the design
@@ -185,15 +199,14 @@
         setK(toneMat, S.toneK);
       }
 
-      // 5 pairs: SEM centres (image 9 at first off by the shift the vote finds; A's two observations apart
-      // until merged), links to the design, arrows SEM − design
+      // 5 pairs: SEM centres (A's two observations drawn apart until merged), links to the design, arrows
+      // SEM − design
       if (vis(5)) {
         const la = link5.geometry.attributes.position.array;
         OBS.forEach((o) => {
           const c = CON[o.c];
           let x = c.X + KP * ST[o.k][0];
           let y = c.Y + KP * ST[o.k][1];
-          if (o.t === 8) { x += 0.24 * (1 - S.voteT); y -= 0.17 * (1 - S.voteT); }
           if (o.c === IA) {
             const j = o === obsA[0] ? -1 : 1;
             x += j * 0.035 * (1 - S.mergeT);
@@ -210,10 +223,21 @@
           doneArrows(arr5);
         }
         setK(arr5.shaft.material, S.arrow5 > 0.01 ? 1 : 0);
+        setK(mark5.mA, S.markA5);
+        setK(mark5.mB, S.markB5);
       }
 
-      // 6 drift fences
+      // 6 drift: the order arrows along the stripes, and the fences
       if (vis(6)) {
+        [0, 1, 2].forEach((s) => {
+          const up = s % 2 === 0;
+          const len6 = (MOS.y1 - MOS.y0 - 0.5) * clamp(S.timeK - s, 0, 1);
+          const y0 = up ? MOS.y0 + 0.25 : MOS.y1 - 0.25;
+          putArrow(timeArr, s, (s - 1) * STEP, LVY(6) + TOP + 0.02, -y0, 0, up ? -len6 : len6);
+        });
+        doneArrows(timeArr);
+        setK(timeMat, S.timeK > 0.02 ? 0.95 : 0);
+        setK(dot6.material, S.dot6K);
         fenceSets.forEach((F, s) => {
           const f = FENCE[s];
           const ra = F.rib.geometry.attributes.position.array;
@@ -229,36 +253,55 @@
           F.rib.geometry.attributes.position.needsUpdate = true;
           F.rib.geometry.computeBoundingSphere();
           setPts(F.curve, pts);
-          const k = S.fenceHi < 0 || S.fenceHi === s ? 1 : 0.3;
+          const k = (S.fenceHi < 0 || S.fenceHi === s ? 1 : 0.3) * (S.fenceK > 0.01 ? 1 : 0);
           setK(F.rib.material, k);
           setK(F.curve.material, k);
+          setK(F.base.material, k);
+          setK(F.posts.material, k);
           setK(F.line.material, S.lineK * k);
         });
       }
 
-      // 7 RANSAC
+      // 7 RANSAC: every dot at its design place plus (SEM − design less the model, as far as it is applied)
       if (vis(7)) {
+        const gm = S.model || G_FIN;
         const inl = S.iter >= 0 ? ITERS[S.iter].inl : INL;
-        CON.forEach((c) => pts7.setColorAt(c.k, tmpA.copy(cGrey).lerp(inl[c.k] ? cMint : cRed, S.colorK)));
+        const ta = tail7.geometry.attributes.position.array;
+        const y7 = LVY(7) + TOP;
+        CON.forEach((c) => {
+          const a = affAt(gm, c.X, c.Y);
+          const x = c.X + K7 * (ERR2[c.k][0] - S.fitK * a[0]);
+          const y = c.Y + K7 * (ERR2[c.k][1] - S.fitK * a[1]);
+          pos7[c.k * 2] = x;
+          pos7[c.k * 2 + 1] = y;
+          putInst(pts7, c.k, x, y7 + 0.009, -y, 1);
+          pts7.setColorAt(c.k, tmpA.copy(cGrey).lerp(inl[c.k] ? cMint : cRed, S.colorK));
+          ta.set([c.X, y7 + 0.007, -c.Y, x, y7 + 0.007, -y], c.k * 6);
+        });
+        pts7.instanceMatrix.needsUpdate = true;
         pts7.instanceColor.needsUpdate = true;
-        const gm = S.gridG || G_FIN;
-        const amp = KG * S.gridAmp;
+        tail7.geometry.attributes.position.needsUpdate = true;
+        setK(tauMat, S.tauK);
+        setK(tailMat, S.tailK);
+        // the grid bent as the model bends the coordinates, and straight once the model is taken off
+        const amp = K7 * S.gridAmp * (1 - S.fitK);
         const ga = grid.geometry.attributes.position.array;
         let n = 0;
         const put = (X, Y) => {
           const d = affAt(gm, X, Y);
           ga[n++] = X + amp * d[0];
-          ga[n++] = LVY(7) + TOP + 0.006;
+          ga[n++] = y7 + 0.005;
           ga[n++] = -(Y + amp * d[1]);
         };
         GX.forEach((X) => { put(X, GY[0]); put(X, GY[GY.length - 1]); });
         GY.forEach((Y) => { put(GX[0], Y); put(GX[GX.length - 1], Y); });
         grid.geometry.attributes.position.needsUpdate = true;
         setK(gridMat, S.gridK);
+        // the three holes of the sample, joined at their dots
         const tri = S.degK > 0 ? DEGEN : (S.iter >= 0 ? ITERS[S.iter].tri : null);
         if (tri) {
-          setPts(triLine, tri.map((k) => at(CON[k].X, CON[k].Y, 7, 0.012)));
-          tri.forEach((k, j) => putInst(triRings, j, CON[k].X, LVY(7) + TOP + 0.01, -CON[k].Y, 1));
+          setPts(triLine, tri.map((k) => V(pos7[k * 2], y7 + 0.012, -pos7[k * 2 + 1])));
+          tri.forEach((k, j) => putInst(triRings, j, pos7[k * 2], y7 + 0.011, -pos7[k * 2 + 1], 1));
           triRings.instanceMatrix.needsUpdate = true;
         }
         const tk = tri ? Math.max(S.triK, S.degK) : 0;
@@ -266,6 +309,7 @@
         triRingMat.color.copy(triMat.color);
         setK(triMat, tk);
         setK(triRingMat, tk);
+        bRing.position.set(pos7[IB * 2], y7 + 0.013, -pos7[IB * 2 + 1]);
         setK(bRingMat, S.bK);
         wins.forEach((w, i) => {
           const on = S.winStripe ? 1 : (i === 0 ? 1 : 0);
@@ -273,10 +317,10 @@
           const cx = S.winStripe ? (i - 1) * STEP : 0;
           const cy = clamp(S.winY + (S.winStripe ? [0, 0.9, -0.7][i] : 0), MOS.y0 + S.winH / 2, MOS.y1 - S.winH / 2);
           w.m.scale.set(wx, 1, S.winH);
-          w.m.position.copy(at(cx, cy, 7, 0.004 + i * 0.0005));
+          w.m.position.copy(at(cx, cy, 7, 0.003 + i * 0.0005));
           w.m.visible = on > 0;
           w.e.visible = on > 0;
-          setPts(w.e, rectPts(cx - wx / 2, -cy - S.winH / 2, cx + wx / 2, -cy + S.winH / 2, LVY(7) + TOP + 0.008));
+          setPts(w.e, rectPts(cx - wx / 2, -cy - S.winH / 2, cx + wx / 2, -cy + S.winH / 2, y7 + 0.008));
         });
         setK(winMat, S.winK);
         setK(winEdgeMat, S.winK);
@@ -289,6 +333,8 @@
         setK(arr8.shaft.material, S.arrow8);
         setK(cellMesh.material, S.cellK);
         walls.forEach((w) => setK(w.material, S.wallK));
+        setK(mark8.mA, S.mark8);
+        setK(mark8.mB, S.mark8);
       }
       first = false;
     };

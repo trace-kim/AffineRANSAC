@@ -176,30 +176,38 @@
 
   // ---------- values shown on the model ----------
   // DATA[name](L) gives the labels of a beat from the live state: [text, anchor, side(s), class].
-  const f1 = (x) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(1);
-  const f2 = (x) => (x < 0 ? '−' : '') + Math.abs(x).toFixed(2);
-  const vec = (v, f) => '(' + f(v[0]) + ', ' + f(v[1]) + ') nm';
-  const BEST_N = Math.max(...ITERS.map((x) => x.n));
+  // (f1, f2 and vec, the number formats, come with the running example in 18-data.js.)
+  const nmOf = (v) => vec(v, f2) + ' nm';
+  // the first name is written out, the other two continue it, so that the three fit side by side
+  const stripes = (keys) => [['스트라이프 1 ↑', keys[0], 'ns', 'is-cat'], ['2 ↓', keys[1], 'ns', 'is-cat'], ['3 ↑', keys[2], 'ns', 'is-cat']];
   const DATA = {
     // the plates, named by their chapters, at their east edges
     levels: () => PARTS.map((r, k) => [chapterOf(r[0]).n + '. ' + r[1], 'L' + k + 'e', 'e', '']),
-    halves: () => [['사진을 이어 붙이는 일', 'half1', 'e', 'is-gold'], ['설계와 비교하는 일', 'half2', 'e', 'is-att']],
-    // the scan direction of each stripe (design +y is up the screen in this view), short so that the
-    // three fit side by side on a phone; below their anchors where they stand too close
-    order: () => [['줄 1 ↑', 'fpS0', 'ns', 'is-cat'], ['줄 2 ↓', 'fpS1', 'sn', 'is-cat'], ['줄 3 ↑', 'fpS2', 'ns', 'is-cat']],
-    // contact A's two observations before and after stitching (illustrative)
-    gapA: () => [['두 점의 차이 ' + vec(GAP_A, f1), 'pairA2', 's', 'is-gold']],
-    gapA3: () => [['스티칭 뒤 차이 ' + f2(Math.hypot(GAP_A3[0], GAP_A3[1])) + ' nm', 'pairA3', 's', 'is-gold']],
-    // the sample RANSAC is at, its count, the best so far and the samples that best asks for
+    // the two halves of the work, beside the plates each covers
+    halves: () => [['이미지를\n하나의 좌표로', 'half1', 'w', 'is-wrap is-gold'], ['설계와 비교하고\n측정 오차 덜어 내기', 'half2', 'w', 'is-wrap is-att']],
+    // contacts A and B at the bottom of the stack, and where their errors come out at its top
+    lanes: () => [['컨택홀 A', 'laneA0', 'e', 'is-gold'], ['컨택홀 B', 'laneB0', 'w', 'is-bad'], ['A의 오차', 'laneA8', 'e', 'is-gold'], ['B의 오차', 'laneB8', 'w', 'is-bad']],
+    // the direction each stripe is taken in (design +y is up the screen in these views), on the mask and
+    // on the drift plate
+    order: () => stripes(['fpS0', 'fpS1', 'fpS2']),
+    order6: () => stripes(['st6S0', 'st6S1', 'st6S2']),
+    // how far apart the two images see contact A, before and after stitching
+    gapA: () => [['두 이미지가 본 A 사이 ' + NUM.gap + ' nm', 'pairA2', 'e', 'is-gold']],
+    gapA3: () => [['스티칭 뒤 ' + NUM.gap3 + ' nm', 'pairA3', 'e', 'is-gold']],
+    // SEM − design of A and B straight after the pairing
+    rawAB: () => [['A ' + NUM.aRaw + ' nm', 'parA', 'e', 'is-gold'], ['B ' + NUM.bRaw + ' nm', 'parB', 'w', 'is-bad']],
+    // the sample RANSAC is at and, once its model has been applied, how many holes agree with it
     iter: (L) => {
       const k = L.S.iter;
       if (k < 0) return [];
-      const it = ITERS[k];
-      return [['표본 ' + (k + 1) + ' · 인라이어 ' + it.n + ' / ' + CON.length + '\n지금까지 최고 ' + it.best + ' · 필요한 표본 ' + it.need + '개', 'raNE', 'n', 'is-wrap is-num']];
+      const counted = L.S.colorK > 0.5;
+      return [['표본 ' + (k + 1) + (counted ? ' · 동의 ' + ITERS[k].n + ' / ' + CON.length : ''), 'raNE', 'n', 'is-num']];
     },
-    outl: () => [['결함이 있는 컨택 B', 'raB', 'e', 'is-bad'], ['인라이어 ' + BEST_N + ' / ' + CON.length, 'raNE', 'n', 'is-num']],
-    errAB: () => [['A ' + vec(RES[IA], f2), 'reA', 'e', 'is-gold'], ['B ' + vec(RES[IB], f1), 'reB', 'e', 'is-bad']],
-    stats: () => [['x: σ ' + f2(STATS[0].sd) + ' · 3σ ' + f2(3 * STATS[0].sd) + ' · 최대 ' + f2(STATS[0].max) + ' nm\ny: σ ' + f2(STATS[1].sd) + ' · 3σ ' + f2(3 * STATS[1].sd) + ' · 최대 ' + f2(STATS[1].max) + ' nm', 'reNE', 'n', 'is-wrap is-num']]
+    outl: () => [['인라이어 ' + NUM.inl + ' · 아웃라이어 ' + NUM.outl, 'raNE', 'n', 'is-num'], ['B', 'raB', 'e', 'is-bad']],
+    // the errors found for A and B against the ones the example put in
+    errAB: () => [['A  구한 값 ' + nmOf(RES[IA]) + '\n넣어 둔 값 ' + nmOf(A_TRUE), 'reA', 'e', 'is-wrap is-gold'],
+      ['B  구한 값 ' + nmOf(RES[IB]) + '\n넣어 둔 값 ' + nmOf(B_TRUE), 'reB', 'es', 'is-wrap is-bad']],
+    stats: () => [['dx  평균 ' + f2(STATS[0].mean) + ' · 3σ ' + f2(3 * STATS[0].sd) + ' · 최대 ' + f2(STATS[0].max) + '\ndy  평균 ' + f2(STATS[1].mean) + ' · 3σ ' + f2(3 * STATS[1].sd) + ' · 최대 ' + f2(STATS[1].max) + ' (nm)', 'reNE', 'n', 'is-wrap is-num']]
   };
   // ---------- the card: the chapter's brief ----------
   function fillStep(ch) {
@@ -211,6 +219,12 @@
     setText(el.num, home.n + ' / ' + CHAPTERS.length);
     setText(el.title, ch.name);
     rich(el.brief, ch.brief);
+    // what goes into the step and what comes out of it (a chapter's; a deep dive has none)
+    el.io.hidden = !ch.io;
+    if (ch.io) {
+      setText(el.ioIn, ch.io[0]);
+      setText(el.ioOut, ch.io[1]);
+    }
     el.terms.hidden = !(ch.terms && ch.terms.length);
     el.terms.replaceChildren();
     if (!el.terms.hidden) {
@@ -955,6 +969,7 @@
       playLabel: $('st-play-label'), restart: $('st-restart'), hero: $('st-hero'), begin: $('st-begin'), beginLabel: $('st-begin-label'),
       beginFirst: $('st-begin-first'), heroCount: $('st-hero-count'),
       card: $('st-card'), cardHead: document.querySelector('.st-card-head'), group: $('st-group'), num: $('st-num'), title: $('st-title'), brief: $('st-brief'), terms: $('st-terms'),
+      io: $('st-io'), ioIn: $('st-io-in'), ioOut: $('st-io-out'),
       illus: $('st-illus'), guide: $('st-guide'), more: $('st-more'), moreText: $('st-more-text'), src: $('st-src'),
       note: $('st-note'), back: $('st-back'), backLabel: $('st-back-label'), fig: $('st-fig'), mech: $('st-mech'), say: $('st-say'),
       deep: $('st-deep'), deepLabel: $('st-deep-label'), deepN: $('st-deep-n'),
@@ -1026,16 +1041,20 @@
 
     // Bottom strip: one button per chapter (number, short name, and a track that fills as its beats pass),
     // as wide as the chapter is long.
-    CHAPTERS.forEach((p) => {
+    // The first chapter of each group carries the group's name above it, so that the strip also reads as the
+    // five things the workflow does.
+    CHAPTERS.forEach((p, i) => {
       const button = mk('button', 'st-chap');
       button.type = 'button';
       button.title = p.n + '. ' + p.name;
-      button.setAttribute('aria-label', p.n + '단계: ' + p.short);
+      button.setAttribute('aria-label', p.group + ' · ' + p.n + '단계: ' + p.short);
       button.style.flex = p.beats.length + ' 1 0px';
+      const first = i === 0 || CHAPTERS[i - 1].group !== p.group;
+      if (first) button.classList.add('is-first');
       const track = mk('span', 'st-track');
       const fill = mk('span', 'st-fill');
       track.appendChild(fill);
-      button.append(mk('span', 'st-chap-n', String(p.n)), mk('span', 'st-chap-name', p.short), track);
+      button.append(mk('span', 'st-chap-g', first ? p.group : ''), mk('span', 'st-chap-n', String(p.n)), mk('span', 'st-chap-name', p.short), track);
       button.addEventListener('click', () => go(p.id, 0));
       el.parts.appendChild(button);
       stepEls[p.n - 1] = { button: button, fill: fill };
