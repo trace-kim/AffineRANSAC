@@ -42,11 +42,10 @@
     pts.push(b);
     p.line(pts, color, w || 1.2);
   };
-  // The four parts of an affine as squares pushed out of shape (greatly exaggerated), each with its name and,
-  // if given, a value under it.
+  // The four parts of an affine as squares pushed out of shape (greatly exaggerated), each with its name.
   const TERMS = [['평행 이동', (x, y) => [x + 6, y - 4]], ['배율', (x, y) => [x * 1.18, y * 1.18]],
     ['회전', (x, y) => [x * Math.cos(0.2) - y * Math.sin(0.2), x * Math.sin(0.2) + y * Math.cos(0.2)]], ['직교도', (x, y) => [x + 0.3 * y, y]]];
-  const termSquares = (p, L, vals, y0) => {
+  const termSquares = (p, L, y0) => {
     TERMS.forEach((it, i) => {
       const cx = 40 + i * 73.5;
       const cy = y0;
@@ -55,23 +54,24 @@
       p.fade(ent(L, 0.3 + i * 0.3, 0.5));
       p.poly(sq.map((q) => { const r = it[1](q[0], q[1]); return [cx + r[0], cy + r[1]]; }), 'rgba(255,180,110,0.15)', C.err);
       p.text(it[0], cx, y0 + 44, { align: 'center', size: 11.5, w: 700 });
-      if (vals) p.text(vals[i], cx, y0 + 60, { align: 'center', size: 9.5, w: 600, color: C.A });
       p.fade(1);
     });
   };
-  // the example's affine G in the units the repository reports: 1 scene unit is 1280 nm
-  const G_TERMS = (() => {
-    const mx = G_FIN[1] / 1280;
-    const my = G_FIN[5] / 1280;
-    const rx = G_FIN[4] / 1280;
-    const ry = -G_FIN[2] / 1280;
-    const deg = (r) => (r * 180 / Math.PI).toFixed(3) + '°';
-    return ['(' + f1(G_FIN[0]) + ', ' + f1(G_FIN[3]) + ') nm', 'x ' + Math.round(mx * 1e6) + ' · y ' + Math.round(my * 1e6) + ' ppm', deg((rx + ry) / 2), deg(rx - ry)];
-  })();
+  // a brightness histogram: bars under a curve, those that pass `lit` in the colour given
+  const histBars = (p, x0, y0, w, h, fn, lit, col) => {
+    for (let i = 0; i < 52; i++) {
+      const v = (i + 0.5) / 52;
+      const bh = fn(v) * (h - 12);
+      p.rect(x0 + i * w / 52 + 0.5, y0 + h - bh, w / 52 - 1, bh, lit(v) ? col : '#5B6272');
+    }
+  };
+  // a smooth curve of the kind a drift makes (illustrative), for the close-ups about bends
+  const bendOf = (u) => 0.5 * Math.sin(u * 4.6 + 0.3) + 0.35 * u - 0.2;
 
   // Close-ups shown in the note for what the 3D model cannot show by itself: a ratio, a profile, a
   // comparison, a chart. Each is drawn every frame from lm.live() (the same instant as the 3D view);
-  // L.beat is the stage the beat asks for. Logical size 300 × 170.
+  // L.beat is the stage the beat asks for. Logical size 300 × 170. No figure shows a value of the example in
+  // nm: they show shapes and relations.
   const DRAW = {
     // intro: the measured area, one image in it, one hole in the image (the error drawn far larger than to scale)
     scaleGap(p, L) {
@@ -135,32 +135,29 @@
       p.fade(1);
     },
 
-    // detect: the brightness histogram and the threshold that splits it
-    otsu(p, L) {
+    // detect: the brightness histogram of an image with bright bands, and the level that divides band from background
+    bandHist(p, L) {
       const x0 = 20;
       const y0 = 26;
       const w = 260;
       const h = 100;
-      plotFrame(p, x0, y0, w, h, '밝기 →', '픽셀 수');
+      plotFrame(p, x0, y0, w, h, null, '픽셀 수 (가로축: 밝기)');
       const hist = (v) => 0.55 * Math.exp(-Math.pow((v - 0.18) / 0.06, 2)) + 1.0 * Math.exp(-Math.pow((v - 0.42) / 0.09, 2)) + 0.28 * Math.exp(-Math.pow((v - 0.82) / 0.06, 2));
-      for (let i = 0; i < 52; i++) {
-        const v = (i + 0.5) / 52;
-        const bh = hist(v) * (h - 12);
-        p.rect(x0 + i * w / 52 + 0.5, y0 + h - bh, w / 52 - 1, bh, v < 0.29 ? '#5D57A6' : '#5B6272');
-      }
       const k = ent(L, 0.5, 1.4);
-      const tx = x0 + w * lerp(0.62, 0.29, k);
+      const cut = lerp(0.5, 0.66, k);
+      histBars(p, x0, y0, w, h, hist, (v) => v > cut, C.amber);
+      const tx = x0 + w * cut;
       p.line([[tx, y0 - 2], [tx, y0 + h + 2]], C.A, 2);
       p.fade(ent(L, 2.0, 0.5));
-      p.text('임계값', tx + 5, y0 + 13, { size: 11, w: 700, color: C.A });
-      p.text('구멍 안', x0 + w * 0.18, y0 + h + 14, { align: 'center', size: 10, color: C.hot });
+      p.text('기준 밝기', tx + 5, y0 + 13, { size: 11, w: 700, color: C.A });
+      p.text('구멍 안', x0 + w * 0.18, y0 + h + 14, { align: 'center', size: 10, color: C.mute });
       p.text('배경', x0 + w * 0.42, y0 + h + 14, { align: 'center', size: 10, color: C.mute });
-      p.text('밝은 띠', x0 + w * 0.82, y0 + h + 14, { align: 'center', size: 10, color: C.mute });
-      p.text('두 무리로 가장 잘 나뉘는 값을 자동으로 고릅니다 (Otsu)', 150, 162, { align: 'center', size: 10.5, color: C.text });
+      p.text('밝은 띠', x0 + w * 0.82, y0 + h + 14, { align: 'center', size: 10, w: 700, color: C.amber });
+      p.text('배경과 밝은 띠를 나누는 밝기를 자동으로 고릅니다', 150, 162, { align: 'center', size: 10.5, color: C.text });
       p.fade(1);
     },
 
-    // detect: the profile across the edge and the mid-level crossing
+    // detect: the profile across the edge, read along the normal the 3D view lights, and the mid-level crossing
     edgeProfile(p, L) {
       const x0 = 26;
       const y0 = 20;
@@ -174,8 +171,13 @@
         const u = -5 + i / 4;
         pts.push([X(u), Y(profileAt(u) + 6 * NZ[i])]);
       }
-      p.line(pts, C.white, 1.6);
-      const k = ent(L, 0.8, 0.6);
+      // while the 3D view reads the brightness along its normal, the profile is drawn as far as it has read
+      const reading = L.S.probeK > 0.05 || L.S.hotK > 0.05;
+      const read = reading ? Math.round(lerp(4, 40, L.S.probeT)) : 40;
+      p.line(pts, C.white, 1.2, null, 0.25);
+      p.line(pts.slice(0, read + 1), C.white, 1.8);
+      if (reading) p.dot(pts[read][0], pts[read][1], 4, C.A);
+      const k = reading ? smooth(clamp01((L.S.probeT - 0.9) * 10)) : ent(L, 0.8, 0.6);
       p.fade(k);
       const lo = 46;
       const hi = 212;
@@ -183,7 +185,6 @@
       p.line([[x0, Y(hi)], [x0 + w, Y(hi)]], C.hot, 1, [4, 3]);
       p.text('구멍 안의 밝기', x0 + 4, Y(lo) - 4, { size: 10, color: C.hot });
       p.text('밝은 띠의 밝기', x0 + w - 4, Y(hi) - 4, { align: 'right', size: 10, color: C.hot });
-      p.fade(ent(L, 1.6, 0.6));
       const mid = (lo + hi) / 2;
       p.line([[x0, Y(mid)], [x0 + w, Y(mid)]], C.A, 1.3);
       // the crossing on the rising side
@@ -277,7 +278,7 @@
     // match: what SEM − design is made of
     layers(p, L) {
       p.text('지금 가진 값', 150, 16, { align: 'center', size: 10, color: C.mute });
-      box(p, 92, 22, 116, 26, 'SEM − 설계', { fill: '#1A1F29', edge: C.err, color: C.err, size: 12, w: 700 });
+      box(p, 92, 22, 116, 26, '차이 (SEM − 설계)', { fill: '#1A1F29', edge: C.err, color: C.err, size: 11.5, w: 700 });
       p.text('=', 150, 66, { align: 'center', size: 14, w: 700, color: C.mute });
       const cell = (x, w, title, col, k, glyph) => {
         p.fade(k);
@@ -285,31 +286,150 @@
         glyph(x + w / 2, 94);
         p.text(title, x + w / 2, 120, { align: 'center', size: 10, w: 700, color: col });
       };
-      cell(8, 72, '드리프트', C.f1, ent(L, 0.4, 0.4), (cx, cy) => {
-        const pts = [];
-        for (let i = 0; i <= 22; i++) pts.push([cx - 27 + i * 2.5, cy + 6 * Math.sin(i * 0.45)]);
-        p.line(pts, C.f1, 1.6);
-      });
-      p.fade(ent(L, 0.7, 0.4));
-      p.text('+', 89, 106, { align: 'center', size: 13, w: 700, color: C.mute });
-      cell(98, 72, '아핀', C.f1, ent(L, 0.8, 0.4), (cx, cy) => {
+      cell(8, 84, '좌표 전체의 틀어짐', C.f1, ent(L, 0.4, 0.4), (cx, cy) => {
         p.poly([[cx - 16, cy - 9], [cx + 20, cy - 12], [cx + 15, cy + 10], [cx - 21, cy + 8]], null, C.f1);
         p.poly([[cx - 13, cy - 8], [cx + 13, cy - 8], [cx + 13, cy + 8], [cx - 13, cy + 8]], null, C.faint);
       });
+      p.fade(ent(L, 0.7, 0.4));
+      p.text('+', 100, 106, { align: 'center', size: 13, w: 700, color: C.mute });
+      cell(108, 64, '드리프트', C.f1, ent(L, 0.8, 0.4), (cx, cy) => {
+        const pts = [];
+        for (let i = 0; i <= 20; i++) pts.push([cx - 24 + i * 2.4, cy + 6 * Math.sin(i * 0.5)]);
+        p.line(pts, C.f1, 1.6);
+      });
       p.fade(ent(L, 1.3, 0.4));
-      p.text('+', 179, 106, { align: 'center', size: 13, w: 700, color: C.mute });
+      p.text('+', 180, 106, { align: 'center', size: 13, w: 700, color: C.mute });
       cell(188, 104, '레지스트레이션 오차', C.A, ent(L, 1.4, 0.4), (cx, cy) => {
         [[-26, 2, 5, -4], [-9, -3, -4, 5], [9, 3, 5, 3], [26, -2, -3, -5]].forEach((q) => p.arrow(cx + q[0], cy + q[1], cx + q[0] + q[2], cy + q[1] + q[3], C.A, 1.3, 4));
       });
       p.fade(ent(L, 2.0, 0.5));
-      p.line([[8, 134], [170, 134]], C.f1, 1.2);
-      p.text('측정 오차: 다음 두 단계에서 뺍니다', 89, 151, { align: 'center', size: 10.5, w: 700, color: C.f1 });
+      p.line([[8, 134], [172, 134]], C.f1, 1.2);
+      p.text('측정 오차: 좌표 보정에서 뺍니다', 90, 151, { align: 'center', size: 10.5, w: 700, color: C.f1 });
       p.line([[188, 134], [292, 134]], C.A, 1.2);
       p.text('구하려는 값', 240, 151, { align: 'center', size: 10.5, w: 700, color: C.A });
       p.fade(1);
     },
 
-    // drift: a stripe's row means, its smooth curve, the common line, and the bend between them
+    // calibration: SEM − design along a line of holes is a slowly changing part plus a part of each hole's own
+    separate(p, L) {
+      const panel = (x, title, col) => {
+        p.rect(x, 34, 88, 84, '#10131A', C.grid, 4);
+        p.text(title, x + 44, 26, { align: 'center', size: 10.5, w: 700, color: col });
+      };
+      const slow = (u) => 22 * Math.sin(u * 3.0 + 0.3) + 16 * (u - 0.5);
+      const own = (i) => 9 * NZ[i * 3 + 1];
+      const N = 15;
+      const X = (x, i) => x + 8 + i * 72 / (N - 1);
+      panel(10, '차이', C.err);
+      for (let i = 0; i < N; i++) p.dot(X(10, i), 76 - slow(i / (N - 1)) - own(i), 2.6, C.err);
+      p.text('컨택홀이 놓인 순서 →', 54, 132, { align: 'center', size: 9.5, color: C.mute });
+      p.fade(ent(L, 0.6, 0.5));
+      p.text('=', 103, 80, { align: 'center', size: 14, w: 700, color: C.mute });
+      panel(108, '서서히 변하는 부분', C.f1);
+      p.line(Array.from({ length: 31 }, (_, i) => [118 + i * 72 / 30, 76 - slow(i / 30)]), C.f1, 2);
+      p.text('측정 오차', 152, 132, { align: 'center', size: 10, w: 700, color: C.f1 });
+      p.fade(ent(L, 1.3, 0.5));
+      p.text('+', 201, 80, { align: 'center', size: 14, w: 700, color: C.mute });
+      panel(206, '제각각인 부분', C.A);
+      p.line([[214, 76], [286, 76]], C.faint, 0.8, [3, 3]);
+      for (let i = 0; i < N; i++) p.dot(X(206, i), 76 - own(i), 2.6, C.A);
+      p.text('패턴의 오차', 250, 132, { align: 'center', size: 10, w: 700, color: C.A });
+      p.fade(ent(L, 2.0, 0.5));
+      p.text('서서히 변하는 부분을 추정해 빼면 패턴의 오차가 남습니다', 150, 158, { align: 'center', size: 10.5, w: 700, color: C.text });
+      p.fade(1);
+    },
+
+    // calibration: the four parts of an affine
+    affineTerms(p, L) {
+      p.text('아핀 변환을 이루는 네 가지 (크게 과장한 그림)', 150, 18, { align: 'center', size: 10, color: C.mute });
+      termSquares(p, L, 76);
+      p.fade(ent(L, 1.8, 0.5));
+      p.text('회색: 설계 좌표 · 주황: 측정된 좌표', 150, 158, { align: 'center', size: 10, color: C.text });
+      p.fade(1);
+    },
+
+    // calibration: a bent curve is nearly straight inside a short window; a straight piece per window follows it
+    bendChords(p, L) {
+      const x0 = 24;
+      const y0 = 18;
+      const w = 258;
+      const h = 100;
+      plotFrame(p, x0, y0, w, h, 'y (찍은 순서) →', '차이');
+      const X = (u) => x0 + 8 + u * (w - 16);
+      const Y = (v) => y0 + h / 2 - v * 50;
+      p.line(Array.from({ length: 61 }, (_, i) => [X(i / 60), Y(bendOf(i / 60))]), C.hot, 1.6);
+      // the window moves along; inside it, the straight line through the curve's ends there
+      const n = 6;
+      const k = (L.st * 0.7) % n;
+      const hw = 0.11;
+      for (let i = 0; i < n; i++) {
+        const c = 0.12 + i * 0.152;
+        const on = Math.floor(k) === i;
+        if (on) p.rect(X(c - hw), y0 + 3, X(c + hw) - X(c - hw), h - 6, 'rgba(143,211,255,0.12)', C.f1, 2);
+        // a straight line fitted to the curve inside the window (through its ends is close enough to draw)
+        const done = i < Math.floor(k) || on;
+        if (done) p.line([[X(c - hw), Y(bendOf(c - hw))], [X(c + hw), Y(bendOf(c + hw))]], C.A, on ? 2.4 : 1.4, null, on ? 1 : 0.7);
+      }
+      p.line([[30, 142], [48, 142]], C.hot, 1.6);
+      p.text('휜 열', 53, 146, { size: 10, w: 600, color: C.hot });
+      p.line([[100, 142], [118, 142]], C.A, 2.2);
+      p.text('창 안에서 맞춘 직선', 123, 146, { size: 10, w: 700, color: C.A });
+      p.text('좁은 창 안에서는 휜 선도 거의 직선입니다', 150, 163, { align: 'center', size: 10, color: C.mute });
+    },
+
+    // calibration: across the three stripes at one height. One straight line (one affine) cannot pass through three
+    // levels; a line per stripe can.
+    stripeFit(p, L) {
+      const lv = [0.55, -0.6, 0.25];   // how far each stripe has drifted at this height (illustrative)
+      const cols = [C.f0, C.f1, C.f2];
+      const panel = (y0, per, title, k) => {
+        p.fade(k);
+        p.rect(20, y0, 260, 58, '#10131A', C.grid, 4);
+        p.text(title, 26, y0 + 13, { size: 10, w: 700, color: per ? C.sem : C.bad });
+        const Y = (v) => y0 + 36 - v * 16;
+        lv.forEach((v, s) => {
+          for (let i = 0; i < 7; i++) p.dot(40 + s * 84 + i * 10, Y(v + 0.14 * NZ[s * 7 + i]), 2.4, cols[s]);
+          if (per) p.line([[36 + s * 84, Y(v)], [106 + s * 84, Y(v)]], C.A, 2);
+        });
+        // one line through all three: least squares over the stripes' levels
+        if (!per) {
+          const m = (lv[0] + lv[1] + lv[2]) / 3;
+          const b = (lv[2] - lv[0]) / 2;
+          p.line([[36, Y(m - b * 1.15)], [274, Y(m + b * 1.15)]], C.A, 2);
+        }
+      };
+      // the first beat shows the one line alone; the second adds the lines per stripe under it
+      panel(8, false, '창 하나: 직선 하나로는 세 스트라이프를 다 맞추지 못함', L.beat === 1 ? 0.55 : 1);
+      if (L.beat === 1) panel(76, true, '스트라이프마다 창: 각자 맞춤', ent(L, 0.4, 0.6));
+      else {
+        p.fade(ent(L, 1.2, 0.6));
+        p.text('직선에서 벗어난 만큼이 보정 뒤에 남습니다', 150, 108, { align: 'center', size: 10.5, w: 700, color: C.A });
+      }
+      p.fade(1);
+      p.text('한 높이에서 본 세 스트라이프의 차이 (x →)', 150, 150, { align: 'center', size: 10, color: C.mute });
+      ['스트라이프 1', '2', '3'].forEach((s, i) => p.text(s, 70 + i * 84, 164, { align: 'center', size: 10, w: 700, color: cols[i] }));
+    },
+
+    // calibration: what it takes away and what it leaves
+    limits(p, L) {
+      const row = (y, label, col, gone, k) => {
+        p.fade(k);
+        p.rect(14, y, 176, 30, '#161A22', col, 5);
+        p.text(label, 24, y + 19, { size: 10.5, w: 700, color: col });
+        p.text(gone ? '빠짐' : '남음', 246, y + 19, { align: 'center', size: 11, w: 700, color: gone ? C.mute : C.sem });
+        if (gone) p.line([[20, y + 15], [184, y + 15]], C.mute, 1.2);
+        p.arrow(194, y + 15, 216, y + 15, C.faint, 1.2, 5);
+      };
+      row(12, '측정 오차 (서서히 변함)', C.f1, true, 1);
+      row(52, '패턴의 오차 중 서서히 변하는 부분', C.A, true, ent(L, 0.6, 0.5));
+      row(92, '패턴의 오차 중 제각각인 부분', C.A, false, ent(L, 1.2, 0.5));
+      p.fade(ent(L, 1.9, 0.5));
+      p.text('보정은 ‘서서히 변하는가’만 보고 빼므로, 그 원인이', 150, 144, { align: 'center', size: 10.5, color: C.text });
+      p.text('측정인지 패턴인지는 구별하지 못합니다', 150, 160, { align: 'center', size: 10.5, color: C.text });
+      p.fade(1);
+    },
+
+    // calibration, the other method: a stripe's row means, its smooth curve, the common line, and the bend between them
     bendMinusLine(p, L) {
       const S = L.S;
       const f = FENCE[2];
@@ -339,16 +459,7 @@
       p.text(sub > 0.5 ? '휜 부분을 뺀 뒤' : '색칠한 부분 = 빼는 양', x0 + w, y0 + h + 26, { align: 'right', size: 10, w: 700, color: C.A });
     },
 
-    // ransac: the four parts of an affine
-    affineTerms(p, L) {
-      p.text('아핀 변환을 이루는 네 가지 (크게 과장한 그림)', 150, 18, { align: 'center', size: 10, color: C.mute });
-      termSquares(p, L, null, 76);
-      p.fade(ent(L, 1.8, 0.5));
-      p.text('회색: 원래 좌표 · 주황: 측정된 좌표', 150, 158, { align: 'center', size: 10, color: C.text });
-      p.fade(1);
-    },
-
-    // ransac: a straight line fitted to points, one group of which is far off: all points alike against the
+    // a straight line fitted to points, one group of which is far off: all points alike against the
     // points that agree
     pull(p, L) {
       const x0 = 22;
@@ -378,7 +489,7 @@
       p.line([[X(0), Y(fg[0])], [X(1), Y(fg[0] + fg[1])]], C.sem, 1.2, [5, 4], 0.9);
       p.line([[X(0), Y(cur[0])], [X(1), Y(cur[0] + cur[1])]], C.bad, 2);
       p.fade(ent(L, 2.2, 0.5));
-      p.text('크게 벗어난 점', X(0.92), Y(0.98) + 24, { align: 'center', size: 10, w: 700, color: C.bad });
+      p.text('한쪽에 몰린 크게 틀린 값', X(0.92), Y(0.98) + 24, { align: 'right', size: 10, w: 700, color: C.bad });
       p.fade(1);
       p.line([[24, 142], [44, 142]], C.bad, 2);
       p.text('모든 점을 똑같이 써서 맞춘 선', 50, 146, { size: 10, w: 700, color: C.bad });
@@ -386,47 +497,85 @@
       p.text('벗어난 점을 빼고 맞춘 선', 50, 162, { size: 10, w: 600, color: C.sem });
     },
 
-    // report: the example's G written out as its four parts
-    gTerms(p, L) {
-      p.text('이 예의 G를 풀어 쓴 값 (그림은 크게 과장)', 150, 18, { align: 'center', size: 10, color: C.mute });
-      termSquares(p, L, G_TERMS, 70);
-      p.fade(ent(L, 1.8, 0.5));
-      p.text('측정 좌표가 설계에 대해 틀어져 있던 양', 150, 160, { align: 'center', size: 10.5, w: 700, color: C.err });
+    // report: what the summary numbers are, on a histogram of one component (shape only)
+    stats(p, L) {
+      const x0 = 22;
+      const y0 = 22;
+      const w = 256;
+      const h = 92;
+      plotFrame(p, x0, y0, w, h, 'dx →', '컨택홀 수');
+      const mean = 0.46;
+      const sd = 0.07;
+      for (let i = 0; i < 40; i++) {
+        const v = (i + 0.5) / 40;
+        const bh = (Math.exp(-Math.pow((v - mean) / sd, 2) / 2) * (h - 16)) * (1 + 0.12 * NZ[i]);
+        if (bh > 1) p.rect(x0 + i * w / 40 + 0.5, y0 + h - bh, w / 40 - 1, bh, '#5B6272');
+      }
+      // one value far out
+      p.rect(x0 + 0.9 * w, y0 + h - 5, w / 40 - 1, 5, C.bad);
+      const X = (v) => x0 + v * w;
+      p.fade(ent(L, 0.4, 0.5));
+      p.line([[X(mean), y0 + 4], [X(mean), y0 + h]], C.A, 1.6);
+      p.text('평균', X(mean) + 5, y0 + 14, { size: 10.5, w: 700, color: C.A });
+      p.fade(ent(L, 1.0, 0.5));
+      const ys = y0 + h + 22;
+      p.line([[X(mean - 3 * sd), ys], [X(mean + 3 * sd), ys]], C.f1, 1.6);
+      p.line([[X(mean - 3 * sd), ys - 4], [X(mean - 3 * sd), ys + 4]], C.f1, 1.6);
+      p.line([[X(mean + 3 * sd), ys - 4], [X(mean + 3 * sd), ys + 4]], C.f1, 1.6);
+      p.text('평균 ± 3σ: 거의 모든 값이 드는 폭', X(mean), ys + 16, { align: 'center', size: 10.5, w: 700, color: C.f1 });
+      p.fade(ent(L, 1.6, 0.5));
+      p.arrow(X(0.9) + 3, y0 + h - 30, X(0.9) + 3, y0 + h - 9, C.bad, 1.3, 5);
+      p.text('최대', X(0.9) + 3, y0 + h - 35, { align: 'center', size: 10.5, w: 700, color: C.bad });
       p.fade(1);
     },
 
-    // recap: how much of what the measurement added is left after each step (RMS over the holes, nm)
+    // recap: what each step takes out of SEM − design
     peel(p, L) {
-      p.text('측정이 보탠 오차 (전체 컨택홀의 RMS, nm)', 150, 16, { align: 'center', size: 10.5, w: 700 });
-      const names = [['기록된', '위치'], ['스티칭', '뒤'], ['드리프트', '보정 뒤'], ['아핀', '보정 뒤']];
-      const top = 30;
-      const base = 118;
-      const sc = (base - top) / REMAIN[0];
-      REMAIN.forEach((v, i) => {
-        const x = 34 + i * 64;
-        const k = ent(L, 0.3 + i * 0.45, 0.5);
-        const bh = Math.max(1.5, v * sc * k);
-        p.rect(x, base - bh, 40, bh, i === 3 ? C.sem : C.err, null, 3);
-        p.fade(k);
-        p.text(f1(v), x + 20, base - bh - 5, { align: 'center', size: 11.5, w: 700, color: i === 3 ? C.sem : C.text });
-        p.fade(1);
-        p.text(names[i][0], x + 20, base + 14, { align: 'center', size: 10, color: C.text });
-        p.text(names[i][1], x + 20, base + 27, { align: 'center', size: 10, color: C.text });
+      const parts = [['이미지마다의 위치 오차', C.amber, 78], ['좌표 전체의 틀어짐 · 드리프트', C.f1, 104], ['패턴의 오차', C.A, 62]];
+      const rows = [['기록된 위치에 놓은 뒤', 3], ['스티칭 뒤', 2], ['좌표 보정 뒤', 1]];
+      rows.forEach((r, j) => {
+        const y = 14 + j * 46;
+        p.fade(ent(L, 0.3 + j * 0.7, 0.5));
+        p.text(r[0], 14, y + 9, { size: 10, w: 700, color: C.text });
+        let x = 14;
+        parts.slice().reverse().forEach((q, i) => {
+          const live = i < r[1];
+          p.rect(x, y + 14, q[2], 22, live ? '#161A22' : 'transparent', live ? q[1] : 'rgba(107,117,134,0.5)', 4);
+          p.text(q[0], x + q[2] / 2, y + 29, { align: 'center', size: 9.5, w: live ? 700 : 500, color: live ? q[1] : C.faint });
+          if (!live) p.line([[x + 6, y + 25], [x + q[2] - 6, y + 25]], C.faint, 1);
+          x += q[2] + 6;
+        });
       });
-      p.line([[24, base], [280, base]], C.line, 1);
-      // what is left when the drift step is skipped
       p.fade(ent(L, 2.4, 0.5));
-      const sy = base - SKIP.rms * sc;
-      p.line([[226, sy], [266, sy]], C.bad, 1.4, [4, 3]);
-      p.text('드리프트 보정 없이', 222, sy - 16, { align: 'right', size: 9.5, color: C.bad });
-      p.text('아핀만 맞추면 ' + f1(SKIP.rms), 222, sy - 3, { align: 'right', size: 9.5, w: 700, color: C.bad });
+      p.text('남은 것이 레지스트레이션 오차입니다', 150, 164, { align: 'center', size: 10.5, w: 700, color: C.A });
       p.fade(1);
     },
 
     // ---------- deep dives ----------
-    // denoise: subtracting a background that brightens toward one side
+    // regions: an image without bright bands has two groups of brightness; Otsu's threshold divides them
+    otsu(p, L) {
+      const x0 = 20;
+      const y0 = 26;
+      const w = 260;
+      const h = 100;
+      plotFrame(p, x0, y0, w, h, null, '픽셀 수 (가로축: 밝기)');
+      const hist = (v) => 0.5 * Math.exp(-Math.pow((v - 0.22) / 0.06, 2)) + 1.0 * Math.exp(-Math.pow((v - 0.58) / 0.1, 2));
+      const k = ent(L, 0.5, 1.4);
+      const cut = lerp(0.7, 0.37, k);
+      histBars(p, x0, y0, w, h, hist, (v) => v < cut, '#8E86D9');
+      const tx = x0 + w * cut;
+      p.line([[tx, y0 - 2], [tx, y0 + h + 2]], C.A, 2);
+      p.fade(ent(L, 2.0, 0.5));
+      p.text('임계값', tx + 5, y0 + 13, { size: 11, w: 700, color: C.A });
+      p.text('구멍 안', x0 + w * 0.22, y0 + h + 14, { align: 'center', size: 10, w: 700, color: C.hot });
+      p.text('배경', x0 + w * 0.58, y0 + h + 14, { align: 'center', size: 10, color: C.mute });
+      p.text('두 무리로 가장 잘 나뉘는 값을 자동으로 고릅니다 (Otsu)', 150, 162, { align: 'center', size: 10.5, color: C.text });
+      p.fade(1);
+    },
+
+    // regions: subtracting a background that brightens toward one side
     flatten(p, L) {
-      const k = ent(L, 1.2, 1.0);
+      const k = smooth(clamp01((L.st - 4.0) / 1.0));
       const x0 = 20;
       const y0 = 22;
       const w = 260;
@@ -436,18 +585,18 @@
       for (let i = 0; i <= 120; i++) {
         const u = i / 120;
         const per = (u * 6) % 1;
-        const holeV = per > 0.4 && per < 0.6 ? -40 : 0;
-        const bg = 60 * u * (1 - k);
-        pts.push([x0 + u * w, y0 + h - (40 + bg + 30 + holeV) * h / 170]);
+        const holeV = per > 0.4 && per < 0.6 ? -44 : 0;
+        const bg = 76 * (u - 0.5) * (1 - k);
+        pts.push([x0 + u * w, y0 + h - (40 + bg + 44 + holeV) * h / 170]);
       }
       p.line(pts, C.white, 1.4);
-      const ty = y0 + h - 85 * h / 170;
+      const ty = y0 + h - 62 * h / 170;
       p.line([[x0, ty], [x0 + w, ty]], C.A, 1.2, [5, 4]);
-      p.text('임계값', x0 + w - 4, ty - 5, { align: 'right', size: 10.5, w: 700, color: C.A });
-      p.text(k < 0.5 ? '배경이 오른쪽으로 밝아짐: 일부 구멍만 임계값 아래' : '배경을 뺀 뒤: 모든 구멍이 임계값 아래', 150, 152, { align: 'center', size: 10.5, w: 700, color: k < 0.5 ? C.bad : C.sem });
+      p.text('임계값', x0 + w - 4, ty + 13, { align: 'right', size: 10.5, w: 700, color: C.A });
+      p.text(k < 0.5 ? '왼쪽은 배경까지 임계값 아래, 오른쪽은 구멍도 임계값 위' : '배경을 뺀 뒤: 구멍만 임계값 아래', 150, 152, { align: 'center', size: 10.5, w: 700, color: k < 0.5 ? C.bad : C.sem });
     },
 
-    // denoise: the same noisy edge after three methods (illustrative curves)
+    // regions: the same noisy edge after three methods (illustrative curves)
     denoiseCompare(p, L) {
       const cell = (x, y, label, fn, col) => {
         p.rect(x, y, 136, 62, '#10131A', C.grid, 4);
@@ -468,7 +617,7 @@
       p.text('경계를 가로지르는 밝기 (개념을 보이는 그림)', 150, 164, { align: 'center', size: 9.5, color: C.mute });
     },
 
-    // denoise: upscaling refines the grid the outline is found on
+    // regions: upscaling refines the grid the outline is found on
     upscale(p, L) {
       const stair = (cx, cy, r, n, col) => {
         const pu = 2 * r / n;
@@ -488,14 +637,14 @@
       stair(214, 74, 44, 24, '#5D57A6');
       p.text('4배로 키운 뒤', 214, 142, { align: 'center', size: 10.5, w: 700 });
       p.fade(ent(L, 1.6, 0.5));
-      p.text('초록 선: 실제 경계 · 보라: 임계값으로 골라낸 픽셀', 150, 162, { align: 'center', size: 10, color: C.text });
+      p.text('초록 선: 실제 경계 · 보라: 골라낸 픽셀', 150, 162, { align: 'center', size: 10, color: C.text });
       p.fade(1);
     },
 
     // edge: the direction across the edge, and the brightness read along it
     normals(p, L) {
-      const cx = 110;
-      const cy = 150;
+      const cx = 96;
+      const cy = 176;
       const R = 110;
       const pts = [];
       for (let i = -9; i <= 9; i++) {
@@ -504,20 +653,23 @@
       }
       pts.forEach((q, i) => p.dot(q[0], q[1], i === 9 ? 4 : 2.6, i >= 6 && i <= 12 ? C.A : C.faint));
       const c = pts[9];
+      p.text('골라낸 영역의 경계 (점)', 12, 122, { size: 10, color: C.mute });
       p.fade(ent(L, 0.4, 0.5));
       p.line([[pts[5][0], pts[5][1]], [pts[13][0], pts[13][1]]], C.f1, 1.3);
-      p.text('경계의 방향', pts[13][0] + 6, pts[13][1] + 4, { size: 10, w: 600, color: C.f1 });
+      p.text('이웃한 점들이 정하는', 176, 92, { size: 10, w: 600, color: C.f1 });
+      p.text('경계의 방향', 176, 106, { size: 10, w: 600, color: C.f1 });
       p.fade(ent(L, 1.0, 0.5));
       p.line([[c[0], c[1] + 30], [c[0], c[1] - 30]], C.white, 1.6);
       p.arrow(c[0], c[1], c[0], c[1] - 32, C.white, 1.6, 6);
       for (let k = -5; k <= 5; k++) p.dot(c[0], c[1] - k * 6, 1.6, C.hot);
-      p.text('수직 방향으로 밝기를 읽음', c[0] + 10, c[1] - 26, { size: 10.5, w: 700 });
-      p.text('안쪽 5픽셀 ~ 바깥쪽 5픽셀', c[0] + 10, c[1] - 11, { size: 10, color: C.mute });
+      p.text('그에 수직인 방향으로 밝기를 읽음', c[0] + 10, c[1] - 34, { size: 10.5, w: 700 });
+      p.text('안쪽 5픽셀 ~ 바깥쪽 5픽셀', c[0] + 10, c[1] - 20, { size: 10, color: C.mute });
       p.fade(1);
-      p.text('임계값으로 골라낸 경계', cx - R * 0.86, cy - R * 0.5, { size: 10, color: C.mute });
+      p.text('구멍 안쪽 ↓ · 바깥쪽 ↑', 150, 160, { align: 'center', size: 10, color: C.mute });
     },
 
-    // edge: the default mid-level rule (stage 0) and the rules for images without a bright band (stage 1)
+    // edge: the mid-level rule (stage 0), the one threshold for images without a bright band (stage 1), the steepest
+    // rise and why it wanders (stage 2)
     edgeRules(p, L) {
       const x0 = 24;
       const y0 = 20;
@@ -539,45 +691,31 @@
         p.dot(X(u), Y(129), 4, C.sem);
         p.text('중간 밝기를 지나는 지점 = 경계', X(u) + 8, Y(129) + 14, { size: 10.5, w: 700, color: C.sem });
         p.fade(1);
-        p.text('픽셀 사이의 위치는 두 픽셀의 밝기를 직선으로 이어 구합니다', 150, 160, { align: 'center', size: 10, color: C.mute });
+        p.text('컨택홀마다 두 밝기를 따로 구합니다', 150, 160, { align: 'center', size: 10, color: C.mute });
         return;
       }
-      // a rise without a rim, with noise: the steepest point wanders, the one threshold does not
+      // a rise without a rim, with noise
       const step = (u) => 50 + 140 / (1 + Math.exp(-u / 0.9));
-      p.line(Array.from({ length: 41 }, (_, i) => [X(-5 + i / 4), Y(step(-5 + i / 4) + 9 * NZ[i + 3])]), C.white, 1.6);
-      p.fade(ent(L, 0.4, 0.5));
-      p.line([[x0, Y(110)], [x0 + w, Y(110)]], C.A, 1.3);
-      p.dot(X(-0.25), Y(110), 4, C.sem);
-      p.text('이미지 전체의 임계값을 지나는 지점', X(-0.25) + 8, Y(110) + 15, { size: 10, w: 700, color: C.sem });
-      p.fade(ent(L, 1.2, 0.5));
-      [-1.3, 0.4, 1.1].forEach((u) => p.ring(X(u), Y(step(u)), 5, C.bad, 1.2));
-      p.text('가장 가파른 지점: 잡음에 따라 달라짐', X(1.1) + 8, Y(step(1.1)) - 8, { align: 'right', size: 10, w: 600, color: C.bad });
-      p.fade(1);
-      p.text('밝은 띠가 없는 이미지', 150, 160, { align: 'center', size: 10, color: C.mute });
-    },
-
-    // contours: closed and open contours, each point facing out of its region
-    contourTypes(p, L) {
-      p.rect(40, 16, 150, 130, '#3C434F', C.line, 2);
-      p.ctx.save();
-      p.ctx.beginPath();
-      p.ctx.rect(40, 16, 150, 130);
-      p.ctx.clip();
-      p.ring(90, 60, 18, C.hot, 2);
-      p.poly([[120, 96], [168, 96], [168, 110], [136, 110], [136, 132], [120, 132]], null, C.hot);
-      // an open contour where the frame cuts a region
-      p.ring(192, 50, 22, C.A, 2);
-      p.ctx.restore();
-      p.fade(ent(L, 0.6, 0.5));
-      [0, 1, 2, 3, 4, 5].forEach((i) => {
-        const a = i * Math.PI / 3;
-        p.arrow(90 + 18 * Math.cos(a), 60 + 18 * Math.sin(a), 90 + 30 * Math.cos(a), 60 + 30 * Math.sin(a), C.white, 1, 4);
-      });
-      p.fade(1);
-      p.text('닫힌 윤곽선', 200, 100, { size: 10.5, w: 700, color: C.hot });
-      p.text('열린 윤곽선', 200, 36, { size: 10.5, w: 700, color: C.A });
-      p.text('(가장자리에서 끊김)', 200, 51, { size: 10, color: C.mute });
-      p.text('화살표: 경계가 향하는 쪽 (영역의 바깥)', 40, 162, { size: 10, color: C.mute });
+      const seed = L.beat === 2 ? Math.floor(L.st / 1.3) * 5 : 0;
+      const noisy = (i) => step(-5 + i / 4) + 9 * NZ[(i + 3 + seed) % 64];
+      p.line(Array.from({ length: 41 }, (_, i) => [X(-5 + i / 4), Y(noisy(i))]), C.white, 1.6);
+      if (L.beat === 1) {
+        p.fade(ent(L, 0.4, 0.5));
+        p.line([[x0, Y(120)], [x0 + w, Y(120)]], C.A, 1.3);
+        p.dot(X(0), Y(120), 4, C.sem);
+        p.text('임계값을 지나는 지점 = 경계', X(0) + 8, Y(120) + 15, { size: 10.5, w: 700, color: C.sem });
+        p.text('이미지 전체에 하나인 임계값', x0 + 4, Y(120) - 5, { size: 10, color: C.A });
+        p.fade(1);
+        p.text('밝은 띠가 없는 이미지: 띠의 밝기를 쓸 수 없습니다', 150, 160, { align: 'center', size: 10, color: C.mute });
+        return;
+      }
+      // the steepest step of this noise: it moves when the noise changes
+      let best = 1;
+      for (let i = 1; i <= 40; i++) if (noisy(i) - noisy(i - 1) > noisy(best) - noisy(best - 1)) best = i;
+      const ub = -5 + (best - 0.5) / 4;
+      p.ring(X(ub), Y((noisy(best) + noisy(best - 1)) / 2), 6, C.bad, 1.6);
+      p.text('가장 가파른 지점', X(ub) + 10, Y((noisy(best) + noisy(best - 1)) / 2) + 4, { size: 10.5, w: 700, color: C.bad });
+      p.text('잡음이 달라지면 가장 가파른 지점도 달라집니다', 150, 160, { align: 'center', size: 10, color: C.mute });
     },
 
     // contours: distances only between edges facing the same way (8 sectors of 45°)
@@ -591,13 +729,14 @@
       });
       p.text('경계가 향하는 쪽을', cx, 126, { align: 'center', size: 10, w: 600 });
       p.text('8방향으로 구분', cx, 140, { align: 'center', size: 10, w: 600 });
-      // two edges of a feature seen in two images, slightly apart
+      // the two edges of a line seen in two images, slightly apart
       const ex = 140;
-      p.line([[ex, 30], [ex, 120]], SECT[0], 2.2);
-      p.line([[ex + 70, 30], [ex + 70, 120]], SECT[4], 2.2);
+      p.rect(ex, 30, 70, 90, 'rgba(255,255,255,0.07)', null);
+      p.line([[ex, 30], [ex, 120]], SECT[4], 2.2);
+      p.line([[ex + 70, 30], [ex + 70, 120]], SECT[0], 2.2);
       p.fade(ent(L, 0.4, 0.5));
-      p.line([[ex + 9, 34], [ex + 9, 124]], SECT[0], 2.2, [4, 3]);
-      p.line([[ex + 79, 34], [ex + 79, 124]], SECT[4], 2.2, [4, 3]);
+      p.line([[ex + 9, 34], [ex + 9, 124]], SECT[4], 2.2, [4, 3]);
+      p.line([[ex + 79, 34], [ex + 79, 124]], SECT[0], 2.2, [4, 3]);
       p.fade(ent(L, 1.0, 0.6));
       [50, 75, 100].forEach((y) => {
         p.line([[ex, y], [ex + 9, y]], C.white, 1.2);
@@ -605,10 +744,10 @@
       });
       p.text('같은 쪽을 향한 경계끼리만 거리를 잽니다', 190, 146, { align: 'center', size: 10.5, w: 700, color: C.white });
       p.fade(1);
-      p.text('실선: 이미지 1 · 점선: 이미지 2', 190, 22, { align: 'center', size: 10, color: C.mute });
+      p.text('실선: 이미지 6 · 점선: 위쪽 이미지', 190, 22, { align: 'center', size: 10, color: C.mute });
     },
 
-    // slip: below half a pitch the nearest point is the same hole, above it the neighbour
+    // ways: below half a pitch the nearest point is the same hole, above it the neighbour
     periodTrap(p, L) {
       const P = 52;
       const row = (y, off, label, ok) => {
@@ -632,33 +771,61 @@
       p.text('이미지 11', 258, 166, { size: 10, color: C.amber });
     },
 
-    // slip: an image's candidate shifts, judged by how many of the expected holes pair (illustrative shares)
+    // ways: an image's candidate shifts, judged by how many of the expected holes pair (lengths illustrative)
     candidates(p, L) {
-      const rows = [['한 칸 왼쪽', 0.81], ['이동 없음 (기록된 위치)', 1.0], ['한 칸 오른쪽', 0.78]];
-      p.text('후보 이동량마다, 이웃 이미지들과 짝지어진 컨택홀의 비율', 150, 18, { align: 'center', size: 10, w: 600 });
+      const rows = [['한 칸 왼쪽', 0.8], ['기록된 위치', 1.0], ['한 칸 오른쪽', 0.77]];
+      p.text('후보 자리마다, 이웃 이미지들과 짝지어진 컨택홀의 비율', 150, 18, { align: 'center', size: 10, w: 600 });
       rows.forEach((r, i) => {
         const y = 34 + i * 34;
         const k = ent(L, 0.3 + i * 0.3, 0.6);
         p.text(r[0], 14, y + 15, { size: 10.5, w: 600, color: i === 1 ? C.A : C.text });
-        p.rect(150, y + 4, 120, 14, '#10131A', C.grid, 3);
-        p.rect(150, y + 4, 120 * r[1] * k, 14, i === 1 ? C.sem : C.faint, null, 3);
-        p.text(Math.round(r[1] * 100 * k) + '%', 276, y + 15, { size: 10, w: 700, color: C.text });
+        p.rect(110, y + 4, 150, 14, '#10131A', C.grid, 3);
+        p.rect(110, y + 4, 150 * r[1] * k, 14, i === 1 ? C.sem : C.faint, null, 3);
+        if (i === 1 && k > 0.9) checkMark(p, 276, y + 11, 6, C.sem);
       });
       p.fade(ent(L, 1.6, 0.5));
-      p.text('가장 잘 맞는 이동량을 고릅니다 (비율은 예)', 150, 150, { align: 'center', size: 10.5, w: 700, color: C.A });
+      p.text('가장 잘 맞는 자리를 고르고, 같으면 기록된 위치에', 150, 148, { align: 'center', size: 10.5, w: 700, color: C.A });
+      p.text('가장 가까운 것을 택합니다', 150, 163, { align: 'center', size: 10.5, w: 700, color: C.A });
       p.fade(1);
+    },
+
+    // ways: at its own place a pair is one hole seen twice; a pitch off it is two holes, each with its own error
+    fingerprint(p, L) {
+      const P = 50;
+      const own = [[3, -2], [-3, 3], [2, 4], [-4, -3], [4, 1]];   // each hole's own placement error (drawn large)
+      const row = (y, shift, label, ok) => {
+        p.text(label, 8, y - 16, { size: 10.5, w: 700, color: ok ? C.sem : C.bad });
+        for (let i = 0; i < 5; i++) {
+          const a = [34 + i * P + own[i][0], y + own[i][1]];
+          // the other image's sighting, as the pairing takes it: of the same hole, or of the next one
+          const j = i + shift;
+          if (j > 4) continue;
+          const b = [34 + i * P + own[j][0], y + own[j][1]];
+          p.ring(34 + i * P, y, 9, C.faint, 0.8, 0.7, [2, 2]);
+          p.dot(a[0], a[1], 4.2, C.pink);
+          p.dot(b[0], b[1], 2.4, C.amber);
+          if (!ok) p.line([a, b], C.bad, 1.4);
+        }
+      };
+      row(42, 0, '제자리: 같은 컨택홀을 두 번 봄 → 쌍이 포개짐', true);
+      p.fade(ent(L, 0.9, 0.5));
+      row(112, 1, '한 칸 밀림: 옆 컨택홀과 짝 → 쌍마다 다르게 벌어짐', false);
+      p.fade(1);
+      p.text('점선 원: 격자 위치 · 점: 컨택홀마다 조금씩 다른 실제 위치', 150, 160, { align: 'center', size: 9.5, color: C.mute });
     },
 
     // models: what each image model solves for
     tileModels(p, L) {
       const items = [['평행 이동', '값 2개', (x, y) => [x + 6, y - 5]], ['이동 + 회전', '값 3개', (x, y) => [x * Math.cos(0.15) - y * Math.sin(0.15) + 4, x * Math.sin(0.15) + y * Math.cos(0.15)]],
         ['아핀 변환', '값 6개', (x, y) => [x * 1.12 + 0.2 * y, y * 0.92]]];
+      // the model the 3D view is showing on image 6 is lit
+      const now = L.st < 2.65 ? 0 : (L.st < 5.15 ? 1 : 2);
       items.forEach((it, i) => {
         const cx = 54 + i * 96;
         const cy = 62;
         const sq = [[-26, -26], [26, -26], [26, 26], [-26, 26]];
         p.poly(sq.map((q) => [cx + q[0], cy + q[1]]), null, C.faint);
-        p.fade(ent(L, 0.3 + i * 0.35, 0.5));
+        p.fade(i === now ? 1 : 0.45);
         p.poly(sq.map((q) => { const r = it[2](q[0], q[1]); return [cx + r[0], cy + r[1]]; }), i % 2 ? 'rgba(255,155,203,0.15)' : 'rgba(242,194,101,0.15)', i % 2 ? C.pink : C.amber);
         p.text(it[0], cx, 118, { align: 'center', size: 11, w: 700 });
         p.text('이미지마다 ' + it[1], cx, 134, { align: 'center', size: 10, color: C.mute });
@@ -734,7 +901,33 @@
       p.fade(1);
     },
 
-    // iters: samples needed for 99.9 % against the inlier ratio, and where this example stopped
+    // window: the windows overlap for the fits; the strips they correct do not
+    movingWindow(p, L) {
+      const y0 = 150;
+      const st = 22;      // a step of the window, in px
+      const hw = 44;      // half a window
+      const n = 5;
+      p.text('맞추는 데 쓰는 범위 (창)', 80, 14, { align: 'center', size: 10, w: 700, color: C.f1 });
+      p.text('적용하는 구간', 226, 14, { align: 'center', size: 10, w: 700, color: C.sem });
+      // a column of holes in the middle
+      for (let j = 0; j < 13; j++) p.dot(150, y0 - 6 - j * 10.5, 2.4, C.faint);
+      const k = Math.floor((L.st * 0.6) % n);
+      for (let i = 0; i < n; i++) {
+        const cy = y0 - 30 - i * st;
+        const on = i === k;
+        // the window, as a bracket left of the column (staggered so that the overlap shows)
+        const bx = 132 - i * 14;
+        p.line([[bx, cy - hw + 2], [bx - 5, cy - hw + 2], [bx - 5, cy + hw - 2], [bx, cy + hw - 2]], C.f1, on ? 2.2 : 1, null, on ? 1 : 0.4);
+        // the strip it corrects, right of the column
+        p.rect(172, cy - st / 2 + 1, 100, st - 2, on ? 'rgba(127,224,176,0.3)' : 'rgba(127,224,176,0.08)', on ? C.sem : 'rgba(127,224,176,0.35)', 2);
+        if (on) p.line([[158, cy], [170, cy]], C.sem, 1.2);
+      }
+      p.text('y ↑', 150, 164, { align: 'center', size: 10, color: C.mute });
+      p.text('창끼리는 겹치고', 62, 164, { align: 'center', size: 10, color: C.mute });
+      p.text('구간끼리는 겹치지 않음', 226, 164, { align: 'center', size: 10, color: C.mute });
+    },
+
+    // ransac: samples needed for 99.9 % against the share of good holes
     iterCurve(p, L) {
       const x0 = 46;
       const y0 = 16;
@@ -760,15 +953,11 @@
         p.dot(X(q[0]), Y(q[1]), 3.4, C.white);
         p.text(comma(q[1]) + '번', X(q[0]) + 6, Y(q[1]) - 5, { size: 10, w: 700 });
       });
-      const last = ITERS[BEST];
-      const wr = last.n / CON.length;
-      p.fade(ent(L, 1.4, 0.5));
-      p.dot(X(wr), Y(last.need), 4, C.A);
-      p.text('이 예: w ' + wr.toFixed(2) + ' → ' + last.need + '번', X(wr) - 4, Y(last.need) - 9, { align: 'right', size: 10, w: 700, color: C.A });
       p.fade(1);
+      p.text('정상인 컨택홀이 많을수록 적은 표본으로 충분합니다', 150, 158, { align: 'center', size: 10, color: C.mute });
     },
 
-    // iters: a good sample and one the area test rejects
+    // ransac: a good sample and one the area test rejects
     degenerate(p, L) {
       p.poly([[30, 120], [90, 40], [140, 124]], 'rgba(127,224,176,0.12)', C.sem);
       [[30, 120], [90, 40], [140, 124]].forEach((q) => p.dot(q[0], q[1], 4, C.sem));
@@ -785,29 +974,13 @@
       p.fade(1);
     },
 
-    // window: overlapping windows along y; each hole takes the window whose centre is nearest
-    movingWindow(p, L) {
-      const x0 = 70;
-      const w = 110;
-      const y0 = 14;
-      const h = 140;
-      p.rect(x0, y0, w, h, '#10131A', C.grid, 3);
-      for (let j = 0; j < 12; j++) for (let i = 0; i < 6; i++) p.dot(x0 + 10 + i * 18, y0 + 8 + j * 11.6, 2.2, C.faint);
-      const step = 22;
-      const win = 50;
-      const k = (L.st * 0.6) % 4;
-      for (let i = 0; i < 5; i++) {
-        const cy = y0 + h - 25 - i * step;
-        const on = Math.floor(k) === i % 4;
-        p.rect(x0 - 6 - i * 4, cy - win / 2, w + 12 + i * 8, win, on ? 'rgba(143,211,255,0.12)' : null, on ? C.f1 : 'rgba(143,211,255,0.25)', 2);
-      }
-      p.text('창', 196, 36, { size: 11, w: 700, color: C.f1 });
-      p.text('창마다 그 안의', 196, 66, { size: 10.5, w: 600 });
-      p.text('모든 컨택홀로', 196, 81, { size: 10.5, w: 600 });
-      p.text('아핀 변환을 구함', 196, 96, { size: 10.5, w: 600 });
-      p.text('컨택홀에는 가장', 196, 122, { size: 10.5, w: 600, color: C.A });
-      p.text('가까운 창을 적용', 196, 137, { size: 10.5, w: 600, color: C.A });
-      p.text('y ↑', 44, 24, { size: 10.5, color: C.mute });
+    // ransac: G written out as its four parts
+    gTerms(p, L) {
+      p.text('아핀 변환 G를 풀어 쓴 네 가지 (크게 과장한 그림)', 150, 18, { align: 'center', size: 10, color: C.mute });
+      termSquares(p, L, 76);
+      p.fade(ent(L, 1.8, 0.5));
+      p.text('nm · ppm · 도 단위로 보고합니다', 150, 158, { align: 'center', size: 10.5, w: 700, color: C.err });
+      p.fade(1);
     },
 
     // views: three ways to measure a profile's range (illustrative profile)
@@ -854,5 +1027,34 @@
       p.text('봉우리: 이 주기로 반복되는 신호', px - 10, y0 + 14, { align: 'right', size: 10.5, w: 700, color: C.A });
       p.fade(1);
       p.text('개념을 보이는 그림입니다', 150, 160, { align: 'center', size: 10, color: C.mute });
+    },
+
+    // views: what the contact size tab measures on a contour
+    cdDef(p, L) {
+      const cx = 92;
+      const cy = 78;
+      // an SEM contour: a little wider than high, not quite round
+      const pts = Array.from({ length: 48 }, (_, i) => {
+        const a = i * Math.PI / 24;
+        const r = 44 + 4 * Math.cos(2 * a) + 2 * Math.sin(3 * a);
+        return [cx + r * Math.cos(a), cy + r * 0.86 * Math.sin(a)];
+      });
+      p.poly(pts, 'rgba(127,224,176,0.14)', C.sem);
+      p.text('넓이', cx - 22, cy - 14, { size: 10.5, w: 700, color: C.sem });
+      p.fade(ent(L, 0.5, 0.5));
+      p.arrow(cx, cy, cx + 47, cy, C.A, 1.4, 5);
+      p.arrow(cx, cy, cx - 47, cy, C.A, 1.4, 5);
+      p.text('xCD', cx + 14, cy - 6, { size: 10.5, w: 700, color: C.A });
+      p.fade(ent(L, 1.0, 0.5));
+      p.arrow(cx, cy, cx, cy - 36, C.f1, 1.4, 5);
+      p.arrow(cx, cy, cx, cy + 38, C.f1, 1.4, 5);
+      p.text('yCD', cx + 6, cy + 28, { size: 10.5, w: 700, color: C.f1 });
+      p.fade(ent(L, 1.5, 0.5));
+      p.poly(octPts(232, cy, 40), 'rgba(108,200,255,0.12)', C.des);
+      p.text('설계 도형', 232, cy + 4, { align: 'center', size: 10.5, w: 700, color: C.des });
+      p.text('SEM 윤곽선', cx, 142, { align: 'center', size: 10.5, w: 700, color: C.sem });
+      p.text('같은 값을 설계에서도 재어', 232, 142, { align: 'center', size: 10, color: C.mute });
+      p.text('SEM − 설계로도 볼 수 있습니다', 232, 157, { align: 'center', size: 10, color: C.mute });
+      p.fade(1);
     }
   };

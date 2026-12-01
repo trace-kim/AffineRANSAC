@@ -67,6 +67,12 @@ const VIEWS = keysOf(block(/const VIEWS = \{/, src), '      ');
 const EMPH = keysOf(block(/const EMPH = \{/, src), '      ');
 const DRAW = keysOf(block(/const DRAW = \{/, src), '    ');
 const DATA = keysOf(block(/const DATA = \{/, src), '    ');
+// The anchors the scene defines: named outright, in the list of the levels' anchors, or built from a stem and a
+// number ('fpS' + s, 'L' + k + 'e'). A note or a word pinned to the model may only point at one of these.
+const ANCHORS = new Set();
+for (const m of src.matchAll(/anc(?:Fn)?\('([A-Za-z0-9]+)'\s*[,+]/g)) ANCHORS.add(m[1]);
+for (const m of src.matchAll(/\[([^\]]+)\]\.forEach\(\(key, k\) => anc\(key/g)) m[1].split(',').forEach((k) => ANCHORS.add(k.trim().replace(/'/g, '')));
+for (const m of src.matchAll(/anc(?:Fn)?\('([A-Za-z0-9]+)' \+ [ks](?: \+ '([a-z])')?/g)) for (let i = 0; i < 9; i++) ANCHORS.add(m[1] + i + (m[2] || ''));
 
 const problems = [];
 const ids = new Set();
@@ -83,6 +89,13 @@ STEPS.forEach((s) => {
   (s.src || []).forEach((k) => { if (!SOURCES[k]) problems.push(s.id + ': unknown source ' + k); });
   if (!s.beats || !s.beats.length) problems.push(s.id + ': no beats');
   if (!dive && s.io !== null && !(Array.isArray(s.io) && s.io.length === 2 && s.io[0] && s.io[1])) problems.push(s.id + ': io must be [what goes in, what comes out] or null');
+  if (s.methods && !s.methods.every((m) => Array.isArray(m) && m.length === 2 && m[0] && m[1])) problems.push(s.id + ': methods must be [what is chosen, the choices] pairs');
+  // No result of the invented example may be quoted as a value in nm: it reads as a measured accuracy. The only
+  // nm figures the text may hold are settings and sizes of the program (the allowed list below).
+  const NM_OK = ['0.5 nm', '5 nm', '25 nm', '100 nm', '1 nm', '1.4 nm', '2.8 nm'];
+  [s.brief, s.note].concat((s.beats || []).map((b) => b.t)).filter(Boolean).forEach((text) => {
+    (text.match(/\d[\d.,]* nm/g) || []).forEach((v) => { if (!NM_OK.includes(v)) problems.push(s.id + ': "' + v + '" in the text: a result of the example must not be quoted in nm'); });
+  });
   (s.beats || []).forEach((b, i) => {
     const where = s.id + ' beat ' + (i + 1);
     if (b.deep) {
@@ -103,6 +116,8 @@ STEPS.forEach((s) => {
       if ((b.t.split('**').length - 1) % 2) problems.push(where + ': unclosed **');
     }
     if (!b.at) problems.push(where + ': no anchor');
+    else if (!ANCHORS.has(b.at)) problems.push(where + ': unknown anchor ' + b.at);
+    (b.look || []).forEach((l) => { if (!ANCHORS.has(l[1])) problems.push(where + ': a word is pinned to an unknown anchor ' + l[1]); });
     if (!DIRS.has(dir)) problems.push(where + ': unknown director ' + dir);
     if (!VIEWS.has(view)) problems.push(where + ': unknown view ' + view);
     if (emph !== 'all' && !EMPH.has(emph)) problems.push(where + ': unknown emphasis set ' + emph);
@@ -163,19 +178,20 @@ content.G.forEach((g) => {
   steps.forEach((s) => {
     html += '<article class="sx-step">\n<h3>' + s.n + '. ' + esc(s.name) + '</h3>\n<p>' + rich(s.brief) + '</p>\n';
     if (s.io) html += '<p class="sx-io"><strong>입력</strong> ' + esc(s.io[0]) + ' → <strong>결과</strong> ' + esc(s.io[1]) + '</p>\n';
+    if (s.methods) html += '<p class="sx-io"><strong>이 단계에서 고를 수 있는 방법</strong> ' + s.methods.map((m) => esc(m[0]) + ': ' + esc(m[1])).join(' / ') + '</p>\n';
     html += body(s);
     DEEP.filter((d) => d.parent === s.id).forEach((d) => {
-      html += '<section class="sx-deep">\n<p class="sx-deep-tag">더 깊이 보기 · ' + esc(d.label) + ' (' + ORD[d.from] + ' 번째 설명에서)</p>\n<h4>' + esc(d.name) + '</h4>\n<p>' + rich(d.brief) + '</p>\n' + body(d) + '</section>\n';
+      html += '<section class="sx-deep">\n<p class="sx-deep-tag">' + (d.method ? '방법 자세히 보기' : '더 깊이 보기') + ' · ' + esc(d.label) + ' (' + ORD[d.from] + ' 번째 설명에서)</p>\n<h4>' + esc(d.name) + '</h4>\n<p>' + rich(d.brief) + '</p>\n' + body(d) + '</section>\n';
     });
     html += '</article>\n';
   });
   html += '</section>\n';
 });
 html += ['<section class="sx-part">',
-  '<h2>프로그램별 수행 단계</h2>',
-  '<p>이 글에 나오는 이미지, 컨택홀, 오차의 수치는 모두 설명을 위해 만든 예이며 실제 데이터에서 측정한 값이 아닙니다.</p>',
+  '<h2>단계와, 프로그램마다 쓰는 방법</h2>',
+  '<p>단계는 두 프로그램이 같고, 일부 단계에서 쓰는 방법이 다릅니다. 3D 모델의 그림은 설명을 위해 만든 예를 그린 것이며 실제 데이터의 측정 결과가 아닙니다.</p>',
   '<table>',
-  '<thead><tr><th>단계</th><th>연구용 앱과 노트북</th><th>MaskReg</th></tr></thead>',
+  '<thead><tr><th>단계</th><th>MaskReg</th><th>연구용 앱과 노트북</th></tr></thead>',
   '<tbody>'].join('\n') + '\n';
 FLOWS.forEach((m) => {
   html += '<tr><th>' + esc(m[0]) + '</th><td>' + esc(m[1]) + '</td><td>' + esc(m[2]) + '</td></tr>\n';

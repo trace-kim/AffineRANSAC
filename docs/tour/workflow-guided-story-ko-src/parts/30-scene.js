@@ -1,11 +1,13 @@
   // =====================================================================
-  // 3D scene: the processing steps as a stack of plates, from the photomask at the bottom to the
-  // registration error at the top. Every plate shows the same patch of the mask (the twelve images of the
+  // 3D scene: the steps of the measurement as a stack of plates, from the photomask at the bottom to the
+  // registration error at the top. A plate is a step (what has to be done); the methods a step can use are
+  // drawn on that step's plate. Every plate shows the same patch of the mask (the twelve images of the
   // running example), as far as the data has been processed at that step, so that a hole sits at the same
   // place on every plate and contact A can be followed up the stack. Every frame the beat's director fills
   // S, apply() writes S into the meshes, and the close-ups read the same S.
   // Design (X, Y) lies flat on a plate: x = X, z = −Y. Errors are nm, drawn many times larger than they
   // are (each plate has its own factor).
+  // This part: the set-up, the plates, the mask and the SEM images. 31-scene.js: the plates above them.
   // =====================================================================
   function createLmScene(canvas, vp, onPick) {
     const T = window.THREE;
@@ -20,7 +22,7 @@
     renderer.setClearColor(BG, 1);
 
     const g = {
-      time: 0, ct: 0, st: 0, dir: null, ph: 0, emph: null, view: null, focus: false, sel: null, spot: null,
+      time: 0, ct: 0, st: 0, lt: 0, dir: null, ph: 0, emph: null, view: null, focus: false, sel: null, spot: null,
       hover: null, hoverReq: null, hoverPt: null, labelsOn: false, autoRotate: false, vw: 1, vh: 1,
       cmdN: undefined, flyN: undefined, replayN: undefined, manual: false, onFrame: null,
       room: null, dock: null, calm: false
@@ -61,7 +63,8 @@
     scene.add(rimLight);
 
     // ---------- layout ----------
-    const PLACES = ['mask', 'tiles', 'nominal', 'stitched', 'design', 'pairs', 'drift', 'ransac', 'report'];
+    // One plate per step, in the order the data passes them.
+    const PLACES = ['mask', 'tiles', 'nominal', 'stitched', 'design', 'pairs', 'calib', 'report'];
     const NLV = PLACES.length;
     const LS = 2.2;                       // height between plates
     const LVY = (k) => k * LS;
@@ -80,8 +83,8 @@
     const KREC = 0.04;                    // the mask: an image's true place against its recorded one
     const KA = 0.085;                     // stitching: the arrows of the images' shifts
     const KP = 0.075;                     // pairs: SEM − design
-    const K7 = 0.15;                      // RANSAC: SEM − design, larger so that the 0.5 nm circles can be seen
-    const KR = 0.3;                       // report: the residual
+    const K7 = 0.15;                      // calibration: SEM − design, large enough for RANSAC's 0.5 nm circles
+    const KR = 0.3;                       // report: what the calibration leaves
     const KD = 0.5;                       // drift fences: height per nm
     const KW = 2.0;                       // report profiles: height per nm
     const T5 = TILES[5];                  // image 6, the image the detection chapter looks at
@@ -109,7 +112,7 @@
       mats.push(m);
       return m;
     };
-    // Groups kept bright in each beat: a level's contents (named by its place) and its plate (p0 … p8).
+    // Groups kept bright in each beat: a level's contents (named by its place) and its plate (p0 … p7).
     // Plates above the subject's level vanish (S.cap), so that the camera looks down on the subject.
     const EMPH = {
       mask: ['mask', 'p0', 'beam'],
@@ -119,17 +122,16 @@
       stitched: ['stitched', 'p3'],
       design: ['design', 'p4'],
       pairs: ['pairs', 'p5'],
-      drift: ['drift', 'p6'],
-      ransac: ['ransac', 'p7'],
-      report: ['report', 'p8'],
-      flowA: ['laneA', 'mask', 'tiles', 'nominal', 'stitched', 'design', 'pairs', 'drift', 'ransac', 'report', 'p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'],
+      calib: ['calib', 'p6'],
+      report: ['report', 'p7'],
+      flowA: ['laneA', 'mask', 'tiles', 'nominal', 'stitched', 'design', 'pairs', 'calib', 'report', 'p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
       recapLow: ['mask', 'tiles', 'p0', 'p1'],
       recapMid: ['nominal', 'stitched', 'p2', 'p3'],
-      recapHigh: ['design', 'pairs', 'drift', 'p4', 'p5', 'p6'],
-      recapTop: ['ransac', 'report', 'p7', 'p8']
+      recapHigh: ['design', 'pairs', 'p4', 'p5'],
+      recapTop: ['calib', 'report', 'p6', 'p7']
     };
     const DIM = 0.1;
-    const DIMG = { p0: 0.45, p1: 0.45, p2: 0.45, p3: 0.45, p4: 0.45, p5: 0.45, p6: 0.45, p7: 0.45, p8: 0.45, beam: 0, laneA: 0 };
+    const DIMG = { p0: 0.45, p1: 0.45, p2: 0.45, p3: 0.45, p4: 0.45, p5: 0.45, p6: 0.45, p7: 0.45, beam: 0, laneA: 0 };
     const lvF = new Float32Array(NLV).fill(1);   // how present each level is (for the pick regions)
     const fadeMats = (dt) => {
       const on = g.focus && g.sel;
@@ -222,6 +224,13 @@
       scene.add(ln);
       return ln;
     };
+    // segments (pairs of points) that never change
+    const staticSegs = (pts, mat, parent) => {
+      const ln = new T.LineSegments(new T.BufferGeometry().setFromPoints(pts), mat);
+      if (mat.isLineDashedMaterial) ln.computeLineDistances();
+      (parent || scene).add(ln);
+      return ln;
+    };
     // An arrow lying on a plate: a shaft scaled to the length and a head of fixed size at the tip.
     const shaftGeo = flatGeo(new T.PlaneGeometry(1, 1)).translate(0.5, 0, 0);
     const headShape = new T.Shape();
@@ -273,13 +282,16 @@
       scene.add(e);
       anc('L' + k + 'e', V(PW / 2, LVY(k), 0));
       anc('L' + k + 'w', V(-PW / 2, LVY(k), PD / 2));
+      // the far east corner: the point of a plate furthest right when the stack is seen from the front-right
+      anc('L' + k + 'n', V(PW / 2, LVY(k), -PD / 2));
     }
-    // the levels' own anchors: the east edge, where the note meets a whole plate
-    ['maskE', 'tilesE', 'nomE', 'stE', 'desE', 'parE', 'drE', 'raE', 'reE'].forEach((key, k) => anc(key, V(PW / 2 - 0.35, LVY(k) + TOP, -0.6)));
-    anc('towerE', V(PW / 2, LVY(4), 0));
+    // The levels' own anchors: the east edge of what a plate shows (the twelve images; on the images' plate they
+    // are spread out), where the note meets a whole plate.
+    ['maskE', 'tilesE', 'nomE', 'stE', 'desE', 'parE', 'caE', 'reE'].forEach((key, k) => anc(key, V(k === 1 ? SPR + TS / 2 : MOS.x1, LVY(k) + TOP, 0)));
+    anc('towerE', V(PW / 2, LVY(3.5), 0));
     // the two halves of the work, named at the front-left corners of the plates in the middle of each half
     anc('half1', V(-PW / 2, LVY(1.5), PD / 2));
-    anc('half2', V(-PW / 2, LVY(6), PD / 2));
+    anc('half2', V(-PW / 2, LVY(5.5), PD / 2));
 
     // ---------- 0. the photomask, the images' footprints and the beam ----------
     const MW = PW - 0.5;
@@ -324,6 +336,7 @@
     putArrow(bArrow, 0, BX, LVY(0) + TOP + 0.008, -BY, B_OFF[0], -B_OFF[1]);
     doneArrows(bArrow);
     anc('maskB', at(BX + B_OFF[0], BY + B_OFF[1] - CR, 0, 0.004));
+    anc('maskBe', at(BX + B_OFF[0] + CR, BY + B_OFF[1], 0, 0.004));
     anc('desOutB', at(BX, BY + CR, 0, 0.006));
     // Footprints of the twelve images, their numbers, and the order they were taken in. A footprint is drawn
     // at the image's recorded place; S.recK moves it to where the image really was (the stage error, drawn
@@ -368,6 +381,8 @@
     const pathMat = lineMat('mask', 0, 0xffe2a0, 0.9);
     const path = staticLine(TILES.map((t) => at(t.X, t.Y, 0, 0.025)), pathMat);
     [0, 1, 2].forEach((s) => anc('fpS' + s, at((s - 1) * STEP, MOS.y1, 0, 0.02)));
+    // the images' far east corner: beside the note when the mask is seen from the front-right
+    anc('maskNE', at(MOS.x1, MOS.y1 - 0.6, 0, 0.02));
     // the SEM's column and its beam
     const beamMat = glow('beam', 0, 0xb9c3ff, 0.28);
     const beam = new T.Mesh(new T.ConeGeometry(0.42, 2.6, 28, 1, true), beamMat);
@@ -386,34 +401,53 @@
     const NPX = 256;
     const PXU = TS / NPX;
     const semVal = (d) => (d < CR ? 40 + 175 * Math.exp(-Math.pow((d - CR) / 0.012, 2)) : 96 + 120 * Math.exp(-Math.pow((d - CR) / 0.014, 2)));
-    const paintTile = (t, mode) => canvasTex(NPX, NPX, (ctx, w, h) => {
+    // a hole without a bright rim (as in the images that have none): dark inside, grey outside
+    const flatVal = (d) => 52 + 72 / (1 + Math.exp(-(d - CR) / 0.006));
+    const BAND_LV = 150;    // the brightness that divides the bright band from the background
+    const DARK_LV = 88;     // and the one that divides a hole from the background where there is no band
+    const RB = CR - 0.008;  // band detection: the region a band encloses ends at the band's inner side
+    const RE = CR - 0.01;   // the refined edge: where the brightness passes the middle of hole and band
+    const paint = (fn) => canvasTex(NPX, NPX, (ctx, w, h) => {
       const img = ctx.createImageData(w, h);
       for (let py = 0; py < h; py++) {
         for (let px = 0; px < w; px++) {
-          const X = t.X - TS / 2 + (px + 0.5) * PXU;
-          const Y = t.Y + TS / 2 - (py + 0.5) * PXU;
-          const gx = 0.1 + PITCH * Math.round((X - 0.1) / PITCH);
-          const gy = 0.1 + PITCH * Math.round((Y - 0.1) / PITCH);
-          const d = Math.hypot(X - gx, Y - gy);
-          let v = semVal(d);
-          const n = (hash(px, py, t.i) + hash(py, px, t.i + 7) - 1) * 46;
-          v += mode === 'clean' ? n * 0.12 : n;
+          const c = fn(px, py);
           const i4 = (py * w + px) * 4;
-          if (mode === 'mask') {
-            const on = semVal(d) < 70;
-            img.data[i4] = on ? 214 : 18;
-            img.data[i4 + 1] = on ? 208 : 21;
-            img.data[i4 + 2] = on ? 255 : 28;
-          } else {
-            const c = clamp(Math.round(v), 0, 255);
-            img.data[i4] = c;
-            img.data[i4 + 1] = c;
-            img.data[i4 + 2] = Math.min(255, c + 6);
-          }
-          img.data[i4 + 3] = 255;
+          img.data[i4] = c[0];
+          img.data[i4 + 1] = c[1];
+          img.data[i4 + 2] = c[2];
+          img.data[i4 + 3] = c[3];
         }
       }
       ctx.putImageData(img, 0, 0);
+    });
+    const greyPx = (v) => { const c = clamp(Math.round(v), 0, 255); return [c, c, Math.min(255, c + 6), 255]; };
+    const noiseAt = (px, py, i) => (hash(px, py, i) + hash(py, px, i + 7) - 1) * 46;
+    const PX_ON = [214, 208, 255, 255];
+    const PX_OFF = [18, 21, 28, 255];
+    const PX_BAND = [242, 194, 101, 255];
+    // an image of the hole grid, or what a detection makes of it:
+    //   raw / clean / noisy: the image with its noise, denoised, and with far more noise;
+    //   noband / ramp: holes without a bright rim, on an even background and on one that brightens to the right;
+    //   band / noisyBand: the pixels brighter than the band's level (of the image, and of the noisy one);
+    //   region: the regions the bands enclose (clear elsewhere); nbMask / rampMask: the pixels darker than the
+    //   one threshold, without and with the brightening background.
+    const paintTile = (t, mode) => paint((px, py) => {
+      const X = t.X - TS / 2 + (px + 0.5) * PXU;
+      const Y = t.Y + TS / 2 - (py + 0.5) * PXU;
+      const d = Math.hypot(X - (0.1 + PITCH * Math.round((X - 0.1) / PITCH)), Y - (0.1 + PITCH * Math.round((Y - 0.1) / PITCH)));
+      const n = noiseAt(px, py, t.i);
+      const ramp = 130 * (px / NPX - 0.5);
+      if (mode === 'clean') return greyPx(semVal(d) + n * 0.12);
+      if (mode === 'noisy') return greyPx(semVal(d) + n * 2.1);
+      if (mode === 'noband') return greyPx(flatVal(d) + n * 0.45);
+      if (mode === 'ramp') return greyPx(flatVal(d) + ramp + n * 0.45);
+      if (mode === 'band') return semVal(d) > BAND_LV ? PX_BAND : PX_OFF;
+      if (mode === 'noisyBand') return semVal(d) + n * 1.7 > BAND_LV ? PX_BAND : PX_OFF;
+      if (mode === 'region') return d < RB ? [214, 208, 255, 235] : [0, 0, 0, 0];
+      if (mode === 'nbMask') return flatVal(d) < DARK_LV ? PX_ON : PX_OFF;
+      if (mode === 'rampMask') return flatVal(d) + ramp < DARK_LV ? PX_ON : PX_OFF;
+      return greyPx(semVal(d) + n);
     });
     const pixelated = (tex) => { tex.magFilter = T.NearestFilter; return tex; };
     const tileMeshes = TILES.map((t) => {
@@ -425,17 +459,27 @@
       return m;
     });
     const s5 = spreadXY(T5);
-    // image 6 thresholded, and denoised, laid over it
-    const maskOverMat = basic('tiles', 1, { map: pixelated(paintTile(T5, 'mask')), transparent: true, opacity: 1, depthWrite: false });
-    const maskOver = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, TS)), maskOverMat);
-    maskOver.position.copy(at(s5[0], s5[1], 1, 0.008));
-    scene.add(maskOver);
-    const cleanOverMat = basic('tiles', 1, { map: pixelated(paintTile(T5, 'clean')), transparent: true, opacity: 1, depthWrite: false });
-    const cleanOver = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, TS)), cleanOverMat);
-    cleanOver.position.copy(at(s5[0], s5[1], 1, 0.007));
-    scene.add(cleanOver);
+    // Pictures laid over image 6, each faded in by the beat that needs it. They are drawn in this order (a
+    // later one over an earlier one) and before everything else that is see-through, so that outlines and
+    // marks stay on top of them.
+    let overN = 0;
+    const overT5 = (tex, parent) => {
+      const mat = basic('tiles', 1, { map: pixelated(tex), transparent: true, opacity: 1, depthWrite: false });
+      const m = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, TS)), mat);
+      m.position.copy(at(s5[0], s5[1], 1, 0.005 + overN * 0.0004));
+      m.renderOrder = -30 + overN;
+      overN++;
+      (parent || scene).add(m);
+      return { m: m, mat: mat };
+    };
+    const OVER = {};
+    ['noband', 'ramp', 'noisy', 'clean', 'band', 'noisyBand', 'nbMask', 'rampMask', 'region'].forEach((mode) => { OVER[mode] = overT5(paintTile(T5, mode)).mat; });
     anc('t6E', V(s5[0] + TS / 2, LVY(1) + TOP, -s5[1]));
     anc('t6N', V(s5[0], LVY(1) + TOP, -s5[1] - TS / 2));
+    // a whole hole at the east edge of image 6, level with its middle: where the words about the band point
+    const H6 = T5.obs.map((k) => CON[OBS[k].c]).reduce((b, c) => (c.X > b.X || (c.X === b.X && Math.abs(c.Y - T5.Y) < Math.abs(b.Y - T5.Y)) ? c : b));
+    const h6 = onTile(T5, H6.X, H6.Y);
+    anc('h6band', V(h6[0] + CR + 0.014, LVY(1) + TOP + 0.01, -h6[1]));
     // holes image 6 cuts at its edges, ringed where they are dropped
     const cutMat = basic('tiles', 1, { color: 0xff6b6b, transparent: true, depthWrite: false });
     const cutRing = inst(ringGeo(CR + 0.012, CR + 0.03), cutMat, CUT[5].length);
@@ -443,18 +487,21 @@
       const q = onTile(T5, p[0], p[1]);
       putInst(cutRing, i, q[0], LVY(1) + TOP + 0.012, -q[1], 1);
     });
-    const cutPick = CUT[5].reduce((b, p) => (p[0] > b[0] || (p[0] === b[0] && p[1] > b[1]) ? p : b), CUT[5][0]);
-    const cutQ = onTile(T5, cutPick[0], cutPick[1]);
-    anc('cut6', V(cutQ[0] + CR + 0.03, LVY(1) + TOP, -cutQ[1]));
+    // one of them, on the image's bottom edge a few holes in from its east corner: where the words about them
+    // point (this image cuts holes at its left and bottom edges)
+    const cutLow = CUT[5].filter((p) => p[1] === Math.min(...CUT[5].map((q) => q[1]))).sort((a, b) => b[0] - a[0]);
+    const cutQ = onTile(T5, cutLow[Math.min(2, cutLow.length - 1)][0], cutLow[0][1]);
+    anc('cut6', V(cutQ[0], LVY(1) + TOP, -cutQ[1] + CR + 0.03));
     // the centres found, on every image
     const dotGeo = discGeo(0.026, 14);
     const dotMat = basic('tiles', 1, { color: 0x7fe0b0 });
     const dots1 = inst(dotGeo, dotMat, OBS.length);
-    // contact A in image 6, up close: the pixel outline of the threshold, the normals along which the edge
-    // is searched, the refined edge and the centre
-    const stairPts = (n) => {
-      // the boundary of the pixels (of size PXU / n) whose centres lie within the threshold's radius
-      const r = (CR - 0.016);
+
+    // Contact A in image 6, up close. The detection's outline follows the pixels (a staircase); the edge is
+    // then looked for again along the normal of every outline point, and the points found make the contour.
+    const yA = LVY(1) + TOP;
+    const stairPts = (r, n) => {
+      // the boundary of the pixels (of size PXU / n) whose centres lie within radius r
       const pu = PXU / n;
       const rows = [];
       for (let j = -Math.ceil(r / pu) - 1; j <= Math.ceil(r / pu) + 1; j++) {
@@ -468,25 +515,43 @@
       const pts = [];
       rows.forEach((q) => { pts.push([(q[2] + 1) * pu, q[0] * pu], [(q[2] + 1) * pu, (q[0] + 1) * pu]); });
       rows.slice().reverse().forEach((q) => { pts.push([q[1] * pu, (q[0] + 1) * pu], [q[1] * pu, q[0] * pu]); });
-      return pts.map((p) => V(A1[0] + p[0], LVY(1) + TOP + 0.012, -A1[1] + p[1]));
+      return pts.map((p) => V(A1[0] + p[0], yA + 0.012, -A1[1] + p[1]));
     };
     const stairMat = lineMat('tiles', 1, 0xffb46e, 1);
-    const stair = staticLine(stairPts(1), stairMat, true);
+    const stair = staticLine(stairPts(RB, 1), stairMat, true);
     const fineMat = lineMat('tiles', 1, 0xffb46e, 1);
-    const stairFine = staticLine(stairPts(4), fineMat, true);
-    const RE = CR - 0.01;   // the refined edge: where the brightness passes the middle of hole and rim
+    const stairFine = staticLine(stairPts(RB, 4), fineMat, true);
+    // the outline of the dark pixels where the hole has no bright rim
+    const stairNBMat = lineMat('tiles', 1, 0xffb46e, 1);
+    const stairNB = staticLine(stairPts(CR, 1), stairNBMat, true);
     const smoothMat = lineMat('tiles', 1, 0x7fe0b0, 1);
-    const smooth = staticLine(Array.from({ length: 64 }, (_, i) => V(A1[0] + RE * Math.cos(i * Math.PI / 32), LVY(1) + TOP + 0.014, -A1[1] + RE * Math.sin(i * Math.PI / 32))), smoothMat, true);
-    const normMat = lineMat('tiles', 1, 0xf2f4f8, 0.85);
+    const smooth = staticLine(Array.from({ length: 64 }, (_, i) => V(A1[0] + RE * Math.cos(i * Math.PI / 32), yA + 0.014, -A1[1] + RE * Math.sin(i * Math.PI / 32))), smoothMat, true);
+    // the normals, drawn one after the other (apply() sets how many)
+    const NN = 32;
+    const nAng = (i) => i * 2 * Math.PI / NN;
+    const NR0 = RB - 0.03;
+    const NR1 = RB + 0.03;
+    const nrmAt = (i, r) => V(A1[0] + r * Math.cos(nAng(i)), yA + 0.013, -A1[1] - r * Math.sin(nAng(i)));
+    const normMat = lineMat('tiles', 1, 0xf2f4f8, 0.8);
     const normPts = [];
-    for (let i = 0; i < 16; i++) {
-      const a = i * Math.PI / 8;
-      const r0 = CR - 0.016 - 5 * PXU * 0.55;
-      const r1 = CR - 0.016 + 5 * PXU * 0.75;
-      normPts.push(V(A1[0] + r0 * Math.cos(a), LVY(1) + TOP + 0.013, -A1[1] + r0 * Math.sin(a)), V(A1[0] + r1 * Math.cos(a), LVY(1) + TOP + 0.013, -A1[1] + r1 * Math.sin(a)));
-    }
+    for (let i = 0; i < NN; i++) normPts.push(nrmAt(i, NR0), nrmAt(i, NR1));
     const norms = new T.LineSegments(new T.BufferGeometry().setFromPoints(normPts), normMat);
     scene.add(norms);
+    // the normal the close-up reads, drawn brighter, and the place on it where the brightness is being read
+    const hotNormMat = lineMat('tiles', 1, 0xffd36e, 1);
+    const hotNorm = liveLine(2, hotNormMat, false);
+    const probeMat = basic('tiles', 1, { color: 0xffd36e, transparent: true, depthWrite: false });
+    const probe = new T.Mesh(discGeo(0.0032, 14), probeMat);
+    scene.add(probe);
+    // the edge found on each normal, and the contour through those points
+    const edgeDotMat = basic('tiles', 1, { color: 0x7fe0b0 });
+    const edgeDots = inst(discGeo(0.0036, 12), edgeDotMat, NN);
+    const edgeLineMat = lineMat('tiles', 1, 0x7fe0b0, 1);
+    const edgeLine = liveLine(NN, edgeLineMat, false, true);
+    // scatter of the points along their normals (fixed), a point that jumps out alone, a bump several points share
+    const EJ = Array.from({ length: NN }, (_, i) => hash(i, 3, 1) * 2 - 1);
+    const SPIKE_I = 5;
+    const bumpOf = (i) => Math.exp(-Math.pow((i - 21) / 1.7, 2));
     const crossMat = basic('tiles', 1, { color: 0x7fe0b0 });
     const cross = new T.Group();
     [0, 1].forEach((k) => {
@@ -495,331 +560,141 @@
     });
     cross.position.copy(at(A1[0], A1[1], 1, 0.016));
     scene.add(cross);
-    anc('zoomC', V(A1[0] + RE, LVY(1) + TOP + 0.014, -A1[1]));
-    // contours (any shape): closed around every whole hole, open where an image's edge cuts one
-    const contPts = [];
-    const ringAt = (cx, cy, a0, a1, keep) => {
-      for (let i = 0; i < 40; i++) {
-        const t0 = a0 + (a1 - a0) * i / 40;
-        const t1 = a0 + (a1 - a0) * (i + 1) / 40;
-        const p0 = [cx + RE * Math.cos(t0), cy + RE * Math.sin(t0)];
-        const p1 = [cx + RE * Math.cos(t1), cy + RE * Math.sin(t1)];
-        if (keep(p0) && keep(p1)) contPts.push(V(p0[0], LVY(1) + TOP + 0.012, -p0[1]), V(p1[0], LVY(1) + TOP + 0.012, -p1[1]));
+    anc('zoomC', V(A1[0] + CR + 0.012, yA + 0.014, -A1[1]));
+    anc('zoomN', V(A1[0], yA + 0.014, -A1[1] - CR - 0.014));
+    ancFn('probe', () => nrmAt(S.probeI, lerp(NR0, NR1, S.probeT)));
+    anc('spike', nrmAt(SPIKE_I, RE + 0.03));
+    anc('bump', nrmAt(21, RE + 0.014));
+
+    // ---------- 1b. a pattern that is not a contact hole (the contours of any pattern) ----------
+    // Bright lines on dark spaces with an elbow, a line that ends and two islands, drawn over image 6 (A) and
+    // the image above it (B), so that the two share an overlap. Coordinates here are scene units from the middle
+    // of image 6, y up; every shape is a polygon, counter-clockwise, so that its outward side is known.
+    const rectP = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    const SHAPES = [
+      rectP(-0.94, -3, -0.78, 4), rectP(-0.54, -3, -0.38, 4), rectP(-0.14, -3, 0.02, 4),   // lines through both images
+      rectP(0.26, 0.15, 0.42, 4),                                                          // a line that ends in A
+      rectP(1.04, -3, 1.2, 4),                                                             // a line the right edge cuts
+      [[0.2, -0.75], [0.85, -0.75], [0.85, -0.25], [0.69, -0.25], [0.69, -0.59], [0.2, -0.59]],   // an elbow
+      rectP(0.6, 0.8, 0.9, 0.96),                                                          // an island in the overlap
+      rectP(0.58, 1.9, 0.9, 2.3)                                                           // and one in B only
+    ];
+    const inPoly = (P, x, y) => {
+      let c = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+        if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
       }
+      return c;
     };
-    const in5 = (p) => Math.abs(p[0] - s5[0]) <= TS / 2 && Math.abs(p[1] - s5[1]) <= TS / 2;
-    T5.obs.forEach((k) => { const q = onTile(T5, CON[OBS[k].c].X, CON[OBS[k].c].Y); ringAt(q[0], q[1], 0, 2 * Math.PI, in5); });
-    CUT[5].forEach((p) => { const q = onTile(T5, p[0], p[1]); ringAt(q[0], q[1], 0, 2 * Math.PI, in5); });
-    const contMat = lineMat('tiles', 1, 0xd6d0ff, 1);
-    const contours = new T.LineSegments(new T.BufferGeometry().setFromPoints(contPts), contMat);
-    scene.add(contours);
-
-    // ---------- 2 and 3. the images laid at their recorded places, then stitched ----------
-    // An image is its frame, a faint fill and the centres it measured, coloured by image (neighbours differ).
-    const HUE = TILES.map((t) => new T.Color((t.s + t.r) % 2 ? '#FF9BCB' : '#F2C265'));
-    const MINT = new T.Color('#7FE0B0');
-    const FSEG = 8;
-    const tileSet = (lv, grp) => {
-      const frameMat = [lineMat(grp, lv, 0xf2c265, 0.9), lineMat(grp, lv, 0xff9bcb, 0.9)];
-      const fillMat = [glow(grp, lv, 0xf2c265, 0.06), glow(grp, lv, 0xff9bcb, 0.06)];
-      const set = {
-        frames: TILES.map((t) => liveLine(4 * FSEG, frameMat[(t.s + t.r) % 2], false, true)),
-        fills: TILES.map((t) => {
-          const m = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, TS)), fillMat[(t.s + t.r) % 2]);
-          scene.add(m);
-          return m;
-        }),
-        dots: inst(discGeo(0.028, 14), basic(grp, lv), OBS.length),
-        // each hole's outline as its image saw it: in an overlap the same hole shows as two outlines
-        outs: inst(ringGeo(CR - 0.009, CR), basic(grp, lv, { transparent: true, depthWrite: false }), OBS.length),
-        ties: liveLine(TIES.length * 2, lineMat(grp, lv, 0xffffff, 0.85), true),
-        tieMat: null,
-        lv: lv
-      };
-      set.tieMat = set.ties.material;
-      OBS.forEach((o) => { set.dots.setColorAt(o.k, HUE[o.t]); set.outs.setColorAt(o.k, HUE[o.t]); });
-      return set;
+    const segDist = (a, b, x, y) => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy), 0, 1);
+      return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
     };
-    const NOM = tileSet(2, 'nominal');
-    const STI = tileSet(3, 'stitched');
-    // the overlaps of neighbouring images, as bands
-    const stripMat = glow('nominal', 2, 0xffe2a0, 0.22);
-    const strips = [];
-    TILES.forEach((a) => TILES.forEach((b) => {
-      if (b.i <= a.i || Math.abs(a.X - b.X) + Math.abs(a.Y - b.Y) > STEP + 0.01) return;
-      const x0 = Math.max(a.X, b.X) - TS / 2;
-      const x1 = Math.min(a.X, b.X) + TS / 2;
-      const y0 = Math.max(a.Y, b.Y) - TS / 2;
-      const y1 = Math.min(a.Y, b.Y) + TS / 2;
-      const m = new T.Mesh(flatGeo(new T.PlaneGeometry(x1 - x0, y1 - y0)), stripMat);
-      m.position.copy(at((x0 + x1) / 2, (y0 + y1) / 2, 2, 0.003));
-      scene.add(m);
-      strips.push(m);
-    }));
-    // the two places contact A was seen in, ringed
-    const ringAMat = basic('nominal', 2, { color: 0xffd36e, transparent: true, depthWrite: false });
-    const ringA2 = inst(ringGeo(0.04, 0.05), ringAMat, 2);
-    const ringA3Mat = basic('stitched', 3, { color: 0xffd36e, transparent: true, depthWrite: false });
-    const ringA3 = inst(ringGeo(0.04, 0.05), ringA3Mat, 2);
-    // the images' shifts on the stitched plate, as arrows from the images' centres
-    const shiftMat = basic('stitched', 3, { color: 0xf2f4f8, transparent: true, depthWrite: false });
-    const shiftArr = arrowSet(TILES.length, shiftMat, 0.05, 0.19);
-    // inside images 6 and 11, either side of the overlap where A lies (in the close view of it)
-    anc('nom6', at(AX - 0.42, AY + 0.3, 2, 0));
-    anc('nom10', at(AX + 0.48, AY + 0.3, 2, 0));
-
-    // ---------- 4. the design ----------
-    const desMat = basic('design', 4, { color: 0x6cc8ff });
-    const des4 = inst(octGeo, desMat, CON.length);
-    CON.forEach((c) => putInst(des4, c.k, c.X, LVY(4) + TOP + 0.004, -c.Y, 1));
-    const fileMat = dashMat('design', 4, 0x6cc8ff, 0.55, 0.12);
-    TILES.forEach((t) => {
-      const ln = new T.LineLoop(new T.BufferGeometry().setFromPoints(rectPts(t.X - TS / 2, -t.Y - TS / 2, t.X + TS / 2, -t.Y + TS / 2, LVY(4) + TOP + 0.006)), fileMat);
-      ln.computeLineDistances();
-      scene.add(ln);
-    });
-    // contact A as the file stores it: trapezoids, merged into one shape whose area centroid is A's place
-    const R8 = CR;
-    const c22 = Math.cos(Math.PI / 8) * R8;
-    const s22 = Math.sin(Math.PI / 8) * R8;
-    const c67 = Math.cos(3 * Math.PI / 8) * R8;
-    const s67 = Math.sin(3 * Math.PI / 8) * R8;
-    const piece = (pts) => { const s = new T.Shape(); pts.forEach((p, i) => (i ? s.lineTo(p[0], p[1]) : s.moveTo(p[0], p[1]))); return flatGeo(new T.ShapeGeometry(s)); };
-    const fracMats = [0x9fdcff, 0x6cc8ff, 0x4aa8e0].map((c) => basic('design', 4, { color: c }));
-    const fracs = [
-      piece([[c22, s22], [c67, s67], [-c67, s67], [-c22, s22]]),
-      piece([[c22, -s22], [c22, s22], [-c22, s22], [-c22, -s22]]),
-      piece([[c22, -s22], [-c22, -s22], [-c67, -s67], [c67, -s67]])
-    ].map((geo, i) => {
-      const m = new T.Mesh(geo, fracMats[i]);
-      scene.add(m);
-      return m;
-    });
-    const centMat = basic('design', 4, { color: 0xffffff });
-    const cent = new T.Mesh(discGeo(0.009, 16), centMat);
-    cent.position.copy(at(AX, AY, 4, 0.012));
-    scene.add(cent);
-    anc('desA', at(AX + CR, AY, 4, 0.006));
-    // an image whose file draws the area around the holes (tone reversed)
-    const REV = TILES[2];
-    const toneMat = basic('design', 4, {
-      transparent: true, depthWrite: false,
-      map: canvasTex(256, 256, (ctx, w, h) => {
-        ctx.fillStyle = 'rgba(108,200,255,0.75)';
-        ctx.fillRect(0, 0, w, h);
-        ctx.globalCompositeOperation = 'destination-out';
-        const sx = w / TS;
-        CON.forEach((c) => {
-          if (!inTile(REV, c.X, c.Y, CR)) return;
-          ctx.beginPath();
-          ctx.arc((c.X - REV.X + TS / 2) * sx, (REV.Y + TS / 2 - c.Y) * sx, CR * sx * 1.05, 0, Math.PI * 2);
-          ctx.fill();
+    const patVal = (x, y) => {
+      let inside = false;
+      let d = 9;
+      SHAPES.forEach((P) => {
+        if (inPoly(P, x, y)) inside = true;
+        P.forEach((a, i) => { d = Math.min(d, segDist(a, P[(i + 1) % P.length], x, y)); });
+      });
+      return (inside ? 150 : 56) + 88 * Math.exp(-Math.pow(d / 0.013, 2));
+    };
+    const BY0 = STEP;   // B's middle, above A's
+    const paintPat = (oy, seed) => paint((px, py) => greyPx(patVal(-TS / 2 + (px + 0.5) * PXU, oy + TS / 2 - (py + 0.5) * PXU) + noiseAt(px, py, seed) * 0.7));
+    // The contours of one image: every polygon edge inside the image; an edge along the image's border is no edge.
+    // closed: the shape lies wholly inside the image; open: the image cuts it. ticks: the side each edge faces.
+    const contoursOf = (oy) => {
+      const lim = TS / 2 - 1e-6;
+      const out = { closed: [], open: [], ticks: [] };
+      SHAPES.forEach((P) => {
+        const whole = P.every((q) => Math.abs(q[0]) < lim && Math.abs(q[1] - oy) < lim);
+        P.forEach((a, i) => {
+          const b = P[(i + 1) % P.length];
+          const vert = a[0] === b[0];
+          // the part of the edge inside the image
+          const fix = vert ? a[0] : a[1] - oy;
+          if (Math.abs(fix) >= lim) return;
+          const lo = Math.max(-lim, Math.min(vert ? a[1] - oy : a[0], vert ? b[1] - oy : b[0]));
+          const hi = Math.min(lim, Math.max(vert ? a[1] - oy : a[0], vert ? b[1] - oy : b[0]));
+          if (hi <= lo) return;
+          const p0 = vert ? [a[0], lo + oy] : [lo, a[1]];
+          const p1 = vert ? [a[0], hi + oy] : [hi, a[1]];
+          (whole ? out.closed : out.open).push(p0, p1);
+          // outward: the edge direction turned clockwise
+          const len0 = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          const nx = (b[1] - a[1]) / len0;
+          const ny = -(b[0] - a[0]) / len0;
+          const n = Math.max(1, Math.round((hi - lo) / 0.16));
+          for (let k = 0; k < n; k++) {
+            const f = (k + 0.5) / n;
+            const q = [p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f];
+            out.ticks.push(q, [q[0] + nx * 0.045, q[1] + ny * 0.045]);
+          }
         });
-      })
-    });
-    const tone = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, TS)), toneMat);
-    tone.position.copy(at(REV.X, REV.Y, 4, 0.01));
-    scene.add(tone);
-    anc('revT', at(REV.X + TS / 2, REV.Y, 4, 0.01));
-
-    // ---------- 5. SEM and design paired ----------
-    const des5 = inst(octGeo, basic('pairs', 5, { color: 0x6cc8ff, transparent: true, opacity: 0.45, depthWrite: false }), CON.length);
-    CON.forEach((c) => putInst(des5, c.k, c.X, LVY(5) + TOP + 0.003, -c.Y, 1));
-    const sem5 = inst(discGeo(0.026, 14), basic('pairs', 5, { color: 0x7fe0b0 }), OBS.length);
-    const arr5 = arrowSet(CON.length, basic('pairs', 5, { color: 0xffb46e }), 0.011, 0.04);
-    const link5 = liveLine(OBS.length * 2, lineMat('pairs', 5, 0xffffff, 0.8), true);
-    // A and B are ringed wherever the tour names them: gold for A, red for B
-    const markOn = (lv, grp) => {
-      const mA = basic(grp, lv, { color: 0xffd36e, transparent: true, depthWrite: false });
-      const mB = basic(grp, lv, { color: 0xff6b6b, transparent: true, depthWrite: false });
-      const a = new T.Mesh(ringGeo(0.088, 0.108), mA);
-      const b = new T.Mesh(ringGeo(0.088, 0.108), mB);
-      a.position.copy(at(AX, AY, lv, 0.014));
-      b.position.copy(at(BX, BY, lv, 0.014));
-      scene.add(a);
-      scene.add(b);
-      return { a: a, b: b, mA: mA, mB: mB };
+      });
+      return out;
     };
-    const mark5 = markOn(5, 'pairs');
-    anc('parA', at(AX + 0.11, AY, 5, 0.01));
-    anc('parB', at(BX - 0.11, BY, 5, 0.01));
+    // pattern coordinates on the images' plate (A sits where image 6 does)
+    const patV = (p, h) => V(s5[0] + p[0], yA + h, -(s5[1] + p[1]));
+    const patA = overT5(paintPat(0, 31));
+    const cA = contoursOf(0);
+    const cB = contoursOf(BY0);
+    const contClosedMat = lineMat('tiles', 1, 0xd6d0ff, 1);
+    const contOpenMat = lineMat('tiles', 1, 0xffd36e, 1);
+    const contTickMat = lineMat('tiles', 1, 0xf2f4f8, 0.9);
+    staticSegs(cA.closed.map((p) => patV(p, 0.013)), contClosedMat);
+    staticSegs(cA.open.map((p) => patV(p, 0.013)), contOpenMat);
+    staticSegs(cA.ticks.map((p) => patV(p, 0.0135)), contTickMat);
+    // B: its picture and its contours move together (it slides in from its place on this plate to where it
+    // overlaps A, a little off, and is then shifted until its contours meet A's)
+    const patBGroup = new T.Group();
+    scene.add(patBGroup);
+    const patB = overT5(paintPat(BY0, 47), patBGroup);
+    patB.m.position.copy(at(s5[0], s5[1] + BY0, 1, 0.0092));
+    const contBMat = lineMat('tiles', 1, 0xff9bcb, 1);
+    staticSegs(cB.closed.concat(cB.open).map((p) => patV(p, 0.0145)), contBMat, patBGroup);
+    // where the two images' contours are compared: short links across the gap between A's and B's line edges
+    const linkMat = lineMat('tiles', 1, 0xffffff, 0.95);
+    const PAT_OFF = [0.085, 0.05];   // how far B lies off where it should (its stage error, drawn large)
+    const patLinks = liveLine(40, linkMat, true);
+    const LINK_AT = [];
+    [-0.94, -0.78, -0.54, -0.38, -0.14, 0.02, 0.26, 0.42].forEach((x) => [0.78, 0.92, 1.04].forEach((y) => { if (LINK_AT.length < 20) LINK_AT.push([x, y]); }));
+    anc('patE', patV([TS / 2, 0], 0.013));
+    anc('patClosed', patV([0.85, -0.5], 0.013));
+    anc('patOpen', patV([-0.38, -0.2], 0.013));
+    anc('patOv', patV([TS / 2, 0.9], 0.013));
+    anc('patS', patV([0, -TS / 2], 0.013));
+    // in the close view of the left of the overlap: its east end and its top
+    anc('patOvE', patV([0.52, 0.9], 0.013));
+    anc('patOvN', patV([-0.3, TS / 2], 0.013));
+    ancFn('patBN', () => patV([0, BY0 + TS / 2], 0.013).add(patBGroup.position));
 
-    // ---------- 6. the drift fences: per stripe, the row means of dx along y ----------
-    const FCOL = [0xa99bff, 0x8fd3ff, 0xf2a65a];
-    const FB = 0.9;   // the fences' zero line, above the plate
-    const fenceSets = FENCE.map((f, s) => {
-      const n = f.rows.length;
-      const ribGeo = new T.BufferGeometry();
-      ribGeo.setAttribute('position', new T.BufferAttribute(new Float32Array(n * 2 * 3), 3));
-      const idx = [];
-      for (let i = 0; i < n - 1; i++) idx.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
-      ribGeo.setIndex(idx);
-      const rib = new T.Mesh(ribGeo, glow('drift', 6, FCOL[s], 0.22));
-      rib.frustumCulled = false;
-      scene.add(rib);
-      const curve = liveLine(n, lineMat('drift', 6, FCOL[s], 1), false);
-      const base = staticLine([at((s - 1) * STEP, f.rows[0][0], 6, FB), at((s - 1) * STEP, f.rows[n - 1][0], 6, FB)], lineMat('drift', 6, 0x6b7586, 0.8));
-      const line = staticLine(f.rows.map((r) => at((s - 1) * STEP, r[0], 6, FB + KD * (LINE_X[0] + LINE_X[1] * r[0]))), dashMat('drift', 6, 0xffffff, 0.75, 0.1));
-      // posts at the two ends, so that a fence reads as standing on the plate
-      const posts = staticLine([at((s - 1) * STEP, f.rows[0][0], 6, 0), at((s - 1) * STEP, f.rows[0][0], 6, FB + 0.8), at((s - 1) * STEP, f.rows[n - 1][0], 6, FB + 0.8), at((s - 1) * STEP, f.rows[n - 1][0], 6, 0)], lineMat('drift', 6, 0x4a5366, 0.8));
-      anc('fenceS' + s, at((s - 1) * STEP, f.rows[n - 1][0], 6, FB + 0.8));
-      anc('st6S' + s, at((s - 1) * STEP, MOS.y1, 6, 0.02));
-      return { rib: rib, curve: curve, base: base, line: line, posts: posts, n: n };
-    });
-    const stripeBand = [0, 1, 2].map((s) => {
-      const m = new T.Mesh(flatGeo(new T.PlaneGeometry(TS, MOS.y1 - MOS.y0)), glow('drift', 6, FCOL[s], 0.07));
-      m.position.copy(at((s - 1) * STEP, 0, 6, 0.003 + s * 0.0005));
-      scene.add(m);
-      return m;
-    });
-    // the holes of the three stripes, and the order each stripe was taken in as an arrow along it
-    const dot6 = inst(discGeo(0.024, 12), basic('drift', 6, { color: 0x8b93a3, transparent: true, depthWrite: false }), CON.length);
-    CON.forEach((c) => putInst(dot6, c.k, c.X, LVY(6) + TOP + 0.006, -c.Y, 1));
-    const timeMat = basic('drift', 6, { color: 0xf2f4f8, transparent: true, depthWrite: false });
-    const timeArr = arrowSet(3, timeMat, 0.05, 0.24);
-    // fence 2's widest bend, where the note about bends points
-    {
-      const f = FENCE[2];
-      let k = 0;
-      f.curve.forEach((q, i) => { if (Math.abs(q[1] - (LINE_X[0] + LINE_X[1] * q[0])) > Math.abs(f.curve[k][1] - (LINE_X[0] + LINE_X[1] * f.curve[k][0]))) k = i; });
-      ancFn('fence2', () => at(STEP, f.curve[k][0], 6, FB + KD * lerp(f.curve[k][1], LINE_X[0] + LINE_X[1] * f.curve[k][0], S.subT)));
-    }
-
-    // ---------- 7. RANSAC: design places with their 0.5 nm circles, the SEM centres, the affine as a grid ----------
-    // A hole's design place is the middle of a circle of radius τ = 0.5 nm (at this plate's scale). Its SEM
-    // centre is a dot, off the middle by its SEM − design less the model being tried, with a tail back to the
-    // middle. A dot inside its circle agrees with the model.
-    const tauMat = basic('ransac', 7, { color: 0x6cc8ff, transparent: true, opacity: 0.85, depthWrite: false });
-    const tau7 = inst(ringGeo(TAU * K7 - 0.011, TAU * K7), tauMat, CON.length);
-    CON.forEach((c) => putInst(tau7, c.k, c.X, LVY(7) + TOP + 0.004, -c.Y, 1));
-    const pts7 = inst(discGeo(0.03, 14), basic('ransac', 7), CON.length);
-    const tailMat = lineMat('ransac', 7, 0xffb46e, 0.75);
-    const tail7 = liveLine(CON.length * 2, tailMat, true);
-    const pos7 = new Float32Array(CON.length * 2);   // where each dot is this frame (X, Y)
-    CON.forEach((c) => { pos7[c.k * 2] = c.X; pos7[c.k * 2 + 1] = c.Y; });
-    const GX = [];
-    for (let x = -3; x <= 3.001; x += 0.6) GX.push(x);
-    const GY = [];
-    for (let y = -3.9; y <= 3.901; y += 0.6) GY.push(y);
-    const gridMat = lineMat('ransac', 7, 0x8fd3ff, 0.55);
-    const grid = liveLine((GX.length + GY.length) * 2, gridMat, true);
-    const triMat = lineMat('ransac', 7, 0xffd36e, 1);
-    const triLine = liveLine(3, triMat, false, true);
-    const triRingMat = basic('ransac', 7, { color: 0xffd36e, transparent: true, depthWrite: false });
-    const triRings = inst(ringGeo(0.055, 0.075), triRingMat, 3);
-    // B's dot (red ring) and A's (gold), where the tour names them
-    const bRingMat = basic('ransac', 7, { color: 0xff6b6b, transparent: true, depthWrite: false });
-    const bRing = new T.Mesh(ringGeo(0.06, 0.08), bRingMat);
-    scene.add(bRing);
-    ancFn('raB', () => at(pos7[IB * 2] + 0.08, pos7[IB * 2 + 1], 7, 0.01));
-    anc('raNE', at(MOS.x1 - 0.6, MOS.y1, 7, 0.01));
-    ancFn('tri', () => {
-      const tri = S.degK > 0 ? DEGEN : ITERS[clamp(S.iter, 0, ITERS.length - 1)].tri;
-      const c = tri.map((k) => CON[k]);
-      // the corner furthest east, where the note beside the plate is nearest
-      const e = c.reduce((b, q) => (q.X > b.X ? q : b), c[0]);
-      return at(e.X + 0.08, e.Y, 7, 0.01);
-    });
-    // MaskReg's moving window: a band across the stripes (or one per stripe) that moves along y
-    const winMat = glow('ransac', 7, 0x8fd3ff, 0.16);
-    const winEdgeMat = lineMat('ransac', 7, 0x8fd3ff, 0.9);
-    const wins = [0, 1, 2].map(() => {
-      const m = new T.Mesh(flatGeo(new T.PlaneGeometry(1, 1)), winMat);
-      scene.add(m);
-      const e = liveLine(4, winEdgeMat, false, true);
-      return { m: m, e: e };
-    });
-    ancFn('winE', () => at(MOS.x1, S.winY, 7, 0.01));
-
-    // ---------- 8. the report ----------
-    const heatGeo = flatGeo(new T.PlaneGeometry(PITCH * 0.92, PITCH * 0.92));
-    const heat = inst(heatGeo, basic('report', 8), CON.length);
-    CON.forEach((c) => putInst(heat, c.k, c.X, LVY(8) + TOP + 0.003, -c.Y, 1));
-    const arr8 = arrowSet(CON.length, basic('report', 8), 0.012, 0.05);
-    const dot8 = inst(discGeo(0.022, 12), basic('report', 8, { color: 0xc7ccd6 }), CON.length);
-    CON.forEach((c) => putInst(dot8, c.k, c.X, LVY(8) + TOP + 0.006, -c.Y, 1));
-    // the grid average: squares of several pitches, each one colour
-    const CELL = 0.9;
-    const cells = [];
-    for (let y = MOS.y0; y < MOS.y1 - 0.01; y += CELL) {
-      for (let x = MOS.x0; x < MOS.x1 - 0.01; x += CELL) {
-        const ks = CON.filter((c) => c.X >= x && c.X < x + CELL && c.Y >= y && c.Y < y + CELL).map((c) => c.k);
-        if (ks.length) cells.push({ x: x + CELL / 2, y: y + CELL / 2, v: ks.reduce((s, k) => s + RES[k][0], 0) / ks.length });
+    // ---------- 1c. horizontal lines and spaces: the heights between the white bands, in ten slices ----------
+    // Lines and spaces look alike in tone; the white bands between them are what the image shows. (MaskReg's
+    // temporary method for this pattern.)
+    const HP = 0.25;   // the bands' period
+    const hlsEdge = (y) => { const u = (y + 0.07) / HP; return Math.abs(u - Math.round(u)) * HP; };
+    const hlsOver = overT5(paint((px, py) => {
+      const y = TS / 2 - (py + 0.5) * PXU;
+      const band = Math.floor((y + 0.07) / HP);
+      return greyPx((band % 2 ? 104 : 92) + 125 * Math.exp(-Math.pow(hlsEdge(y) / 0.011, 2)) + noiseAt(px, py, 59) * 0.6);
+    }));
+    const hlsCutMat = dashMat('tiles', 1, 0xf2f4f8, 0.75, 0.05);
+    const hlsCuts = [];
+    for (let i = 1; i < 10; i++) hlsCuts.push(patV([-TS / 2 + i * TS / 10, -TS / 2], 0.013), patV([-TS / 2 + i * TS / 10, TS / 2], 0.013));
+    staticSegs(hlsCuts, hlsCutMat);
+    // the centre of every whole band in every slice, slice by slice from the left (a band the image's top or
+    // bottom cuts gives none)
+    const hlsPts = [];
+    for (let i = 0; i < 10; i++) {
+      for (let b = -6; b <= 6; b++) {
+        const y0 = b * HP - 0.07;
+        if (y0 >= -TS / 2 + 0.01 && y0 + HP <= TS / 2 - 0.01) hlsPts.push([-TS / 2 + (i + 0.5) * TS / 10, y0 + HP / 2]);
       }
     }
-    const cellMesh = inst(flatGeo(new T.PlaneGeometry(CELL * 0.96, CELL * 0.96)), basic('report', 8), cells.length);
-    cells.forEach((c, i) => putInst(cellMesh, i, c.x, LVY(8) + TOP + 0.005, -c.y, 1));
-    // side profiles: the row means on a board along the east edge, the column means along the south edge
-    const WALL_H = 1.3;
-    const boardMat = glow('report', 8, 0x8fd3ff, 0.06);
-    const rowBoard = new T.Mesh(new T.PlaneGeometry(MOS.y1 - MOS.y0 + 0.3, WALL_H), boardMat);
-    rowBoard.rotation.y = Math.PI / 2;
-    rowBoard.position.set(MOS.x1 + 0.45, LVY(8) + TOP + WALL_H / 2, 0);
-    scene.add(rowBoard);
-    const colBoard = new T.Mesh(new T.PlaneGeometry(MOS.x1 - MOS.x0 + 0.3, WALL_H), boardMat);
-    colBoard.position.set(0, LVY(8) + TOP + WALL_H / 2, -MOS.y0 + 0.45);
-    scene.add(colBoard);
-    const profMat = lineMat('report', 8, 0xffd36e, 1);
-    const zeroMat = lineMat('report', 8, 0x6b7586, 0.9);
-    const rowProf = staticLine(ROWS.map((Y, i) => V(MOS.x1 + 0.45, LVY(8) + TOP + WALL_H / 2 + KW * ROW_MEAN[i], -Y)), profMat);
-    const colProf = staticLine(COLS.map((X, i) => V(X, LVY(8) + TOP + WALL_H / 2 + KW * COL_MEAN[i], -MOS.y0 + 0.45)), profMat);
-    const rowZero = staticLine([V(MOS.x1 + 0.45, LVY(8) + TOP + WALL_H / 2, -MOS.y0), V(MOS.x1 + 0.45, LVY(8) + TOP + WALL_H / 2, -MOS.y1)], zeroMat);
-    const colZero = staticLine([V(MOS.x0, LVY(8) + TOP + WALL_H / 2, -MOS.y0 + 0.45), V(MOS.x1, LVY(8) + TOP + WALL_H / 2, -MOS.y0 + 0.45)], zeroMat);
-    const walls = [rowBoard, colBoard, rowProf, colProf, rowZero, colZero];
-    anc('rowWall', V(MOS.x1 + 0.45, LVY(8) + TOP + WALL_H, -1.5));
-    anc('colWall', V(1.2, LVY(8) + TOP, -MOS.y0 + 0.45));
-    const mark8 = markOn(8, 'report');
-    anc('reA', at(AX + 0.11, AY, 8, 0.01));
-    anc('reNE', at(MOS.x1 - 1.0, MOS.y1, 8, 0.01));
-    // the tip of B's arrow, and B's design place
-    anc('reB', at(BX + KR * RES[IB][0], BY + KR * RES[IB][1], 8, 0.01));
-    anc('reB0', at(BX - 0.11, BY, 8, 0.01));
-
-    // ---------- the lanes of contact A (gold) and contact B (red) up the stack ----------
-    // A is in two images, so its lane forks on the images' plate; B is in one.
-    const laneMat = dashMat('laneA', -1, 0xffd36e, 0.9, 0.09);
-    const lanePts = [at(AX, AY, 0, 0.02), at(A1[0], A1[1], 1, 0.02), at(AX, AY, 0, 0.02), at(A1b[0], A1b[1], 1, 0.02),
-      at(A1[0], A1[1], 1, 0.02), at(AX, AY, 2, 0.02), at(A1b[0], A1b[1], 1, 0.02), at(AX, AY, 2, 0.02),
-      at(AX, AY, 2, 0.02), at(AX, AY, 8, 0.6)];
-    const lane = new T.LineSegments(new T.BufferGeometry().setFromPoints(lanePts), laneMat);
-    lane.computeLineDistances();
-    scene.add(lane);
-    const laneRingMat = basic('laneA', -1, { color: 0xffd36e, transparent: true, depthWrite: false });
-    const laneRingPos = [[AX, AY, 0], [A1[0], A1[1], 1], [A1b[0], A1b[1], 1]].concat([2, 3, 4, 5, 6, 7, 8].map((k) => [AX, AY, k]));
-    const laneRings = inst(ringGeo(0.1, 0.13), laneRingMat, laneRingPos.length);
-    laneRingPos.forEach((p, i) => putInst(laneRings, i, p[0], LVY(p[2]) + TOP + 0.02, -p[1], 1));
-    const laneBMat = dashMat('laneA', -1, 0xff6b6b, 0.9, 0.09);
-    const laneBPts = [at(BX, BY, 0, 0.02), at(B1[0], B1[1], 1, 0.02), at(B1[0], B1[1], 1, 0.02), at(BX, BY, 2, 0.02),
-      at(BX, BY, 2, 0.02), at(BX, BY, 8, 0.6)];
-    const laneB = new T.LineSegments(new T.BufferGeometry().setFromPoints(laneBPts), laneBMat);
-    laneB.computeLineDistances();
-    scene.add(laneB);
-    const laneBRingMat = basic('laneA', -1, { color: 0xff6b6b, transparent: true, depthWrite: false });
-    const laneBRingPos = [[BX, BY, 0], [B1[0], B1[1], 1]].concat([2, 3, 4, 5, 6, 7, 8].map((k) => [BX, BY, k]));
-    const laneBRings = inst(ringGeo(0.1, 0.13), laneBRingMat, laneBRingPos.length);
-    laneBRingPos.forEach((p, i) => putInst(laneBRings, i, p[0], LVY(p[2]) + TOP + 0.02, -p[1], 1));
-    anc('laneA0', at(AX + 0.13, AY, 0, 0.02));
-    anc('laneB0', at(BX - 0.13, BY, 0, 0.02));
-    anc('laneA8', at(AX + 0.13, AY, 8, 0.6));
-    anc('laneB8', at(BX - 0.13, BY, 8, 0.6));
-
-    // ---------- pick regions (invisible; a click opens the level's chapter) and the hover outline ----------
-    // One region per plate; a plate faded out (above the subject) cannot be picked, so that a click on the
-    // subject seen from above reaches it.
-    const pickList = [];
-    const proxyMat = new T.MeshBasicMaterial();
-    const proxy = (part, x, y, w, h, d, z, when) => {
-      const m = new T.Mesh(new T.BoxGeometry(w, h, d), proxyMat);
-      m.position.set(x, y, z || 0);
-      m.visible = false;
-      m.userData.part = part;
-      m.userData.size = [w, h, d];
-      m.userData.when = when || null;
-      scene.add(m);
-      pickList.push(m);
-    };
-    PLACES.forEach((p, k) => proxy(p, 0, LVY(k) + (k === 6 || k === 8 ? 0.6 : 0.15), PW, k === 6 || k === 8 ? 1.5 : 0.5, PD, 0, () => lvF[k] > 0.3));
-    const hlBox = new T.LineSegments(new T.EdgesGeometry(new T.BoxGeometry(1, 1, 1)), new T.LineBasicMaterial({ color: 0xd6d0ff, transparent: true, opacity: 0.5, depthTest: false }));
-    hlBox.visible = false;
-    hlBox.renderOrder = 10;
-    scene.add(hlBox);
+    const hlsDotMat = basic('tiles', 1, { color: 0x7fe0b0, transparent: true, depthWrite: false });
+    const hlsDots = inst(discGeo(0.02, 12), hlsDotMat, hlsPts.length);
+    anc('hlsE', patV([TS / 2, 0.06], 0.013));
+    anc('hlsCut', patV([-TS / 2 + 3 * TS / 10, TS / 2], 0.013));

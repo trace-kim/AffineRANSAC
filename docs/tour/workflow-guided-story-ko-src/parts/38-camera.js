@@ -1,12 +1,12 @@
     // ---------- camera rig ----------
-    const camS = { target: V(0, 8.9, 0), theta: 0.55, phi: 0.36, r: 38 };
+    const camS = { target: V(0, LVY(3.5), 0), theta: 0.55, phi: 0.36, r: 35 };
     const tween = { active: false, t: 0, dur: 1, from: null, to: null };
     const aspect = () => g.vw / Math.max(1, g.vh);
     // The intro backs off on narrow screens, where its model sits in the strip of room under the intro card.
     const homeK = () => Math.max(1, 1.45 / Math.max(0.4, aspect()));
     const homeView = () => {
       const v = VIEWS.all;
-      const hv = { target: v[0].clone(), theta: v[1], phi: v[2], r: 38 * homeK() };
+      const hv = { target: v[0].clone(), theta: v[1], phi: v[2], r: 35 * homeK() };
       // the intro and 자유 탐색: the whole model fitted into the room no panel covers (g.room, from the
       // story), with a margin for the markers' circles at its edges
       if (g.room) {
@@ -32,45 +32,67 @@
     // subject where the note sits: the story reserves that side of the free screen, and flySpot pulls
     // back until the subject fits the rest. A plate is seen from above at a slant; the plates above it
     // have faded out (S.cap), so nothing stands between the camera and it.
-    // a plate's view frames the twelve images (and the place markers at x = 3.45), not the whole plate
-    const plateV = (k) => [V(0.25, LVY(k) + TOP, 0), 0.32, 0.92, 7.9, 8.6, 'e'];
-    const zoomV = (k, w) => [V(AX, LVY(k) + TOP, -AY + 0.05), 0.25, 1.0, w, w * 0.9, 'e'];
+    // A plate's view frames the twelve images, not the whole plate, and is turned only a little: the east edge of
+    // the images then stands upright on the screen (the turn makes up for the near edge looking wider), so the
+    // note beside it is close to the picture all along that edge. The box's middle is where the images' outline
+    // falls on the screen, a little west and toward the camera of the plate's middle.
+    const TH = 0.08;
+    const plateV = (k) => [V(-0.3, LVY(k) + TOP, 0.35), TH, 0.95, 6.6, 7.1, 'e'];
+    // Contact A up close on plate k: A stands dx west of the box's east edge side, so that the note is beside it
+    // and its neighbours show to its west.
+    const zoomV = (k, w, dx) => [V(AX - dx, LVY(k) + TOP, -AY + 0.02), TH, 1.0, w, w * 0.9, 'e'];
     const VIEWS = {
-      all: [V(0, 8.9, 0), 0.55, 0.36, 12.6, 21.6, 'e'],
+      all: [V(0, LVY(3.5), 0), 0.55, 0.36, 12.6, 19.6, 'e'],
       // the mask from above, without the SEM's column
-      maskTop: [V(0.2, LVY(0) + TOP, 0), 0.32, 0.92, 8.9, 10.9, 'e'],
-      // contact B on the mask with its neighbours: the hole as made against its design outline
-      maskB: [V(BX + 0.02, LVY(0) + TOP, -BY), 0.25, 1.0, 0.74, 0.62, 'e'],
+      maskTop: [V(-0.3, LVY(0) + TOP, 0.35), TH, 0.95, 6.6, 7.3, 'e'],
+      // contact B on the mask with its neighbours to the west: the hole as made against its design outline
+      maskB: [V(BX - 0.17, LVY(0) + TOP, -BY), TH, 1.0, 0.62, 0.54, 'e'],
       // the mask with the SEM's column above it
-      mask: [V(0.1, LVY(0) + 1.5, 0), 0.4, 0.68, 10.6, 12.0, 'e'],
-      tile: [V(s5[0], LVY(1) + TOP, -s5[1]), 0.22, 1.02, 2.7, 2.4, 'e'],
-      contact: [V(A1[0], LVY(1) + TOP, -A1[1]), 0.2, 1.05, 0.3, 0.27, 'e'],
+      mask: [V(0.1, LVY(0) + 1.1, 0), 0.4, 0.68, 8.8, 8.6, 'e'],
+      tile: [V(s5[0], LVY(1) + TOP, -s5[1]), TH, 1.02, 2.4, 2.3, 'e'],
+      contact: [V(A1[0], LVY(1) + TOP, -A1[1]), TH, 1.05, 0.185, 0.2, 'e'],
       // all twelve images, spread out on their plate
-      tiles: [V(0.15, LVY(1) + TOP, 0), 0.32, 0.92, 8.3, 10.6, 'e'],
-      place: plateV(2),
+      tiles: [V(-0.3, LVY(1) + TOP, 0.4), TH, 0.95, 8.0, 9.5, 'e'],
+      // the pattern that is not a contact: image 6 with the image above it, and the left of their overlap
+      patPair: [V(s5[0], LVY(1) + TOP, -(s5[1] + 1.2)), TH, 1.02, 2.5, 4.7, 'e'],
+      patOv: [V(s5[0] - 0.3, LVY(1) + TOP, -(s5[1] + 0.9)), TH, 1.05, 1.8, 0.9, 'e'],
+      // the images coming together from the spread they had on their own plate
+      place: [V(-0.3, LVY(2) + TOP, 0.4), TH, 0.95, 8.0, 9.5, 'e'],
       nominal: plateV(2),
       // contact A in the overlap of images 6 and 11, and the whole of that overlap
-      ovZoom: zoomV(2, 0.95),
-      ovStrip: [V(0.95, LVY(2) + TOP, -0.9), 0.25, 1.0, 1.7, 2.5, 'e'],
+      ovZoom: zoomV(2, 0.8, 0.28),
+      ovStrip: [V(0.9, LVY(2) + TOP, -0.9), TH, 1.0, 0.75, 2.4, 'e'],
       stitched: plateV(3),
-      stZoom: zoomV(3, 0.95),
+      stZoom: zoomV(3, 0.8, 0.29),
+      // image 6 with the edge of the image beside it and of the one below it
+      stTug: [V(-0.25, LVY(3) + TOP, -0.6), TH, 1.0, 3.0, 3.2, 'e'],
+      // the place at the plate's east side where the twelve images are laid on top of each other
+      stackV: [V(STACK_X - 0.55, LVY(3) + TOP, 0), TH, 1.0, 3.6, 3.4, 'e'],
       design: plateV(4),
-      desZoom: zoomV(4, 0.42),
+      desZoom: zoomV(4, 0.34, 0.09),
       pairs: plateV(5),
-      parZoom: zoomV(5, 0.8),
+      parZoom: zoomV(5, 0.7, 0.22),
+      calib: plateV(6),
       // the fences stand up along the stripes: a lower view from the side, so that they do not hide each other
-      drift: [V(0.3, LVY(6) + 0.9, 0), 1.0, 0.5, 8.6, 5.0, 'e'],
-      driftTop: plateV(6),
-      ransac: plateV(7),
-      report: plateV(8),
+      calibSide: [V(0.3, LVY(6) + 0.9, 0), 1.0, 0.5, 8.6, 5.0, 'e'],
+      // the same from nearer, at the far end of the third stripe, where one row is turned into a post
+      rowSide: [V(1.3, LVY(6) + 0.7, -1.3), 1.0, 0.5, 4.4, 3.8, 'e'],
+      // the window the tour holds still; the west half of the window that holds B; one column of the first
+      // stripe from end to end
+      winZoom: [V(-0.2, LVY(6) + TOP, -MW_ALL.centres[WIN_AT] + 0.1), TH, 1.0, 6.4, 3.4, 'e'],
+      // the first three windows, at the bottom of the plate
+      winLow: [V(-0.2, LVY(6) + TOP, -MW_ALL.centres[1] + 0.1), TH, 1.0, 6.4, 4.4, 'e'],
+      winB: [V(BX - 0.55, LVY(6) + TOP, -MW_ALL.centres[2] + 0.1), TH, 1.0, 3.4, 3.2, 'e'],
+      colZoom: [V(-1.8, LVY(6) + TOP, 0.3), TH, 0.95, 2.4, 7.0, 'e'],
+      report: plateV(7),
       // A and B on the report, with B's arrow
-      reAB: [V(0.35, LVY(8) + TOP, 0.3), 0.3, 0.95, 4.6, 4.8, 'e'],
+      reAB: [V(0, LVY(7) + TOP, 0.3), TH, 0.95, 2.6, 4.0, 'e'],
       // the report with its side profiles
-      reWalls: [V(0.5, LVY(8) + 0.5, 0.3), 0.55, 0.62, 11.2, 9.8, 'e'],
+      reWalls: [V(0.5, LVY(7) + 0.5, 0.3), 0.55, 0.62, 10.4, 9.8, 'e'],
       recapLow: [V(0, LVY(0.5), 0), 0.55, 0.42, 11.8, 7.8, 'e'],
       recapMid: [V(0, LVY(2.5), 0), 0.55, 0.42, 11.8, 7.8, 'e'],
-      recapHigh: [V(0, LVY(5), 0), 0.55, 0.42, 11.8, 10.0, 'e'],
-      recapTop: [V(0, LVY(7.5), 0), 0.55, 0.42, 11.8, 7.8, 'e']
+      recapHigh: [V(0, LVY(4.5), 0), 0.55, 0.42, 11.8, 7.8, 'e'],
+      recapTop: [V(0, LVY(6.5), 0), 0.55, 0.42, 11.8, 7.8, 'e']
     };
     // Where each free-mode marker sits: at the front-left corner of its plate, so that the markers read as
     // a list from the bottom of the stack to the top.
@@ -452,7 +474,10 @@
     };
     const loop = () => {
       requestAnimationFrame(loop);
-      step(Math.min(clock.getDelta(), 0.05));
+      // g.frozen (a check's hook): the clocks stand still between frames, so that a picture taken after
+      // g.advance shows that very instant
+      const dt = Math.min(clock.getDelta(), 0.05);
+      step(g.frozen ? 0 : dt);
       draw();
     };
 
@@ -529,7 +554,11 @@
       }
     };
     // What the close-ups and the values shown on the model need: the state the 3D view drew this frame.
-    g.live = () => ({ S: S, sel: g.sel, beat: g.pb || 0, dir: g.dir, ph: g.ph, st: g.st, ct: g.ct, time: g.time });
+    // st: the beat clock as the directors use it (it starts again when a motion has played and rested)
+    g.live = () => ({ S: S, sel: g.sel, beat: g.pb || 0, dir: g.dir, ph: g.ph, st: g.lt, ct: g.ct, time: g.time });
+    // The model as the beat just chosen starts: the story calls this before it places the note, so that an
+    // anchor that follows a moving part (a window, a dot) is where the beat puts it, not where the last beat left it.
+    g.prime = () => { direct(); first = true; apply(); };
     // Deterministic stepping for tests: advance the scene clock without waiting for frames.
     g.advance = (sec) => {
       const n = Math.max(1, Math.round(sec / 0.05));

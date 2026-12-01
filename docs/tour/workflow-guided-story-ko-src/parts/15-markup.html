@@ -55,20 +55,20 @@
   </div>
 
   <section class="st-hero" id="st-hero" aria-labelledby="st-h1">
-    <span class="st-kicker">AffineRANSAC · 3D 투어</span>
+    <span class="st-kicker">MaskReg · 3D 투어</span>
     <h1 class="st-h1" id="st-h1">SEM 이미지로 마스크 패턴의 위치 오차를 측정하는 과정</h1>
-    <p class="st-intro">포토마스크의 패턴이 설계 위치에서 얼마나 벗어났는지 구하려면, 겹치게 찍은 SEM 이미지를 하나로 잇고, 설계와 비교한 뒤, 측정 장비가 보탠 오차를 덜어 내야 합니다. 이 투어는 그 과정을 <span id="st-hero-count">11</span>단계로 나눠, 단계마다 무엇이 문제이고 어떻게 해결하는지 3D 모델 위에서 설명합니다.</p>
+    <p class="st-intro">포토마스크의 패턴이 설계 위치에서 얼마나 벗어났는지 구하려면, 겹치게 찍은 SEM 이미지를 하나로 잇고, 설계와 비교한 뒤, 측정 장비가 보탠 오차를 덜어 내야 합니다. 이 투어는 MaskReg가 하는 그 과정을 <span id="st-hero-count">10</span>단계로 나눠, 단계마다 무엇이 문제이고 어떻게 해결하는지 3D 모델 위에서 설명합니다.</p>
     <ol class="st-flow" aria-label="과정의 다섯 부분">
       <li>이미지에서 좌표로</li>
       <li>이미지 잇기</li>
       <li>설계와 비교</li>
-      <li>측정 오차 보정</li>
+      <li>좌표 보정</li>
       <li>결과</li>
     </ol>
     <ul class="st-how">
-      <li>설명은 3D 모델 안에서, 가리키는 부분 바로 옆에 한두 문장씩 나타납니다. ‘다음’ 버튼이나 <kbd>→</kbd> 키로 넘기고 <kbd>←</kbd> 키로 돌아갑니다.</li>
-      <li>‘더 깊이 보기’ 버튼이 있는 설명에서는 그 뒤에 있는 알고리즘을 따로 볼 수 있습니다. 보지 않아도 흐름은 이어집니다.</li>
-      <li>모델은 드래그로 돌리고 휠로 확대합니다. <kbd>R</kbd> 키를 누르면 안내 시점으로 돌아가고, 층을 누르면 그 층을 설명하는 단계로 이동합니다.</li>
+      <li>설명은 3D 모델 안에서, 가리키는 부분 바로 옆에 한두 문장씩 나타납니다. <kbd>→</kbd> 키로 넘기고 <kbd>←</kbd> 키로 돌아갑니다. 모델의 움직임은 되풀이되므로 문장을 먼저 읽고 봐도 됩니다.</li>
+      <li>본문은 단계마다 MaskReg가 기본으로 쓰는 방법으로 설명합니다. 같은 단계의 다른 방법과 자세한 알고리즘은 ‘더 깊이 보기’에 있습니다.</li>
+      <li>모델은 드래그로 돌리고 휠로 확대합니다. <kbd>R</kbd> 키는 안내 시점으로 돌아가고, 층을 누르면 그 층의 단계로 이동합니다.</li>
     </ul>
     <div class="st-hero-row">
       <button type="button" class="st-begin" id="st-begin">
@@ -92,6 +92,11 @@
       <div><dt>입력</dt><dd id="st-io-in"></dd></div>
       <div><dt>결과</dt><dd id="st-io-out"></dd></div>
     </dl>
+    <!-- the ways this step can be done: what is chosen and the choices, the default first -->
+    <div class="st-methods" id="st-methods" hidden>
+      <p class="st-methods-h">이 단계에서 고를 수 있는 방법</p>
+      <dl id="st-method-list"></dl>
+    </div>
     <p class="st-illus" id="st-illus"></p>
     <!-- in 자유 탐색 the note is hidden: this leaves free mode and shows the step's explanation -->
     <button type="button" class="st-guide" id="st-guide" hidden>이 단계 설명 보기
@@ -121,7 +126,7 @@
     <!-- the deep dive this beat offers: a short branch of its own that leads back here -->
     <button type="button" class="st-deep" id="st-deep" hidden>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v7a4 4 0 0 0 4 4h9"></path><path d="M15 11l4 4-4 4"></path></svg>
-      <span class="st-deep-text"><span class="st-deep-tag">더 깊이 보기</span><span class="st-deep-label" id="st-deep-label"></span></span>
+      <span class="st-deep-text"><span class="st-deep-tag" id="st-deep-tag">더 깊이 보기</span><span class="st-deep-label" id="st-deep-label"></span></span>
       <span class="st-deep-n" id="st-deep-n"></span>
     </button>
     <div class="st-note-nav">
@@ -166,30 +171,29 @@
       <h2 id="st-about-h">이 투어의 근거와 한계</h2>
       <button type="button" class="st-close" data-close aria-label="닫기">×</button>
     </div>
-    <p>설명은 저장소의 사양서(docs/SPEC.md)와 결정 기록(docs/DECISIONS.md)에 근거합니다. 코드가 바뀌면 사양서가 기준이며, 이 투어는 그 변경을 반영하지 못했을 수 있습니다.</p>
-    <p>화면에 나오는 이미지 12장과 컨택홀, 오차의 크기와 모든 수치는 설명을 위해 만든 예입니다. 실제 데이터에서 측정한 값이 아니며, 실제 데이터에서의 정확도나 처리 시간을 보여 주지 않습니다.</p>
+    <p>설명은 사양서(docs/SPEC.md)와 결정 기록(docs/DECISIONS.md)에 근거합니다. 코드가 바뀌면 사양서가 기준이며, 이 투어는 그 변경을 반영하지 못했을 수 있습니다.</p>
 
-    <h3>프로그램별 수행 단계</h3>
+    <h3>단계와, 프로그램마다 쓰는 방법</h3>
+    <p>단계는 두 프로그램이 같고, 일부 단계에서 쓰는 방법이 다릅니다. MaskReg는 사용자에게 배포하는 프로그램이고, 연구용 앱과 노트북은 방법을 비교하는 데 씁니다.</p>
     <div class="st-tbl-wrap">
       <table class="st-tbl">
-        <thead><tr><th scope="col">단계</th><th scope="col">연구용 앱과 노트북</th><th scope="col">MaskReg</th></tr></thead>
+        <thead><tr><th scope="col">단계</th><th scope="col">MaskReg</th><th scope="col">연구용 앱과 노트북</th></tr></thead>
         <tbody id="st-model-rows"></tbody>
       </table>
     </div>
-    <p>MaskReg는 배포용 프로그램이며 <code>python -m affine_ransac.release.app</code>으로 실행합니다. 이미지 대신 이미 분석된 윤곽선 CSV가 들어 있는 폴더도 같은 흐름을 따르되, 설계와 SEM을 다시 짝짓지 않습니다.</p>
+    <p>이미지 대신 이미 분석된 윤곽선 CSV가 들어 있는 폴더도 같은 단계를 따르되, 설계와 SEM을 다시 짝짓지 않습니다.</p>
 
-    <h3>예제에 넣은 값</h3>
+    <h3>그림은 측정 결과가 아닙니다</h3>
     <ul>
-      <li>이미지 12장(스트라이프 3개 × 4장)과 정사각 격자의 컨택홀 475개</li>
-      <li>패턴의 실제 오차: 컨택홀마다 약 0.1 nm의 흩어짐, 컨택홀 A (0.32, 0.20) nm, 컨택홀 B (3.40, −2.60) nm, 그 밖에 1 nm 넘게 벗어난 컨택홀 3개</li>
-      <li>측정 오차: 이미지마다의 위치 오차(수 nm), 좌표 전체의 아핀 오차, 스트라이프마다 다른 드리프트, 중심마다의 잡음(0.06 nm)</li>
-      <li>이 값들을 투어가 설명하는 단계(스티칭, 드리프트 보정, RANSAC, 잔차 계산)를 단순화한 계산에 넣어 화면의 결과를 얻었습니다. 저장소의 코드를 실행한 결과가 아닙니다.</li>
+      <li>화면의 이미지 12장, 컨택홀, 화살표는 실제 데이터가 아닙니다. 설명을 위해 만든 예(컨택홀마다의 작은 오차, 크게 벗어난 컨택홀 몇 개, 이미지마다의 위치 오차, 좌표 전체의 틀어짐, 스트라이프마다 다른 드리프트, 중심마다의 잡음)를 투어가 설명하는 단계의 단순화한 계산에 넣어 그린 것입니다. 프로그램의 코드를 실행한 결과도 아닙니다.</li>
+      <li>그래서 화살표의 길이나 보정 뒤에 남은 차이의 크기는 방법의 정확도를 뜻하지 않습니다. 예는 방법이 가정하는 모양의 오차만 넣어 만들었으므로, 그림에서는 오차가 깨끗이 빠집니다. 실제 데이터에서 얼마나 빠지는지는 이 투어가 보여 주지 않습니다.</li>
+      <li>본문에 나오는 숫자는 프로그램의 설정값과 크기(허용 범위 0.5 nm, 창의 높이 40 µm, 시야 2.88 µm 등), 그리고 화면에 그려진 점의 개수뿐입니다.</li>
     </ul>
 
     <h3>줄이거나 과장한 것</h3>
     <ul>
-      <li>오차는 층마다 다른 배율로 실제보다 크게 그렸습니다(약 15배에서 400배). 배율은 각 단계의 카드 아래쪽에 적혀 있습니다.</li>
-      <li>이미지 한 장을 256 × 256픽셀로 그렸고, 컨택홀도 이미지 한 장에 수십 개만 그렸습니다.</li>
+      <li>오차는 층마다 다른 배율로 실제보다 훨씬 크게 그렸습니다. 그대로 그리면 보이지 않기 때문입니다.</li>
+      <li>이미지 한 장을 256 × 256픽셀로 그렸고, 컨택홀도 이미지 한 장에 수십 개만 그렸습니다. 이동 창의 높이와 이동 간격은 이미지 12장짜리 그림에 맞게 줄였습니다.</li>
       <li>‘더 깊이 보기’의 그래프는 개념을 보이기 위한 그림입니다.</li>
       <li>색은 뜻에 따라 정했습니다. 설계는 하늘색, SEM에서 찾은 중심은 민트색, 차이와 오차는 주황색, 크게 벗어난 컨택홀은 빨간색, 컨택홀 A는 금색이며, 이웃한 이미지는 노란색과 분홍색으로 번갈아 칠했습니다.</li>
       <li>움직임의 빠르기는 실제 계산 속도와 관계가 없습니다.</li>
@@ -202,7 +206,7 @@
 
 <article class="st-static" id="st-static">
   <h1>SEM 이미지로 마스크 패턴의 위치 오차를 측정하는 과정</h1>
-  <p>AffineRANSAC 저장소가 포토마스크의 레지스트레이션 오차를 구하는 과정을 단계별로 설명합니다. 자바스크립트를 켠 브라우저에서 열면 각 단계를 3D 모델과 함께 볼 수 있으며, 아래는 같은 내용을 글로 옮긴 것입니다.</p>
+  <p>MaskReg가 포토마스크의 레지스트레이션 오차를 구하는 과정을 단계별로 설명합니다. 자바스크립트를 켠 브라우저에서 열면 각 단계를 3D 모델과 함께 볼 수 있으며, 아래는 같은 내용을 글로 옮긴 것입니다.</p>
 <!--@@STATIC@@-->
 </article>
 

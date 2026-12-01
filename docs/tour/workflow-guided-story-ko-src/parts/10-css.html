@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SEM 이미지로 마스크 패턴의 위치 오차를 측정하는 과정: AffineRANSAC 3D 투어</title>
-<meta name="description" content="포토마스크의 레지스트레이션 오차를 구하는 AffineRANSAC 저장소의 측정 과정(컨택홀 중심 찾기, 스티칭, 설계와 비교, 드리프트 보정, RANSAC 아핀, 결과)을 3D 모델 위에서 단계별로 설명하는 투어.">
+<title>SEM 이미지로 마스크 패턴의 위치 오차를 측정하는 과정: MaskReg 3D 투어</title>
+<meta name="description" content="MaskReg가 포토마스크의 레지스트레이션 오차를 구하는 과정(윤곽선과 중심, 스티칭, 설계와 비교, 좌표 보정, 결과)을 3D 모델 위에서 단계별로 설명하는 투어. 단계마다 쓸 수 있는 방법(이동 창 아핀, RANSAC 아핀 등)도 함께 다룹니다.">
 <link rel="icon" href="data:,">
 <style>
 *,*::before,*::after{box-sizing:border-box}
@@ -68,11 +68,20 @@ kbd{display:inline-block;min-width:22px;padding:0 6px;border:1px solid #3A414E;b
 .st-how li{position:relative;padding-left:15px}
 .st-how li::before{content:'';position:absolute;left:2px;top:0.72em;width:5px;height:5px;border-radius:50%;background:#5A6272}
 .st-hero-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
+/* a short window (a laptop): smaller type, so that the button that starts the tour shows without scrolling */
+@media (max-height:820px){
+.st-hero{gap:11px;padding:20px 24px}
+.st-h1{font-size:32px}
+.st-intro{font-size:15px;line-height:1.65}
+.st-how{font-size:13.5px;line-height:1.65}
+}
 .st-begin{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 22px;border-radius:24px;border:0;background:#9A8CFF;color:#07080B;font-size:15px;font-weight:700}
 .st-link{padding:6px 2px;border:0;background:none;color:#B7ADFF;font-size:13.5px;text-decoration:underline;text-decoration-color:rgba(183,173,255,0.45);text-underline-offset:3px}
 
 /* side card: the step's brief. It does not change while the reader moves through the step's beats. */
 .st-card{position:absolute;left:24px;top:calc(var(--st-top-h, 72px) + 6px);width:316px;max-height:calc(100% - var(--st-top-h, 72px) - var(--st-nav-h, 64px) - 22px);overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:16px 20px 14px;border-radius:18px;background:rgba(9,10,14,0.9);border:1px solid #1F232B;scrollbar-width:thin;scrollbar-color:#3A414E transparent}
+/* nothing in the card is squeezed when a short window cannot hold it all: the card scrolls */
+.st-card > *{flex:none}
 .st-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .st-group{font-size:13px;font-weight:600;color:#B7ADFF}
 .st-num{font-size:12.5px;color:#8E97A6;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -85,6 +94,14 @@ kbd{display:inline-block;min-width:22px;padding:0 6px;border:1px solid #3A414E;b
 .st-io dt{flex:none;width:28px;font-size:11.5px;font-weight:700;color:#8E97A6}
 .st-io div + div dt{color:#7FE0B0}
 .st-io dd{margin:0;color:#D5DAE3}
+/* the ways the step can be done: what is chosen, and the choices (the default first) */
+.st-methods{display:flex;flex-direction:column;gap:4px;margin:1px 0 0;padding:8px 12px 9px;border-radius:10px;border:1px solid rgba(143,211,255,0.28);background:rgba(143,211,255,0.05)}
+.st-methods-h{margin:0;font-size:11.5px;font-weight:700;color:#8FD3FF}
+.st-methods dl{display:flex;flex-direction:column;gap:3px;margin:0}
+.st-methods dl div{font-size:13px;line-height:1.55}
+.st-methods dt{display:inline;font-weight:700;color:#D5DAE3}
+.st-methods dt::after{content:': ';font-weight:400;color:#5A6272}
+.st-methods dd{display:inline;margin:0;color:#C9CFDA}
 .st-terms{display:flex;flex-direction:column;gap:5px;margin:2px 0 0;padding:10px 12px;border-radius:10px;background:rgba(154,140,255,0.07);border:1px solid rgba(154,140,255,0.18)}
 .st-terms-h{margin:0;font-size:11.5px;font-weight:600;color:#8E97A6}
 .st-terms div{font-size:13px;line-height:1.6}

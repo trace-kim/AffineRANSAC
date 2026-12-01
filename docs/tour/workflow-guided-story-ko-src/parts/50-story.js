@@ -174,40 +174,33 @@
     return /[lmnr]$/i.test(w) ? '으로' : '로';
   };
 
-  // ---------- values shown on the model ----------
-  // DATA[name](L) gives the labels of a beat from the live state: [text, anchor, side(s), class].
-  // (f1, f2 and vec, the number formats, come with the running example in 18-data.js.)
-  const nmOf = (v) => vec(v, f2) + ' nm';
+  // ---------- names and counts shown on the model ----------
+  // DATA[name](L) gives the labels of a beat from the live state: [text, anchor, side(s), class]. No label
+  // gives a value of the example in nm (18-data.js says why): names, and counts of the dots on the screen.
   // the first name is written out, the other two continue it, so that the three fit side by side
   const stripes = (keys) => [['스트라이프 1 ↑', keys[0], 'ns', 'is-cat'], ['2 ↓', keys[1], 'ns', 'is-cat'], ['3 ↑', keys[2], 'ns', 'is-cat']];
+  // the plates, named by their chapters, at their east edges
+  const levelNames = () => PARTS.map((r, k) => [chapterOf(r[0]).n + '. ' + r[1], 'L' + k + 'e', 'e', '']);
   const DATA = {
-    // the plates, named by their chapters, at their east edges
-    levels: () => PARTS.map((r, k) => [chapterOf(r[0]).n + '. ' + r[1], 'L' + k + 'e', 'e', '']),
+    levels: levelNames,
+    // the steps that can be done in several ways, named at the front-left corners of their plates
+    methods: () => levelNames().concat([['방법: 영역 고르기 · 경계 다듬기', 'L1w', 'w', 'is-att'], ['방법 4가지', 'L3w', 'w', 'is-att'], ['방법 2가지', 'L6w', 'w', 'is-att']]),
     // the two halves of the work, beside the plates each covers
     halves: () => [['이미지를\n하나의 좌표로', 'half1', 'w', 'is-wrap is-gold'], ['설계와 비교하고\n측정 오차 덜어 내기', 'half2', 'w', 'is-wrap is-att']],
     // contacts A and B at the bottom of the stack, and where their errors come out at its top
     lanes: () => [['컨택홀 A', 'laneA0', 'e', 'is-gold'], ['컨택홀 B', 'laneB0', 'w', 'is-bad'], ['A의 오차', 'laneA8', 'e', 'is-gold'], ['B의 오차', 'laneB8', 'w', 'is-bad']],
     // the direction each stripe is taken in (design +y is up the screen in these views), on the mask and
-    // on the drift plate
+    // on the calibration plate
     order: () => stripes(['fpS0', 'fpS1', 'fpS2']),
     order6: () => stripes(['st6S0', 'st6S1', 'st6S2']),
-    // how far apart the two images see contact A, before and after stitching
-    gapA: () => [['두 이미지가 본 A 사이 ' + NUM.gap + ' nm', 'pairA2', 'e', 'is-gold']],
-    gapA3: () => [['스티칭 뒤 ' + NUM.gap3 + ' nm', 'pairA3', 'e', 'is-gold']],
-    // SEM − design of A and B straight after the pairing
-    rawAB: () => [['A ' + NUM.aRaw + ' nm', 'parA', 'e', 'is-gold'], ['B ' + NUM.bRaw + ' nm', 'parB', 'w', 'is-bad']],
-    // the sample RANSAC is at and, once its model has been applied, how many holes agree with it
+    // the sample RANSAC is at and, once its model has been applied, how many of the plate's holes agree with it
     iter: (L) => {
       const k = L.S.iter;
       if (k < 0) return [];
       const counted = L.S.colorK > 0.5;
-      return [['표본 ' + (k + 1) + (counted ? ' · 동의 ' + ITERS[k].n + ' / ' + CON.length : ''), 'raNE', 'n', 'is-num']];
+      return [['표본 ' + (k + 1) + (counted ? ' · 동의한 점 ' + ITERS[k].n + ' / ' + CON.length : ''), 'caNE', 'n', 'is-num']];
     },
-    outl: () => [['인라이어 ' + NUM.inl + ' · 아웃라이어 ' + NUM.outl, 'raNE', 'n', 'is-num'], ['B', 'raB', 'e', 'is-bad']],
-    // the errors found for A and B against the ones the example put in
-    errAB: () => [['A  구한 값 ' + nmOf(RES[IA]) + '\n넣어 둔 값 ' + nmOf(A_TRUE), 'reA', 'e', 'is-wrap is-gold'],
-      ['B  구한 값 ' + nmOf(RES[IB]) + '\n넣어 둔 값 ' + nmOf(B_TRUE), 'reB', 'es', 'is-wrap is-bad']],
-    stats: () => [['dx  평균 ' + f2(STATS[0].mean) + ' · 3σ ' + f2(3 * STATS[0].sd) + ' · 최대 ' + f2(STATS[0].max) + '\ndy  평균 ' + f2(STATS[1].mean) + ' · 3σ ' + f2(3 * STATS[1].sd) + ' · 최대 ' + f2(STATS[1].max) + ' (nm)', 'reNE', 'n', 'is-wrap is-num']]
+    outl: () => [['인라이어 ' + NUM.inl + ' · 아웃라이어 ' + NUM.outl, 'caNE', 'n', 'is-num'], ['B', 'caB', 'e', 'is-bad']]
   };
   // ---------- the card: the chapter's brief ----------
   function fillStep(ch) {
@@ -215,7 +208,7 @@
     // a deep dive is named as one, with the chapter it belongs to
     el.card.classList.toggle('is-deep', !!ch.parent);
     el.note.classList.toggle('is-deep', !!ch.parent);
-    setText(el.group, ch.parent ? '더 깊이 보기 · ' + home.short : ch.group);
+    setText(el.group, ch.parent ? (ch.method ? '방법 · ' : '더 깊이 보기 · ') + home.short : ch.group);
     setText(el.num, home.n + ' / ' + CHAPTERS.length);
     setText(el.title, ch.name);
     rich(el.brief, ch.brief);
@@ -225,6 +218,13 @@
       setText(el.ioIn, ch.io[0]);
       setText(el.ioOut, ch.io[1]);
     }
+    // the ways this step can be done: what is chosen, and the choices (the default named first)
+    el.methods.hidden = !(ch.methods && ch.methods.length);
+    el.methodList.replaceChildren(...(ch.methods || []).map((m) => {
+      const d = mk('div');
+      d.append(mk('dt', null, m[0]), mk('dd', null, m[1]));
+      return d;
+    }));
     el.terms.hidden = !(ch.terms && ch.terms.length);
     el.terms.replaceChildren();
     if (!el.terms.hidden) {
@@ -336,9 +336,12 @@
     if (d) {
       const seen = !!state.seen[d.id];
       el.deep.classList.toggle('is-seen', seen);
+      // a dive that is one of the step's methods says so
+      const tag = d.method ? '방법 자세히 보기' : '더 깊이 보기';
+      setText(el.deepTag, tag);
       setText(el.deepLabel, d.label);
       setText(el.deepN, seen ? '다시 보기' : '설명 ' + d.beats.length + '개');
-      el.deep.setAttribute('aria-label', '더 깊이 보기: ' + d.label + ' (설명 ' + d.beats.length + '개)');
+      el.deep.setAttribute('aria-label', tag + ': ' + d.label + ' (설명 ' + d.beats.length + '개)');
       el.deep.title = d.name;
     }
   }
@@ -640,6 +643,7 @@
         const sig = spot + '|' + state.fly.n + '|' + el.root.clientWidth + 'x' + el.root.clientHeight + '|' + el.note.offsetHeight;
         if (sig !== ui.placed) {
           ui.placed = sig;
+          lm.prime();
           placeNote(B, sel.id);
         }
       }
@@ -838,10 +842,14 @@
       if (a && a.vis && !occ.some((q) => a.x > q.l - 4 && a.x < q.r + 4 && a.y > q.t - 4 && a.y < q.b + 4)) tip = a;
     }
 
-    // names (the beat's look) and values (its data set), in that order of priority
+    // names (the beat's look) and values (its data set), in that order of priority. A name may be given the
+    // seconds of the beat's clock between which it shows: the words then follow the motion they describe.
     let list = [];
+    let nLook = 0;
     if (ui.labelsOn) {
-      list = B.look.slice();
+      const now = lm.live().st;
+      list = B.look.filter((d) => d[4] == null || (now >= d[4] && (d[5] == null || now < d[5])));
+      nLook = list.length;
       if (B.data && DATA[B.data]) {
         try { list = list.concat(DATA[B.data](lm.live())); } catch (err) { if (!ui.drawErr && window.console) console.error(err); ui.drawErr = true; }
       }
@@ -871,7 +879,6 @@
     const placed = [];
     // Order of placement: the beat's names, then highlighted values (the 73 % the beat is about), then the
     // other values, so that a crowded row drops a neighbour rather than the value the sentence names.
-    const nLook = ui.labelsOn ? B.look.length : 0;
     const rank = (i) => (i < nLook ? 0 : /\bis-hot\b/.test(list[i][3] || '') ? 1 : 2);
     list.map((d, i) => i).filter((i) => list[i]).sort((x, y) => rank(x) - rank(y) || x - y).forEach((i) => {
       const lb = ui.labels[i];
@@ -969,10 +976,10 @@
       playLabel: $('st-play-label'), restart: $('st-restart'), hero: $('st-hero'), begin: $('st-begin'), beginLabel: $('st-begin-label'),
       beginFirst: $('st-begin-first'), heroCount: $('st-hero-count'),
       card: $('st-card'), cardHead: document.querySelector('.st-card-head'), group: $('st-group'), num: $('st-num'), title: $('st-title'), brief: $('st-brief'), terms: $('st-terms'),
-      io: $('st-io'), ioIn: $('st-io-in'), ioOut: $('st-io-out'),
+      io: $('st-io'), ioIn: $('st-io-in'), ioOut: $('st-io-out'), methods: $('st-methods'), methodList: $('st-method-list'),
       illus: $('st-illus'), guide: $('st-guide'), more: $('st-more'), moreText: $('st-more-text'), src: $('st-src'),
       note: $('st-note'), back: $('st-back'), backLabel: $('st-back-label'), fig: $('st-fig'), mech: $('st-mech'), say: $('st-say'),
-      deep: $('st-deep'), deepLabel: $('st-deep-label'), deepN: $('st-deep-n'),
+      deep: $('st-deep'), deepTag: $('st-deep-tag'), deepLabel: $('st-deep-label'), deepN: $('st-deep-n'),
       replay: $('st-replay'), prev: $('st-prev'), dots: $('st-dots'), next: $('st-next'), nextLabel: $('st-next-label'),
       noteNav: document.querySelector('.st-note-nav'),
       leader: $('st-leader'), leaderLine: $('st-leader-line'), leaderRing: $('st-leader-ring'), leaderDot: $('st-leader-dot'),
@@ -985,7 +992,8 @@
     const num = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     setText(el.heroCount, String(CHAPTERS.length));
 
-    // "근거와 한계": which program runs which step, and every source in the order the chapters first use them
+    // "근거와 한계": the method each program uses for each step, and every source in the order the chapters first
+    // use them
     FLOWS.forEach((m) => {
       const tr = mk('tr');
       const th = mk('th', null, m[0]);
@@ -1178,6 +1186,8 @@
     click: (place) => scenePick(place),
     beat: (k) => H.beat(k),
     advance: (sec) => { if (lm) lm.advance(sec); },
+    // hold the model's clocks between frames (advance still moves them), for pictures of an exact instant
+    freeze: (on) => { if (lm) lm.frozen = !!on; },
     zoom: (d) => H.zoom(d),
     home: () => H.home(),
     toggleLabels: () => H.toggleLabels(),

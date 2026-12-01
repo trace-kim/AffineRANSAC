@@ -1,10 +1,11 @@
   // ---------- the running example (invented values, computed once at load) ----------
-  // Twelve SEM images in three stripes of four, over a square grid of contact holes. Every number the tour
-  // shows comes from here: an error model made up for the tour, run through simplified versions of the
-  // steps the tour explains (least-squares stitching, a drift curve per stripe, RANSAC with τ = 0.5 nm, the
-  // residual). Nothing here was measured, and nothing here is the repository's code.
-  // Plain data and pure helpers only (no DOM): the build evaluates this part with the content parts, so that
-  // the sentences can quote these numbers.
+  // Twelve SEM images in three stripes of four, over a square grid of contact holes. Everything the model draws
+  // comes from here: an error model made up for the tour, run through simplified versions of the steps the tour
+  // explains (least-squares stitching; the moving-window affine, over all stripes and per stripe; and the other
+  // method: a drift curve per stripe, then RANSAC with τ = 0.5 nm). Nothing here was measured, and nothing here
+  // is the repository's code. The values only place the dots and arrows: the text never quotes them as results
+  // (a result of an invented example reads as an accuracy the method reaches, which it does not show).
+  // Plain data and pure helpers only (no DOM): the build evaluates this part with the content parts.
   // Units: 1 scene unit = 1.28 µm on the mask, so that an image (2.88 µm) is 2.25 units wide; errors in nm.
   // Design frame (X, Y) is y-up; the 3D view lays it flat with x = X and z = −Y.
   const rng = (seed) => {
@@ -138,8 +139,6 @@
   // SEM − design of each observation after that stitching (nm)
   const stOf = (o) => plus(nomOf(o), SHIFT[o.t]);
   const obsA = OBS.filter((o) => o.c === IA);
-  const GAP_A = minus(nomOf(obsA[0]), nomOf(obsA[1]));
-  const GAP_A3 = minus(stOf(obsA[0]), stOf(obsA[1]));
 
   // Matching and merging: one SEM − design per hole, the mean of its observations.
   const mergeBy = (fn) => CON.map((c) => {
@@ -147,6 +146,25 @@
     return [os.reduce((s, v) => s + v[0], 0) / os.length, os.reduce((s, v) => s + v[1], 0) / os.length];
   });
   const ERR = mergeBy(stOf);
+  // the stripe a hole is drawn with (a hole in the overlap of two stripes: the nearer one)
+  CON.forEach((c) => { c.s = Math.max(0, Math.min(2, Math.round(c.X / STEP) + 1)); });
+  // What it takes to line image 6 up with one neighbour alone (nm): the mean gap of the pairs they share.
+  const tugTo = (t, n) => {
+    const gaps = TIES.map((tie) => [OBS[tie[0]], OBS[tie[1]]])
+      .filter((p) => (p[0].t === t && p[1].t === n) || (p[0].t === n && p[1].t === t))
+      .map((p) => (p[0].t === t ? minus(nomOf(p[1]), nomOf(p[0])) : minus(nomOf(p[0]), nomOf(p[1]))));
+    return [gaps.reduce((s, v) => s + v[0], 0) / gaps.length, gaps.reduce((s, v) => s + v[1], 0) / gaps.length];
+  };
+  const TUG_E = tugTo(5, 10);   // image 6 against image 11, its neighbour in the next stripe
+  const TUG_S = tugTo(5, 6);    // and against image 7, the one below it in its own stripe
+
+  // ---------- calibration, MaskReg's method: the moving-window affine (spec S8, D36; per stripe D123) ----------
+  // Windows of height WIN_H slide along Y in steps of WIN_ST, from the lowest full window to the highest. Each
+  // window: a least-squares affine on every hole inside it; each hole is corrected by the window whose centre
+  // is nearest to its Y. The repository's defaults are 40 µm and 5 µm; the example's field is under 10 µm tall,
+  // so the window and the step are scaled down to it. (The windows are computed below, after the affine helpers.)
+  const WIN_H = 2.4;
+  const WIN_ST = 0.6;
 
   // Drift per stripe, in the order the repository takes it (spec, "Drift per stripe in measurement order"):
   // 1. the images are stitched along the order they were taken in only (neighbours in a stripe, and the two
@@ -200,9 +218,12 @@
   const unbentOf = (o) => minus(ordOf(o), bendAt(TILES[o.t].s, CON[o.c].Y));
   const SHIFT_2 = solveShifts(unbentOf, TIES);
   const ERR2 = mergeBy((o) => plus(unbentOf(o), SHIFT_2[o.t]));
+  // SEM − design of each hole in the stitching along the measurement order, where the drift curves are taken
+  const ERR_O = mergeBy(ordOf);
 
-  // RANSAC on the drift-corrected holes: three holes, the exact affine through them, the holes within
-  // τ = 0.5 nm counted; the most counted wins, then least squares on its inliers gives G.
+  // ---------- affine helpers ----------
+  // The other method's second half is RANSAC on the drift-corrected holes: three holes, the exact affine through
+  // them, the holes within τ = 0.5 nm counted; the most counted wins, then least squares on its inliers gives G.
   const solve3 = (M, v) => {
     const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     const D = det(M);
@@ -214,22 +235,63 @@
   const affAt = (g, X, Y) => [g[0] + g[1] * (X - CX) + g[2] * (Y - CY), g[3] + g[4] * (X - CX) + g[5] * (Y - CY)];
   const resOf = (g, k, err) => minus(err[k], affAt(g, CON[k].X, CON[k].Y));
   const inliersOf = (g, err) => CON.map((c) => { const r = resOf(g, c.k, err); return Math.hypot(r[0], r[1]) < TAU; });
-  const fitLS = (ks, err) => {
+  // least squares through points [X, Y, ex, ey]
+  const fitPts = (pts) => {
     const N = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     const bx = [0, 0, 0];
     const by = [0, 0, 0];
-    ks.forEach((k) => {
-      const u = [1, CON[k].X - CX, CON[k].Y - CY];
+    pts.forEach((p) => {
+      const u = [1, p[0] - CX, p[1] - CY];
       for (let i = 0; i < 3; i++) {
         for (let j = 0; j < 3; j++) N[i][j] += u[i] * u[j];
-        bx[i] += u[i] * err[k][0];
-        by[i] += u[i] * err[k][1];
+        bx[i] += u[i] * p[2];
+        by[i] += u[i] * p[3];
       }
     });
     const a = solve3(N, bx);
     const b = solve3(N, by);
     return [a[0], a[1], a[2], b[0], b[1], b[2]];
   };
+  const fitLS = (ks, err) => fitPts(ks.map((k) => [CON[k].X, CON[k].Y, err[k][0], err[k][1]]));
+
+  // The moving-window affine on points [X, Y, ex, ey]: the windows' centres, each window's affine, the window
+  // that corrects each point (nearest centre) and what is left of each point.
+  const winCentres = (ys) => {
+    const lo = Math.min(...ys) + WIN_H / 2;
+    const hi = Math.max(...ys) - WIN_H / 2;
+    if (hi <= lo) return [(Math.min(...ys) + Math.max(...ys)) / 2];
+    const out = [];
+    for (let c = lo; c < hi - 1e-9; c += WIN_ST) out.push(c);
+    out.push(hi);
+    return out;
+  };
+  const movingWindow = (pts) => {
+    const centres = winCentres(pts.map((p) => p[1]));
+    const fits = centres.map((c) => fitPts(pts.filter((p) => Math.abs(p[1] - c) <= WIN_H / 2 + 1e-9)));
+    const win = pts.map((p) => centres.reduce((b, c, i) => (Math.abs(c - p[1]) < Math.abs(centres[b] - p[1]) ? i : b), 0));
+    const res = pts.map((p, i) => minus([p[2], p[3]], affAt(fits[win[i]], p[0], p[1])));
+    return { centres: centres, fits: fits, win: win, res: res };
+  };
+  // one window across all stripes, on the merged holes (the default)
+  const MW_ALL = movingWindow(CON.map((c) => [c.X, c.Y, ERR[c.k][0], ERR[c.k][1]]));
+  // each stripe on its own, on its observations; a hole's value is the mean of its observations' (D123)
+  const MW_STR = [0, 1, 2].map((s) => {
+    const os = OBS.filter((o) => TILES[o.t].s === s);
+    const m = movingWindow(os.map((o) => { const e = stOf(o); return [CON[o.c].X, CON[o.c].Y, e[0], e[1]]; }));
+    m.obs = os.map((o) => o.k);
+    return m;
+  });
+  const OBS_RES = [];
+  MW_STR.forEach((m) => m.obs.forEach((k, i) => { OBS_RES[k] = m.res[i]; }));
+  const RES_ALL = MW_ALL.res;
+  // the registration error the tour's result shows: what the per-stripe moving window leaves
+  const RES = mergeBy((o) => OBS_RES[o.k]);
+  // the window that corrects each hole: across all stripes, and within the stripe it is drawn with
+  const WIN_OF = MW_ALL.win;
+  const WIN_OF_S = CON.map((c) => {
+    const cs = MW_STR[c.s].centres;
+    return cs.reduce((b, y, i) => (Math.abs(y - c.Y) < Math.abs(cs[b] - c.Y) ? i : b), 0);
+  });
   const MSQ = CON.reduce((s, c) => s + (c.X - CX) * (c.X - CX) + (c.Y - CY) * (c.Y - CY), 0) / CON.length;
   // The samples are drawn with their own seeded generator. The seed was chosen so that the run is short
   // and shows the cases the tour explains: a middling sample, one that holds B, a better one, a good one.
@@ -274,62 +336,27 @@
     INL = inliersOf(G_FIN, ERR2);
   }
   const N_IN = INL.filter(Boolean).length;
-  // the registration error reported for every hole, outliers included
-  const RES = CON.map((c) => resOf(G_FIN, c.k, ERR2));
-  const statsOf = (axis) => {
-    const v = RES.map((r) => r[axis]);
-    const m = v.reduce((a, b) => a + b, 0) / v.length;
-    const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) * (b - m), 0) / (v.length - 1));
-    return { mean: m, sd: sd, max: Math.max(...v.map(Math.abs)) };
-  };
-  const STATS = [statsOf(0), statsOf(1)];
-  // the residual's mean per row (x component) and per column, as the report's side profiles show them
+  // what that method leaves for every hole, outliers included
+  const RES_R = CON.map((c) => resOf(G_FIN, c.k, ERR2));
+  // The displacements the calibration plate can draw, by name: SEM − design of every hole (nm) as stitched,
+  // after the window across all stripes, after the windows per stripe; and for the other method, as stitched
+  // along the measurement order and after the drift step (RANSAC's affine is taken off that one while it runs).
+  const DISP = { raw: ERR, mwAll: RES_ALL, mwPer: RES, ord: ERR_O, err2: ERR2 };
+  // the result's mean per row (x component) and per column, as the report's side profiles show them
   const COLS = Array.from(new Set(CON.map((c) => c.X))).sort((a, b) => a - b);
   const meanOver = (ks, axis) => ks.reduce((s, k) => s + RES[k][axis], 0) / Math.max(1, ks.length);
   const ROW_MEAN = ROWS.map((Y) => meanOver(CON.filter((c) => c.Y === Y).map((c) => c.k), 0));
   const COL_MEAN = COLS.map((X) => meanOver(CON.filter((c) => c.X === X).map((c) => c.k), 0));
 
-  // ---------- the numbers the sentences quote ----------
+  // ---------- the counts the sentences quote ----------
+  // Only counts of what the model draws (images, holes, the holes that agree with a RANSAC sample): a reader can
+  // see them on the screen. No error of the example is quoted in nm: it would read as a measured accuracy.
   const len = (v) => Math.hypot(v[0], v[1]);
-  // a number with a true minus sign, and no sign on a value that rounds to zero
-  const fixed = (x, n) => { const s = Math.abs(x).toFixed(n); return (x < 0 && Number(s) !== 0 ? '−' : '') + s; };
-  const f1 = (x) => fixed(x, 1);
-  const f2 = (x) => fixed(x, 2);
-  const vec = (v, f) => '(' + f(v[0]) + ', ' + f(v[1]) + ')';
-  // contact A and B, SEM − design in nm: after stitching, after the drift step, after the affine
-  const TRACK = {
-    A: [ERR[IA], ERR2[IA], RES[IA]],
-    B: [ERR[IB], ERR2[IB], RES[IB]]
-  };
   const NUM = {
     images: TILES.length,
     holes: CON.length,
-    gap: f1(len(GAP_A)),
-    gap3: f1(len(GAP_A3)),
-    aRaw: f1(len(ERR[IA])), bRaw: f1(len(ERR[IB])),
-    aDrift: f1(len(ERR2[IA])), bDrift: f1(len(ERR2[IB])),
-    aRes: f1(len(RES[IA])), bRes: f1(len(RES[IB])),
-    aTrue: f1(len(A_TRUE)), bTrue: f1(len(B_TRUE)),
     inl: N_IN, outl: CON.length - N_IN,
     samples: ITERS.length,
-    counts: ITERS.map((x) => x.n)
+    counts: ITERS.map((x) => x.n),
+    windows: MW_ALL.centres.length
   };
-  // How much of what the measurement added is still in SEM − design at each stage: the RMS length, over the
-  // holes, of (value − the hole's true error). It can be given only because the example's true errors are
-  // known: as recorded, after stitching, after the drift step, after the affine.
-  const rmsOf = (vals) => Math.sqrt(vals.reduce((s, v) => s + v[0] * v[0] + v[1] * v[1], 0) / vals.length);
-  const REMAIN = [
-    rmsOf(OBS.map((o) => minus(nomOf(o), CON[o.c].m))),
-    rmsOf(CON.map((c) => minus(ERR[c.k], c.m))),
-    rmsOf(CON.map((c) => minus(ERR2[c.k], c.m))),
-    rmsOf(CON.map((c) => minus(RES[c.k], c.m)))
-  ];
-  // What the drift step is for: the same holes with an affine fitted straight after the stitching, the drift
-  // left in (least squares on the holes that are not far off). SKIP: what the measurement then leaves in
-  // SEM − design (RMS, nm), and how many of those holes end up outside τ.
-  const SKIP = (() => {
-    const ks = CON.filter((c) => FAR.indexOf(c.k) < 0).map((c) => c.k);
-    const g = fitLS(ks, ERR);
-    const res = CON.map((c) => resOf(g, c.k, ERR));
-    return { rms: rmsOf(CON.map((c) => minus(res[c.k], c.m))), out: ks.filter((k) => len(res[k]) >= TAU).length };
-  })();

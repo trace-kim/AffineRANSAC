@@ -1,15 +1,16 @@
   // ---------- content ----------
   // Plain data and pure helpers only: the build evaluates the 18 and 2x parts on their own to check them and
   // to write the static text version. In text, **…** marks a term where it is introduced, and ==…== the one
-  // phrase of a beat the reader should hold on to (at most one per beat). Numbers of the running example are
-  // taken from 18-data.js (NUM, vec …), never typed in.
+  // phrase of a beat the reader should hold on to (at most one per beat).
+  // No result of the running example is quoted in nm (18-data.js says why); the numbers in the text are
+  // settings and sizes of the program, and counts of what the model draws.
   const FONT = "'Pretendard','Apple SD Gothic Neo','Malgun Gothic','맑은 고딕','Noto Sans KR',system-ui,sans-serif";
 
   // Sources: [label, url]. The repository's own documents are linked relative to this page (docs/tour/).
   const SOURCES = {
-    spec: ['AffineRANSAC 사양서(docs/SPEC.md): 좌표계, 입력, 처리 단계 S1–S8, RANSAC, 아핀 모델', '../SPEC.md'],
-    decisions: ['AffineRANSAC 결정 기록(docs/DECISIONS.md): 동작이 바뀐 내용과 이유', '../DECISIONS.md'],
-    open: ['AffineRANSAC 미결 사항과 알려진 문제(docs/OPEN.md)', '../OPEN.md'],
+    spec: ['사양서(docs/SPEC.md): 좌표계, 입력, 처리 단계, 좌표 보정 방법', '../SPEC.md'],
+    decisions: ['결정 기록(docs/DECISIONS.md): 동작이 바뀐 내용과 이유', '../DECISIONS.md'],
+    open: ['미결 사항과 알려진 문제(docs/OPEN.md)', '../OPEN.md'],
     klayout: ['KLayout: 레이아웃 뷰어·편집기와 Python 모듈(klayout.db)', 'https://www.klayout.de/'],
     otsu: ['Otsu, “A Threshold Selection Method from Gray-Level Histograms”, IEEE Trans. SMC, 1979', 'https://doi.org/10.1109/TSMC.1979.4310076'],
     rof: ['Rudin·Osher·Fatemi, “Nonlinear total variation based noise removal algorithms”, Physica D, 1992', 'https://doi.org/10.1016/0167-2789(92)90242-F'],
@@ -23,61 +24,84 @@
     scargle: ['Scargle, “Studies in astronomical time series analysis. II”, Astrophysical Journal, 1982', 'https://doi.org/10.1086/160554']
   };
 
-  // Which program runs which step (spec, "Release app MaskReg" and the notebook flow). Shown in "근거와 한계"
-  // and in the static text: [step, research app and notebooks, MaskReg].
+  // The steps, and the method each program uses for them (spec, "Release app MaskReg" and the notebook flow).
+  // Shown in "근거와 한계" and in the static text: [step, MaskReg, the research app and notebooks].
   const FLOWS = [
-    ['이미지에서 컨택홀 중심 찾기', '수행', '수행'],
-    ['스티칭', '수행 (방법 4가지)', '수행 (같은 4가지)'],
-    ['이미지 안의 왜곡 보정', '보정한 결과를 따로 계산해 비교', '선택 사항 (기본값: 끔)'],
-    ['설계와 짝짓기', '이미지를 기록된 위치에 놓은 상태에서', '스티칭한 위치에서 이미지별로'],
-    ['드리프트 보정', '수행 (전체 또는 스트라이프별)', '수행하지 않음'],
-    ['RANSAC 아핀', '수행', '수행하지 않음'],
-    ['이동 창 아핀', '수행 (RANSAC과 비교하는 용도)', '수행 (스트라이프별, 보고하는 오차)'],
-    ['윤곽선 패턴', '지원하지 않음', '스티칭까지 지원']
+    ['패턴의 윤곽선과 중심', '컨택홀, 윤곽선(스티칭까지), 가로 방향 라인 앤드 스페이스', '컨택홀'],
+    ['스티칭', '방법 네 가지 중 선택 (기본: 모든 겹침을 한꺼번에)', '같은 네 가지'],
+    ['이미지 안의 왜곡 보정', '선택 사항 (기본: 끔)', '보정한 결과를 따로 계산해 비교'],
+    ['설계와 짝짓기', '스티칭한 위치에서 이미지별로', '이미지를 기록된 위치에 놓은 상태에서'],
+    ['좌표 보정', '이동 창 아핀 (창을 전체 폭에, 또는 스트라이프마다)', '스트라이프별 드리프트 보정 뒤 RANSAC 전역 아핀 (이동 창 아핀은 비교용)'],
+    ['보고하는 오차', '이동 창 아핀을 적용하고 남은 차이', 'RANSAC 아핀을 적용하고 남은 차이']
   ];
 
+  // A beat whose motion is the point plays it again after a rest, so that a reader who read the sentence first
+  // still sees it: the seconds the motion takes, by 'director.phase' (33-direct.js), and the rest after it.
+  const LOOP_REST = 3.5;
+  const LOOPS = {
+    'acquire.order': 6, 'acquire.recorded': 3.2,
+    'detect.band': 3.6, 'detect.edge': 7, 'detect.otsu': 3.2, 'detect.flatten': 5.6, 'detect.denoise': 5.6,
+    'detect.upscale': 2.6, 'detect.normals': 9, 'detect.mid': 4.2, 'detect.thresh': 4.2, 'detect.isolated': 3.4,
+    'detect.patStitch': 6, 'detect.hls': 5,
+    'overlap.drop': 3, 'overlap.slip': 2.6, 'overlap.slipSolve': 3, 'overlap.orderFirst': 5.6, 'overlap.byImage': 8.6,
+    'stitch.tug': 4.4, 'stitch.solve': 3.6, 'stitch.gauge': 6.2, 'stitch.models': 7.8, 'stitch.bending': 3.4,
+    'stitch.gaugeFix': 4, 'stitch.stack': 4, 'stitch.unwarp': 3,
+    'design.fracture': 4.2, 'match.merge': 2.8,
+    'calib.sweepAll': 8.8, 'calib.sweepStripes': 9.6, 'calib.altDrift': 5.4, 'calib.altRansac': 13.6,
+    'calib.iterate': 13.6, 'calib.winFit': 3.2, 'calib.winApply': 3, 'calib.winStep': 7.2, 'calib.winStripes': 9.4,
+    'calib.rows': 5, 'calib.subtract': 4, 'calib.restitch': 2.6, 'calib.sample': 2.6, 'calib.apply': 3.2, 'calib.applyB': 3.2,
+    'report.grid': 1.8
+  };
+
   // The tour. One chapter per level of the 3D model, in the order the data passes them (bottom to top),
-  // so that a click on a level opens the chapter about it. Every chapter is told the same way: what is
+  // so that a click on a level opens the chapter about it. A chapter is a step: what has to be done. Where a
+  // step can be done in several ways, the chapter tells it with the method MaskReg uses by default, says so,
+  // names the others in `methods`, and offers them as deep dives. Every chapter is told the same way: what is
   // in the way, what the step does about it, what there is afterwards. Two contacts are followed: A, which
-  // two images share, and B, which the example made about 4 nm off.
+  // two images share, and B, which the example made far off.
   //   beat: t   one idea in one or two sentences, shown in a note inside the 3D view beside the part it
   //             describes; at: the anchor the note is placed beside;
   //         side  the side of the subject the note takes ('e', 'n', 'w') instead of the one the layout chooses;
   //         view / dir / ph / emph   camera view, director, phase and emphasis set (default: the chapter's);
-  //         look  part names pinned to the model [[text, anchor, side]]; data: a set of live values (DATA);
-  //         pic / pb  a close-up drawn in the note where the 3D model cannot show the idea, and its stage;
-  //         deep  the deep dive (DEEP) this beat offers.
+  //         look  words pinned to the model, right where the motion is: [text, anchor, side, class, from, to]
+  //               (class, and the seconds of the beat's clock between which it shows, are optional);
+  //         data: a set of live values (DATA); pic / pb  a close-up drawn in the note where the 3D model
+  //         cannot show the idea, and its stage; deep  the deep dive (DEEP) this beat offers.
   //   brief: why the step is there and what it does, shown in the card through the whole chapter;
-  //   io: [what goes in, what comes out], shown under the brief; note: what is illustrative;
-  //   terms: [term, definition]; more: details behind 자세히; src: keys of SOURCES; place: the level.
-  const G = ['들어가며', '이미지에서 좌표로', '이미지 잇기', '설계와 비교', '측정 오차 보정', '결과', '정리'];
+  //   io: [what goes in, what comes out], shown under the brief; methods: [what is chosen, the ways there are];
+  //   note: what is illustrative; terms: [term, definition]; more: details behind 자세히; src: keys of SOURCES;
+  //   place: the level.
+  const G = ['들어가며', '이미지에서 좌표로', '이미지 잇기', '설계와 비교', '좌표 보정', '결과', '정리'];
   const CHAPTERS = [
     // ---------- 들어가며 ----------
     { id: 'intro', short: '측정 대상', group: G[0], name: '패턴이 설계 위치에서 벗어난 양을 패턴마다 구합니다',
-      brief: '포토마스크의 패턴은 설계 데이터가 정한 위치에 만들어져야 하지만, 실제로는 nm 단위로 벗어납니다. 이 투어는 SEM 이미지에서 그 벗어난 양을 구하기까지의 과정을 순서대로 설명합니다.',
+      brief: '포토마스크의 패턴은 설계 데이터가 정한 위치에 만들어져야 하지만, 실제로는 nm 단위로 벗어납니다. 이 투어는 MaskReg가 SEM 이미지에서 그 벗어난 양을 구하는 과정을 단계 순서대로 설명합니다.',
       io: ['겹치게 찍은 SEM 이미지, 설계 데이터', '패턴마다의 레지스트레이션 오차'],
-      note: '이미지 ' + NUM.images + '장, 컨택홀 ' + NUM.holes + '개와 화면의 모든 수치는 설명을 위해 만든 예입니다. 오차는 실제보다 훨씬 크게 그렸습니다.',
+      note: '그림은 이미지 ' + NUM.images + '장으로 줄여 그린 예이며, 오차는 보이도록 실제보다 훨씬 크게 그렸습니다.',
       dir: 'intro', ph: 'tower', emph: 'all', view: 'all', place: null,
       beats: [
         { t: '포토마스크에는 웨이퍼로 옮겨질 회로 패턴이 새겨져 있습니다. 이 예의 패턴은 일정한 간격으로 늘어선 작은 구멍, **컨택홀**(contact hole)입니다.',
           at: 'maskE', view: 'maskTop', ph: 'plain', emph: 'mask' },
         { t: '패턴은 설계 데이터가 정한 위치에 있어야 하지만, 실제로 만들어진 패턴은 그 위치에서 조금 벗어납니다. ==벗어난 방향과 거리가 **레지스트레이션 오차**==(registration error)입니다.',
-          at: 'maskB', view: 'maskB', ph: 'offset', emph: 'mask', look: [['설계 위치', 'desOutB', 'n'], ['실제로 만들어진 컨택홀', 'maskB', 's']] },
+          at: 'maskBe', view: 'maskB', ph: 'offset', emph: 'mask', look: [['설계 위치', 'desOutB', 'n'], ['실제로 만들어진 컨택홀', 'maskB', 's']] },
         { t: '이 오차는 nm 단위여서 전자현미경(**SEM**)으로 측정합니다. SEM 이미지 한 장에 담기는 영역은 폭이 수 µm뿐이므로, ==측정 영역을 여러 장으로 나눠 찍어야 합니다==.',
           at: 'maskE', view: 'maskTop', dir: 'acquire', ph: 'all', emph: 'mask', pic: 'scaleGap' },
         { t: '나눠 찍은 이미지에서 오차를 구하려면 두 가지 일을 해야 합니다. 이미지들을 ==하나의 좌표로 이어 붙이는 일==과, 설계와 비교하면서 측정 장비가 보탠 오차를 덜어 내는 일입니다.',
           at: 'towerE', ph: 'halves', data: 'halves' },
-        { t: '3D 모델은 이 과정을 아래에서 위로 쌓은 것입니다. 아홉 층 모두 마스크의 같은 영역이며, 층마다 그 단계까지 처리한 결과가 놓여 있습니다.',
+        { t: '3D 모델은 이 과정을 아래에서 위로 쌓은 것입니다. 여덟 층 모두 마스크의 같은 영역이며, 층마다 그 단계까지 처리한 결과가 놓여 있습니다.',
           at: 'towerE', data: 'levels' },
-        { t: '설명은 컨택홀 A와 B를 따라 진행합니다. ==A는 두 이미지가 겹치는 자리에 있어 두 번 찍히고==, B는 앞에서 확대해 본 컨택홀로 설계 위치에서 ' + NUM.bTrue + ' nm 벗어나 있습니다.',
+        { t: '층 하나가 **단계** 하나입니다. 단계는 해야 하는 일이고, 그 일을 하는 **방법**은 여러 가지일 수 있습니다. 본문은 MaskReg가 기본으로 쓰는 방법으로 설명하고, ==다른 방법은 ‘더 깊이 보기’==에서 다룹니다.',
+          at: 'towerE', data: 'methods' },
+        { t: '설명은 컨택홀 A와 B를 따라 진행합니다. ==A는 두 이미지가 겹치는 자리에 있어 두 번 찍히고==, B는 앞에서 확대해 본, 설계 위치에서 크게 벗어난 컨택홀입니다.',
           at: 'towerE', ph: 'lanes', emph: 'flowA', data: 'lanes' }
       ],
       terms: [
-        ['레지스트레이션 오차', '패턴의 실제 위치가 설계 위치에서 벗어난 양. 이 저장소는 측정한 위치에서 설계 위치를 뺀 값(SEM − 설계)으로 계산합니다.'],
-        ['컨택홀', '마스크 위의 작은 구멍 모양 패턴. 이 저장소가 기본으로 다루는 패턴이며, 다른 모양은 윤곽선으로 다룹니다.']
+        ['레지스트레이션 오차', '패턴의 실제 위치가 설계 위치에서 벗어난 양. 측정한 위치와 설계 위치의 차이(SEM − 설계)에서 측정 오차를 뺀 뒤 남는 값입니다.'],
+        ['컨택홀', '마스크 위의 작은 구멍 모양 패턴. 가장 자주 측정하는 패턴이며, 다른 모양은 윤곽선으로 다룹니다.'],
+        ['단계와 방법', '단계는 과정에서 해야 하는 일(예: 스티칭, 좌표 보정)이고, 방법은 그 일을 하는 구체적인 알고리즘(예: 이동 창 아핀, RANSAC 아핀)입니다.']
       ],
       more: [
-        '이 저장소의 프로그램은 두 가지입니다. 연구용 앱과 노트북은 이 투어의 단계를 모두 수행합니다. 배포용 프로그램인 MaskReg는 스티칭과 설계 비교까지는 같고, 8·9단계(드리프트 보정, RANSAC 아핀) 대신 스트라이프별 이동 창 아핀으로 오차를 구합니다. 9단계의 ‘더 깊이 보기’에서 설명합니다.',
+        '프로그램은 두 가지입니다. MaskReg는 사용자에게 배포하는 프로그램이고, 연구용 앱과 노트북은 방법을 비교하는 데 씁니다. 두 프로그램의 단계는 같고, 일부 단계의 방법이 다릅니다. 가장 큰 차이는 좌표 보정으로, MaskReg는 이동 창 아핀을, 연구용 앱은 스트라이프별 드리프트 보정과 RANSAC 전역 아핀을 씁니다.',
         '오차의 부호는 SEM − 설계입니다. 사양서는 이 부호를 잠정적인 것으로 적어 두었습니다(§13의 8번).',
         '설명의 기준은 사양서(docs/SPEC.md)입니다. 동작이 바뀐 이유는 결정 기록(docs/DECISIONS.md)에, 아직 실제 데이터로 확인하지 못한 기능과 알려진 문제는 docs/OPEN.md에 있습니다.'
       ],
@@ -87,11 +111,11 @@
     { id: 'acquire', short: '나눠 찍기', group: G[1], name: '측정 영역을 겹치게 나눠 찍습니다',
       brief: 'SEM은 스테이지로 마스크를 옮겨 가며 측정 영역을 한 장씩 찍습니다. 이웃한 이미지를 조금씩 겹쳐 두는 것이 뒤에 나올 스티칭의 전제입니다.',
       io: ['마스크의 측정 영역', 'SEM 이미지, 이미지마다의 위치 기록과 설계 조각'],
-      note: '이미지 ' + NUM.images + '장(스트라이프 3개 × 4장)으로 줄여 그렸습니다. 기록된 위치와 실제 위치의 차이는 크게 과장했습니다.',
+      note: '이미지 ' + NUM.images + '장(스트라이프 3개 × 4장)으로 줄여 그렸습니다. 기록된 위치와 실제 위치의 차이는 보이도록 크게 그렸습니다.',
       dir: 'acquire', ph: 'scan', emph: 'mask', view: 'mask', place: 'mask',
       beats: [
         { t: '**스테이지**가 마스크를 옮기고 SEM이 한 자리씩 찍습니다. 이웃한 이미지는 가장자리가 조금씩 겹치도록 찍는데, ==겹친 부분에 두 번 찍힌 패턴==이 나중에 이미지를 잇는 단서가 됩니다.',
-          at: 'maskE', ph: 'scan' },
+          at: 'maskNE', ph: 'scan' },
         { t: '촬영은 세로로 긴 **스트라이프**(stripe) 단위로 진행합니다. 한 스트라이프를 끝까지 찍은 뒤 옆 스트라이프를 반대 방향으로 찍으므로, ==이웃한 스트라이프는 찍은 시각이 크게 다릅니다==.',
           at: 'maskE', view: 'maskTop', ph: 'order', data: 'order' },
         { t: '이미지마다 찍은 위치가 기록됩니다. 그러나 스테이지가 실제로 멈춘 위치는 기록과 조금 다르므로, ==기록된 위치는 nm 단위까지 믿을 수 없습니다==.',
@@ -113,36 +137,39 @@
       ],
       src: ['spec'] },
 
-    { id: 'detect', short: '중심 찾기', group: G[1], name: '이미지마다 컨택홀의 중심을 픽셀보다 정밀하게 찾습니다',
-      brief: '위치를 비교하려면 이미지 속의 패턴을 좌표로 바꿔야 합니다. 컨택홀마다 윤곽선을 구하고 그 중심을 좌표로 삼습니다. 이 계산은 이미지마다 따로 합니다.',
-      io: ['SEM 이미지 한 장', '컨택홀 중심의 좌표 목록 (픽셀 단위)'],
+    { id: 'detect', short: '윤곽선과 중심', group: G[1], name: '이미지마다 컨택홀의 윤곽선을 구하고 그 중심을 좌표로 삼습니다',
+      brief: '위치를 비교하려면 이미지 속의 패턴을 좌표로 바꿔야 합니다. 패턴의 영역을 골라내고, 그 경계를 픽셀보다 정밀하게 다듬어 윤곽선을 구한 뒤, 윤곽선의 중심을 좌표로 삼습니다. 이 계산은 이미지마다 따로 합니다.',
+      io: ['SEM 이미지 한 장', '컨택홀마다의 윤곽선과 중심 좌표 (픽셀 단위)'],
+      methods: [['영역 고르기', '밝은 띠가 둘러싼 영역(기본) · 어두운 영역(Otsu) · 3단계 Otsu'], ['경계 다듬기', '중간 밝기(기본) · 임계값 · 가장 큰 기울기 · 다듬지 않음']],
       note: '컨택홀의 모양과 밝기, 잡음은 설명을 위해 그린 것입니다. 이미지 한 장을 256 × 256픽셀로 그렸으므로 픽셀이 실제보다 큽니다.',
       dir: 'detect', ph: 'raw', emph: 'tiles', view: 'tile', place: 'tiles',
       beats: [
-        { t: 'SEM 이미지에서 컨택홀은 어두운 구멍으로, 구멍의 가장자리는 밝은 띠로 보입니다. 위치를 비교하려면 이 밝기 무늬에서 ==컨택홀마다 좌표 하나==를 얻어야 합니다.',
+        { t: 'SEM 이미지에서 컨택홀은 안쪽이 어둡고 가장자리가 밝은 띠로 보입니다. 위치를 비교하려면 이 밝기 무늬에서 ==컨택홀마다 좌표 하나==를 얻어야 합니다.',
           at: 't6E', ph: 'raw', look: [['이미지 6', 't6N', 'n']] },
-        { t: '먼저 밝기 **임계값**을 기준으로 어두운 픽셀만 골라냅니다. 서로 붙어 있는 ==어두운 픽셀 한 덩어리가 컨택홀 하나==입니다.',
-          at: 't6E', ph: 'mask', pic: 'otsu', deep: 'denoise' },
+        { t: '먼저 컨택홀에 해당하는 픽셀 영역을 골라냅니다. 기본 방법은 밝은 띠를 찾는 것으로, ==띠가 둘러싼 안쪽 영역 하나를 컨택홀 하나==로 봅니다.',
+          at: 't6E', ph: 'band', pic: 'bandHist', deep: 'regions',
+          look: [['① 밝은 띠를 찾음', 'h6band', 'e', '', 0.5, 2.2], ['② 띠가 둘러싼 영역 = 컨택홀', 'h6band', 'e', '', 2.2]] },
         { t: '이미지 가장자리에 걸린 컨택홀은 제외합니다. ==일부만 찍힌 모양으로는 중심을 구할 수 없기== 때문입니다.',
-          at: 'cut6', ph: 'drop', look: [['가장자리에 걸린 컨택홀', 'cut6', 'e']] },
+          at: 't6E', ph: 'drop', look: [['가장자리에 걸린 컨택홀 (빨간 고리): 제외', 'cut6', 's']] },
         { t: '컨택홀 A를 확대하면, 골라낸 영역의 경계는 픽셀을 따라 계단 모양입니다. 재려는 오차는 픽셀 하나보다 작을 수 있으므로 ==경계를 픽셀보다 정밀하게== 다시 정해야 합니다.',
-          at: 'zoomC', view: 'contact', ph: 'stair' },
+          at: 'zoomC', view: 'contact', ph: 'stair', look: [['픽셀을 따라 골라낸 경계', 'zoomN', 'n']] },
         { t: '경계의 점마다 경계를 가로지르는 방향으로 밝기를 읽습니다. 구멍 안의 어두운 밝기에서 밝은 띠의 밝기로 올라가는 도중, ==중간 밝기가 되는 지점==을 새 경계로 정합니다.',
-          at: 'zoomC', view: 'contact', ph: 'edge', pic: 'edgeProfile', deep: 'edge' },
+          at: 'zoomC', view: 'contact', ph: 'edge', pic: 'edgeProfile', deep: 'edge',
+          look: [['① 경계를 가로지르는 방향', 'zoomN', 'n', '', 0.4, 2.2], ['② 이 선을 따라 밝기를 읽음', 'zoomN', 'n', '', 2.2, 4.5], ['③ 중간 밝기인 지점 = 새 경계', 'zoomN', 'n', '', 4.5]] },
         { t: '이렇게 다듬은 경계가 **윤곽선**(contour)이고, 윤곽선이 둘러싼 영역의 무게중심이 컨택홀의 중심입니다. 윤곽선의 모든 점이 함께 정하는 값이어서 ==픽셀 하나보다 훨씬 정밀합니다==.',
-          at: 'zoomC', view: 'contact', ph: 'centre', deep: 'contours' },
+          at: 'zoomC', view: 'contact', ph: 'centre', deep: 'contours', look: [['윤곽선', 'zoomN', 'n']] },
         { t: '모든 이미지에 같은 계산을 합니다. 결과는 이미지마다의 중심 좌표 목록이며, 아직은 ==그 이미지 안에서만 통하는 픽셀 좌표==입니다.',
           at: 'tilesE', view: 'tiles', ph: 'centres' }
       ],
       terms: [
-        ['임계값', '밝은 픽셀과 어두운 픽셀을 나누는 기준 밝기. 기본 설정은 밝기 분포를 두 무리로 가장 잘 나누는 값을 자동으로 고릅니다(Otsu 방법).'],
+        ['밝은 띠', 'SEM 이미지에서 패턴의 가장자리가 밝게 보이는 부분.'],
         ['윤곽선', '패턴의 경계를 따라 이은 점들(contour).']
       ],
       more: [
-        '기본 순서는 가우시안 블러(1.5픽셀) → 임계값(Otsu) → 연결된 영역 찾기 → 가장자리에 닿았거나 너무 작은 영역(기본 20픽셀 미만) 제외 → 경계 다듬기입니다.',
-        '후보를 찾는 방법은 세 가지입니다. 기본인 Otsu, 밝기를 세 무리(구멍, 배경, 밝은 띠)로 나누는 3단계 Otsu, 밝은 띠를 먼저 찾아 그 띠가 둘러싼 영역을 후보로 삼는 band 방식입니다. band 방식은 구멍 안이 배경보다 어둡지 않아도 됩니다.',
-        '픽셀 좌표는 왼쪽 위 픽셀의 중심이 원점이고, y가 아래쪽으로 커집니다.',
-        '합성 이미지로 확인한 중심 오차는 약 0.03픽셀(RMS)입니다. 이 값은 코드가 의도대로 동작한다는 확인일 뿐이며, 실제 이미지에서의 정확도를 뜻하지 않습니다.'
+        '순서는 영역 고르기 → 가장자리에 닿았거나 너무 작은 영역(기본 20픽셀 미만) 제외 → 경계 다듬기 → 윤곽선의 무게중심입니다. 영역을 고르기 전에 이미지를 가우시안으로 조금 흐리게 합니다(기본 1.5픽셀).',
+        '밝은 띠 방식(band)은 구멍 안이 배경보다 어둡지 않아도 됩니다. 띠 사이에 낀 배경 조각은 볼록한 정도(solidity)가 낮은 것으로 걸러 냅니다(기본 0.9 미만 제외).',
+        '경계의 위치는 경계 다듬기가 정합니다. 영역을 고르는 방법은 어떤 컨택홀이 찾아지고 잘못된 영역이 얼마나 섞이는지에 주로 영향을 줍니다.',
+        '픽셀 좌표는 왼쪽 위 픽셀의 중심이 원점이고, y가 아래쪽으로 커집니다.'
       ],
       src: ['spec', 'otsu'] },
 
@@ -150,45 +177,47 @@
     { id: 'overlap', short: '겹침 영역', group: G[2], name: '이미지를 기록된 위치에 놓으면 겹친 곳에서 어긋남이 드러납니다',
       brief: '이미지마다 따로 구한 좌표를 하나의 마스크 좌표로 옮깁니다. 이웃한 이미지가 겹치는 영역에 두 번 찍힌 컨택홀이, 이미지끼리의 위치가 얼마나 틀렸는지 알려 줍니다.',
       io: ['이미지마다의 픽셀 좌표, 기록된 위치', '마스크 좌표(nm)에 놓인 컨택홀, 겹침 영역의 쌍'],
-      note: '이미지 위치의 오차와 겹침 영역의 어긋남은 약 15배 크게 그렸습니다.',
+      note: '이미지 위치의 오차와 겹침 영역의 어긋남은 보이도록 크게 그렸습니다.',
       dir: 'overlap', ph: 'ties', emph: 'nominal', view: 'nominal', place: 'nominal',
       beats: [
         { t: '픽셀 좌표에 픽셀 크기를 곱해 nm로 바꾸고, 이미지마다 기록된 위치를 더합니다. 그러면 모든 컨택홀이 ==하나의 마스크 좌표== 위에 놓입니다.',
-          at: 'nomE', ph: 'drop', emph: 'place', view: 'place', pic: 'frames' },
+          at: 'nomE', ph: 'drop', view: 'place', pic: 'frames' },
         { t: '이웃한 이미지가 겹치는 띠가 **겹침 영역**입니다. 이 띠 안의 컨택홀은 양쪽 이미지에 한 번씩, ==모두 두 번 찍혔습니다==.',
           at: 'nomE', ph: 'strips' },
-        { t: '컨택홀 A도 이미지 6과 이미지 11에 모두 찍혔습니다. 같은 컨택홀이므로 한자리에 겹쳐야 하지만, 두 이미지가 본 A는 ' + NUM.gap + ' nm 떨어져 있습니다.',
-          at: 'pairA2', ph: 'gap', view: 'ovZoom', data: 'gapA', look: [['이미지 6', 'nom6', 'n'], ['이미지 11', 'nom10', 'n']] },
+        { t: '컨택홀 A도 이미지 6과 이미지 11에 모두 찍혔습니다. 같은 컨택홀이므로 한자리에 겹쳐야 하지만, ==두 이미지가 본 A는 서로 떨어져 있습니다==.',
+          at: 'pairA2', ph: 'gap', view: 'ovZoom', look: [['이미지 6이 본 A', 'obsA6', 'n', 'is-gold'], ['이미지 11이 본 A', 'obsA11', 's', 'is-gold']] },
         { t: '같은 띠의 다른 컨택홀들도 같은 방향으로 같은 만큼 벌어져 있습니다. 컨택홀이 아니라 ==이미지를 놓은 위치가 틀린 것==이며, 벌어진 만큼이 두 이미지의 상대 위치 오차입니다.',
-          at: 'pairA2', ph: 'gapAll', view: 'ovStrip' },
+          at: 'ovE', ph: 'gapAll', view: 'ovStrip', look: [['이미지 6과 11의 겹침 영역', 'ovN', 'n']] },
         { t: '겹침 영역마다 이런 쌍을 모두 찾아 선으로 이었습니다. 두 이미지의 점이 ==서로에게 가장 가까울 때만== 같은 컨택홀로 봅니다.',
-          at: 'nomE', ph: 'ties', deep: 'slip' }
+          at: 'nomE', ph: 'ties' }
       ],
       terms: [['겹침 영역', '이웃한 두 이미지에 함께 찍힌 띠 모양의 영역.']],
       more: [
         '좌표 변환은 x = (x픽셀 − 이미지 중심) × 픽셀 크기, y = −(y픽셀 − 이미지 중심) × 픽셀 크기입니다. 픽셀 좌표는 y가 아래로, 마스크 좌표는 y가 위로 커지므로 y의 부호를 뒤집습니다. 이미지와 설계의 방향은 같아서(뒤집힘이나 회전 없음), 이렇게 구한 좌표가 곧 그 이미지의 OASIS 파일 좌표입니다.',
-        '짝을 찾는 거리에는 상한이 있습니다. 기본값은 연구용 앱 25 nm, MaskReg 100 nm(max_match_nm)입니다.',
+        '짝을 찾는 거리에는 상한이 있습니다. 기본값은 MaskReg 100 nm, 연구용 앱 25 nm(max_match_nm)입니다.',
         '겹침 영역은 좁아서 컨택홀이 몇 개밖에 들어가지 않습니다. 가장자리에 걸린 컨택홀을 빼면 한 줄만 남기도 합니다.',
-        '이 단계에는 RANSAC을 쓰지 않습니다. 겹침 영역 하나에 들어 있는 쌍이 너무 적어 무작위 표본이 의미가 없기 때문입니다. 잘못된 쌍은 지우지 않고 스티칭 뒤의 잔차로 표시합니다.'
+        '잘못된 쌍은 지우지 않고 스티칭 뒤의 잔차로 표시합니다. 쌍이 너무 적어서 무작위 표본으로 가려내는 방법(RANSAC)은 이 단계에 쓰지 않습니다.'
       ],
       src: ['spec'] },
 
-    { id: 'stitch', short: '스티칭', group: G[2], name: '겹침 영역의 쌍이 모두 맞도록 이미지를 한꺼번에 옮깁니다',
-      brief: '쌍이 벌어진 정도를 모든 겹침 영역에서 모아, 이미지마다 얼마나 옮기면 전체가 가장 잘 맞는지 계산합니다. 이 계산이 스티칭이며, 기본 설정은 이미지마다 평행 이동 하나만 구합니다.',
+    { id: 'stitch', short: '스티칭', group: G[2], name: '겹침 영역의 쌍이 포개지도록 이미지를 옮깁니다',
+      brief: '이웃한 이미지끼리 벌어진 만큼을 모든 겹침 영역에서 모아, 이미지마다 얼마나 옮겨야 하는지 구합니다. 이 단계가 스티칭이며, 겹침 영역을 어떻게 쓰느냐에 따라 방법이 나뉩니다.',
       io: ['겹침 영역의 쌍', '이미지마다의 이동량, 하나로 이어진 SEM 좌표'],
-      note: '이미지를 옮긴 양은 약 15배, 이동량 화살표는 약 110배 크게 그렸습니다.',
+      methods: [['겹침을 쓰는 방법', '모든 겹침을 한꺼번에(기본) · 찍은 순서 먼저 · 한 장씩 놓기 · 잔차로 고르기'], ['이미지마다 구하는 값', '평행 이동']],
+      note: '이미지를 옮긴 양과 이동량 화살표는 보이도록 크게 그렸습니다.',
       dir: 'stitch', ph: 'joined', emph: 'stitched', view: 'stitched', place: 'stitched',
       beats: [
         { t: '파노라마 사진은 겹친 부분의 같은 물체가 포개지도록 사진을 밀어 맞춰서 만듭니다. **스티칭**(stitching)도 같은 방식으로, ==겹침 영역의 쌍이 포개지도록== 이미지를 옮깁니다.',
           at: 'stE', ph: 'before' },
-        { t: '이미지 하나를 한쪽 이웃에 맞추면 반대쪽 이웃과 다시 어긋납니다. 그래서 한 쌍씩 맞추지 않고, ==모든 쌍이 벌어진 거리를 한꺼번에 가장 작게 만드는 이동량==을 계산합니다(**최소제곱법**).',
-          at: 'stE', ph: 'before', pic: 'springs' },
-        { t: '계산한 만큼 이미지를 옮겼습니다. 화살표가 이미지마다의 이동량이며, 방향과 크기가 제각각입니다.',
-          at: 'stE', ph: 'solve', deep: 'models' },
-        { t: '벌어져 있던 쌍들이 한 점으로 모였습니다. 두 이미지가 본 A 사이의 거리는 ' + NUM.gap + ' nm에서 ' + NUM.gap3 + ' nm로 줄었습니다. 측정에는 잡음이 있어서 ==모든 쌍을 동시에 0으로 만드는 이동량은 없습니다==.',
-          at: 'pairA3', ph: 'joined', view: 'stZoom', data: 'gapA3' },
+        { t: '이미지 6을 오른쪽 이웃에 맞추면 아래쪽 이웃과 더 어긋나고, 아래쪽에 맞추면 오른쪽과 어긋납니다. 이웃이 여럿이어서 ==한 쌍씩 차례로 맞출 수는 없습니다==.',
+          at: 'st6E', ph: 'tug', view: 'stTug',
+          look: [['이미지 6', 'st6', 'n'], ['오른쪽 이웃에 맞추면 아래쪽 겹침이 벌어짐', 'st6S', 's', '', 0.5, 2.5], ['아래쪽 이웃에 맞추면 오른쪽 겹침이 벌어짐', 'st6NE', 'n', '', 2.5]] },
+        { t: '기본 방법은 모든 겹침 영역을 한꺼번에 씁니다. ==모든 쌍이 벌어진 거리를 통틀어 가장 작게 만드는 이동량==을 이미지마다 계산합니다(**최소제곱법**). 화살표가 그 이동량입니다.',
+          at: 'stE', ph: 'solve', pic: 'springs', deep: 'ways' },
+        { t: '벌어져 있던 쌍들이 포개졌습니다. 중심마다 측정 잡음이 있어서 ==모든 쌍을 동시에 완전히 겹치게 하는 이동량은 없으며==, 남은 어긋남은 스티칭이 잘 됐는지 판단하는 데 씁니다.',
+          at: 'pairA3', ph: 'joined', view: 'stZoom', look: [['두 이미지가 본 A', 'pairA3', 'e', 'is-gold']] },
         { t: '겹침 영역은 이미지끼리의 상대 위치만 알려 줍니다. 모든 이미지를 똑같이 밀어도 겹침은 그대로이므로, ==전체가 통째로 밀린 양은 스티칭으로 정할 수 없습니다==. 이 값은 뒤에서 설계와 맞출 때 정해집니다.',
-          at: 'stE', ph: 'gauge' },
+          at: 'stE', ph: 'gauge', deep: 'models' },
         { t: '이제 모든 컨택홀이 이음매 없는 하나의 좌표에 놓였습니다. 이 좌표가 설계와 얼마나 다른지는 아직 모릅니다.',
           at: 'stE', ph: 'done', deep: 'intrafield' }
       ],
@@ -199,7 +228,6 @@
       more: [
         '겹침 영역마다 먼저 두 이미지의 상대 이동을 구합니다. 쌍들의 차이의 중앙값에서 시작해, 다른 쌍들과 동떨어진 쌍을 빼고 다시 구하기를 몇 번 반복합니다.',
         '그다음 모든 겹침 영역의 상대 이동을 쌍의 수로 가중해 한 번에 풉니다. 서로 이어진 가장 큰 이미지 묶음만 풀고, 이어지지 않은 이미지는 ‘스티칭되지 않음’으로 따로 보고합니다.',
-        '어느 겹침 영역을 쓸지 정하는 방법(stitch_method)은 네 가지입니다. 모든 겹침을 쓰는 방법(기본), 찍은 순서대로 이웃한 이미지끼리만 잇는 방법, 이미지를 한 장씩 놓는 방법, 그리고 반복 패턴에서 한 칸 밀린 쌍을 잔차로 가려내는 방법(기본값: 끔)입니다.',
         '설계 쪽 OASIS 파일도 같은 방법으로 평행 이동만 구해 이어 붙입니다. 이웃한 파일의 설계가 겹침 영역에서 정확히 일치하지 않기 때문입니다.',
         'MaskReg의 Stitching 탭은 이미지의 테두리, 사용한 겹침, 짝을 찾지 못한 겹침, 스티칭되지 않은 이미지를 구분해 보여 줍니다.'
       ],
@@ -215,7 +243,8 @@
         { t: '이미지마다 그 자리의 설계를 잘라 낸 OASIS 파일이 하나씩 있습니다. 점선 하나가 파일 하나의 범위이고, 파란 도형이 컨택홀의 설계 모양입니다.',
           at: 'desE', ph: 'squares' },
         { t: '파일 안에서 컨택홀 하나는 여러 조각의 도형으로 나뉘어 있습니다. 조각을 하나로 합친 모양의 무게중심을 ==그 컨택홀의 설계 위치==로 씁니다. SEM 이미지에서 윤곽선의 무게중심을 쓴 것과 같은 기준입니다.',
-          at: 'desA', view: 'desZoom', ph: 'fracture' },
+          at: 'desA', view: 'desZoom', ph: 'fracture',
+          look: [['파일에 저장된 조각', 'desA', 'e', '', 0, 2.2], ['합친 모양의 무게중심 = 설계 위치', 'desA', 'e', '', 2.2]] },
         { t: '구멍이 아니라 구멍의 바깥쪽을 도형으로 그려 둔 파일도 있습니다(**톤 반전**). 파일만으로는 구별할 수 없어서, 두 방식으로 읽어 본 뒤 SEM에서 찾은 컨택홀과 맞는 쪽을 택합니다.',
           at: 'desE', ph: 'tone', pic: 'tone', look: [['톤이 반전된 파일', 'revT', 'n']] }
       ],
@@ -234,22 +263,22 @@
     { id: 'match', short: '설계와 비교', group: G[3], name: '컨택홀마다 측정한 위치와 설계 위치의 차이를 구합니다',
       brief: '이어 붙인 SEM 좌표를 설계 위에 겹쳐 놓고 컨택홀끼리 짝을 짓습니다. 짝마다 구한 차이에는 패턴의 오차와 측정 오차가 함께 들어 있어서, 아직 결과로 쓸 수 없습니다.',
       io: ['하나로 이어진 SEM 좌표, 설계 위치', '컨택홀마다의 차이 (SEM − 설계)'],
-      note: '차이를 나타내는 화살표는 약 100배 길게 그렸습니다.',
+      note: '차이를 나타내는 화살표는 보이도록 크게 그렸습니다.',
       dir: 'match', ph: 'arrows', emph: 'pairs', view: 'pairs', place: 'pairs',
       beats: [
         { t: '이어 붙인 SEM 좌표(초록 점)를 설계 위치(파란 도형) 위에 겹쳐 놓았습니다. SEM에서 찾은 컨택홀마다 ==가장 가까운 설계 컨택홀이 그 짝==입니다.',
           at: 'parE', ph: 'pair' },
         { t: 'A처럼 두 이미지에 찍힌 컨택홀은 측정값이 둘입니다. 같은 컨택홀의 측정값은 평균해서 하나로 합칩니다.',
-          at: 'parA', view: 'parZoom', ph: 'merge' },
-        { t: '짝마다 SEM 위치에서 설계 위치를 뺀 값을 화살표로 그렸습니다. A는 ' + NUM.aRaw + ' nm, B는 ' + NUM.bRaw + ' nm입니다.',
-          at: 'parE', ph: 'arrows', data: 'rawAB' },
+          at: 'parA', view: 'parZoom', ph: 'merge', look: [['A의 측정값 둘 → 평균 하나', 'parA', 'e', 'is-gold']] },
+        { t: '짝마다 SEM 위치에서 설계 위치를 뺀 값을 화살표로 그렸습니다. 이 값이 **차이**(SEM − 설계)입니다.',
+          at: 'parE', ph: 'arrows', look: [['A', 'parA', 'e', 'is-gold'], ['B', 'parB', 'w', 'is-bad']] },
         { t: '화살표들은 제각각이 아닙니다. 이웃끼리 방향과 길이가 비슷하고 영역을 따라 서서히 바뀝니다. 스테이지와 SEM의 배율·회전 오차, 촬영 중의 드리프트가 ==좌표 전체를 함께 밀고 늘렸기 때문==입니다.',
           at: 'parE', ph: 'flow' },
-        { t: '따라서 이 차이는 아직 패턴의 오차가 아닙니다. 차이에서 **측정 오차**를 덜어 내야 레지스트레이션 오차가 남으며, 남은 두 단계가 그 일을 합니다.',
+        { t: '따라서 이 차이는 아직 패턴의 오차가 아닙니다. 차이에서 **측정 오차**를 덜어 내야 레지스트레이션 오차가 남으며, 다음 단계인 좌표 보정이 그 일을 합니다.',
           at: 'parE', ph: 'flow', pic: 'layers' }
       ],
       terms: [
-        ['SEM − 설계', '측정한 위치에서 설계 위치를 뺀 값. 이 투어에서 ‘차이’는 이 값을 뜻합니다.'],
+        ['차이 (SEM − 설계)', '측정한 위치에서 설계 위치를 뺀 값. 이 투어에서 ‘차이’는 이 값을 뜻합니다.'],
         ['측정 오차', '패턴이 아니라 측정 과정(스테이지, SEM, 시간에 따른 변화)에서 생긴 오차.']
       ],
       more: [
@@ -259,130 +288,114 @@
       ],
       src: ['spec'] },
 
-    // ---------- 측정 오차 보정 ----------
-    { id: 'drift', short: '드리프트 보정', group: G[4], name: '촬영하는 동안 생긴 드리프트를 스트라이프마다 덜어 냅니다',
-      brief: '측정에는 시간이 걸리고, 그동안 SEM이 보는 위치는 조금씩 흘러갑니다. 스트라이프마다 찍은 시각이 다르므로 이 변화를 스트라이프별로 구해 뺍니다. 아핀 변환보다 먼저 해야 하는 단계입니다.',
-      io: ['컨택홀마다의 차이 (SEM − 설계)', '드리프트를 뺀 차이'],
-      note: '세 벽은 스트라이프마다 x 방향 차이의 행 평균을 높이로 나타낸 것이고, 모양과 크기는 예입니다. 이 단계는 연구용 앱과 노트북의 흐름이며, MaskReg는 이동 창 아핀으로 대신합니다.',
-      dir: 'drift', ph: 'rows', emph: 'drift', view: 'drift', place: 'drift',
+    // ---------- 좌표 보정 ----------
+    { id: 'calib', short: '좌표 보정', group: G[4], name: '차이에서 측정 오차를 추정해 빼는 단계가 좌표 보정입니다',
+      brief: '차이(SEM − 설계)에는 패턴의 오차와 측정 오차가 섞여 있습니다. 측정 오차는 위치에 따라 서서히 변한다는 점을 이용해 차이에서 추정해 빼며, 추정하는 방법은 프로그램마다 다릅니다.',
+      io: ['컨택홀마다의 차이 (SEM − 설계)', '측정 오차를 뺀 차이'],
+      methods: [['MaskReg', '이동 창 아핀 (창을 전체 폭에, 또는 스트라이프마다)'], ['연구용 앱', '스트라이프별 드리프트 보정 뒤 RANSAC 전역 아핀']],
+      note: '점이 설계 위치에서 벗어난 거리는 보이도록 크게 그렸습니다. 창의 높이와 이동 간격은 이미지 12장짜리 그림에 맞게 줄였습니다.',
+      dir: 'calib', ph: 'done', emph: 'calib', view: 'calib', place: 'calib',
       beats: [
-        { t: '많은 이미지를 찍는 동안 SEM이 보는 위치는 조금씩 흘러갑니다. 이 현상이 **드리프트**(drift)입니다. 스트라이프 안에서는 한 방향으로 차례로 찍으므로, ==y 위치가 곧 찍은 순서==입니다.',
-          at: 'drE', ph: 'time', view: 'driftTop', data: 'order6' },
-        { t: '같은 높이(y)의 컨택홀은 거의 같은 때 찍혔습니다. 이 컨택홀들의 차이를 평균하면 패턴마다 다른 오차는 상쇄되고 ==그 시점에 측정이 밀려 있던 양==이 남습니다. 이 값이 **행 평균**입니다.',
-          at: 'drE', ph: 'rows' },
-        { t: '스트라이프마다 행 평균을 y를 따라 세운 것이 이 세 벽입니다. 측정 오차가 배율과 회전뿐이라면 윗변이 직선이어야 하는데, 스트라이프마다 다르게 휘어 있습니다. ==휜 부분이 드리프트==이며, 아핀 변환으로는 없앨 수 없습니다.',
-          at: 'fence2', ph: 'bend', look: [['스트라이프 1', 'fenceS0', 'n'], ['스트라이프 2', 'fenceS1', 'n'], ['스트라이프 3', 'fenceS2', 'n']] },
-        { t: '스트라이프마다 윗변을 매끄러운 곡선으로 맞추고, 세 스트라이프에 공통인 직선(점선)과의 차이를 그 스트라이프의 좌표에서 뺍니다. 윗변이 직선으로 펴집니다.',
-          at: 'fence2', ph: 'subtract', pic: 'bendMinusLine' },
-        { t: '직선 성분은 다음 단계의 아핀 변환에 넘깁니다. 이 보정의 한계는, 패턴의 실제 오차가 y를 따라 천천히 변한다면 드리프트와 구별되지 않아 함께 빠진다는 점입니다.',
-          at: 'drE', ph: 'done' }
+        { t: '초록 점은 SEM에서 잰 위치, 파란 점은 설계 위치이고, 둘을 잇는 선이 차이입니다. 이웃한 컨택홀은 차이의 방향과 길이가 거의 같습니다. ==이웃이 함께 겪는 어긋남은 패턴이 아니라 측정에서 온 것==입니다.',
+          at: 'caE', ph: 'raw' },
+        { t: '측정 오차는 위치에 따라 서서히 변하고, 패턴의 오차는 컨택홀마다 제각각입니다. 그래서 차이에서 ==서서히 변하는 부분만 추정해 빼면== 패턴의 오차가 남습니다. 이 단계가 **좌표 보정**(calibration)입니다.',
+          at: 'caE', ph: 'idea', pic: 'separate', look: [['열을 따라 이은 선: 이웃이 함께 겪는 어긋남', 'rule2', 'e']] },
+        { t: '서서히 변하는 부분의 첫째는 좌표 전체의 틀어짐입니다. 측정 좌표를 투명 필름에 찍어 설계 위에 올렸다고 하면, 필름 전체가 밀리고, 늘어나고, 돌아간 것입니다. 이것을 하나로 묶은 것이 **아핀 변환**(affine transform)입니다.',
+          at: 'caE', ph: 'film', pic: 'affineTerms' },
+        { t: '둘째는 **드리프트**(drift)입니다. 측정하는 동안 SEM이 보는 위치가 조금씩 흘러가서, 설계에서는 곧은 열이 휘어 보입니다. 아핀 변환은 ==직선을 직선으로만 옮기므로 휜 것은 펴지 못합니다==.',
+          at: 'rule2', ph: 'bend', look: [['곧은 자', 'rule0', 'w'], ['휘어 있는 열', 'rule2', 'e']] },
+        { t: '스트라이프 안에서는 한 방향으로 차례로 찍으므로 y 위치가 곧 찍은 순서입니다. 그래서 드리프트는 y를 따라 나타나고, ==스트라이프마다 찍은 시각이 달라 휜 모양도 다릅니다==.',
+          at: 'caE', ph: 'stripes', data: 'order6' },
+        { t: 'MaskReg는 **이동 창 아핀**으로 두 가지를 함께 뺍니다. y 방향으로 좁은 창 안에서는 휜 열도 거의 직선이므로, ==창마다 아핀 변환을 따로 맞춰 뺀 뒤 창을 조금씩 위로 옮깁니다==.',
+          at: 'caE', ph: 'sweepAll', pic: 'bendChords', deep: 'window',
+          look: [['창: 이 안의 컨택홀로 아핀 변환을 맞춤', 'winN', 'n'], ['맞춘 변환을 가운데 구간에 적용', 'midE', 'e', 'is-v']] },
+        { t: '창 하나에는 세 스트라이프의 컨택홀이 함께 들어갑니다. 스트라이프마다 드리프트가 다르면 아핀 변환 하나로 모두 맞출 수 없어서, 보정한 뒤에도 ==스트라이프마다 다른 차이가 남습니다==.',
+          at: 'caE', ph: 'leftAll', pic: 'stripeFit', pb: 0,
+          look: [['스트라이프 1', 'st6S0', 'n', 'is-f0'], ['2', 'st6S1', 'n', 'is-f1'], ['3', 'st6S2', 'n', 'is-f2'],
+            ['점의 색: 남은 차이의 방향 (파랑 ← · 빨강 →)', 'caS', 's']] },
+        { t: '그래서 ==창을 스트라이프마다 따로 움직이도록 설정할 수 있습니다==. 창이 자기 스트라이프의 드리프트만 따라가므로, 스트라이프마다 달랐던 차이가 함께 빠집니다.',
+          at: 'caE', ph: 'sweepStripes', pic: 'stripeFit', pb: 1,
+          look: [['스트라이프 1의 창', 'winN', 'n', 'is-f0'], ['2의 창', 'win1N', 'n', 'is-f1'], ['3의 창', 'win2N', 'n', 'is-f2'],
+            ['점의 색: 남은 차이의 방향 (파랑 ← · 빨강 →)', 'caS', 's']] },
+        { t: '보정을 마치면 좌표 전체에 걸쳐 있던 흐름과 휨이 사라지고, ==컨택홀마다 제각각인 차이==만 남습니다. B처럼 크게 벗어나게 만들어진 컨택홀은 그대로 드러납니다.',
+          at: 'caE', ph: 'done', look: [['B', 'caB', 'e', 'is-bad']] },
+        { t: '연구용 앱은 같은 일을 두 번에 나눠서 합니다. 먼저 스트라이프마다 드리프트를 곡선으로 구해 뺍니다. 벽 하나가 스트라이프 하나의 드리프트입니다.',
+          at: 'fenceS2', ph: 'altDrift', view: 'calibSide', deep: 'drift',
+          look: [['스트라이프 1', 'fenceW0', 'n', 'is-f0'], ['스트라이프 2', 'fenceW1', 'n', 'is-f1'], ['스트라이프 3', 'fenceW2', 'n', 'is-f2']] },
+        { t: '그다음 좌표 전체에 아핀 변환 하나를 맞춥니다. 크게 벗어난 컨택홀이 변환을 끌어당기지 않도록, 표본 셋으로 변환을 만들어 보고 ==가장 많은 컨택홀이 동의하는 변환==을 고르는 **RANSAC**을 씁니다.',
+          at: 'caE', ph: 'altRansac', data: 'iter', deep: 'ransac' },
+        { t: '어느 방법이든 한계는 같습니다. 패턴의 실제 오차가 위치에 따라 서서히 변한다면 측정 오차와 구별되지 않아 ==함께 빠집니다==. 마스크 전체가 고르게 늘어나거나 돌아간 오차가 그 예입니다.',
+          at: 'caE', ph: 'limit', pic: 'limits' }
       ],
       terms: [
-        ['드리프트', '측정하는 동안 장비가 보는 위치가 시간에 따라 조금씩 변하는 현상.'],
-        ['행 평균', '같은 y에 있는 컨택홀들의 차이를 평균한 값. y를 따라 늘어놓으면 변화의 모양이 보입니다.']
-      ],
-      more: [
-        '이 예에서 드리프트를 빼지 않고 아핀 변환만 맞추면, 측정 오차가 ' + f1(SKIP.rms) + ' nm(RMS) 남고 정상적인 컨택홀 ' + SKIP.out + '개가 허용 범위 0.5 nm를 벗어납니다. 드리프트를 먼저 빼면 ' + f1(REMAIN[3]) + ' nm가 남습니다.',
-        '실제 계산 순서는 다음과 같습니다. 먼저 찍은 순서대로 이웃한 이미지끼리만 이어 붙입니다(같은 스트라이프 안의 이웃, 그리고 스트라이프가 바뀌는 자리의 두 이미지). 서로 다른 스트라이프의 쌍에는 두 스트라이프의 드리프트가 섞여 있기 때문입니다. 이 좌표에서 스트라이프별 곡선과 공통 직선을 구해 휜 부분을 빼고, 그 뒤에 모든 겹침 영역으로 다시 스티칭합니다.',
-        '곡선은 행마다 그 주변(창의 절반 거리 안)의 행 평균에 직선을 맞춰 구하는 국소 맞춤입니다. 창의 기본값은 노트북에서 40 µm입니다. x 방향과 y 방향 차이를 각각 보정합니다.',
-        '아핀 변환을 먼저 맞추지 않는 이유는, 보정 전의 데이터에 맞춘 아핀 변환이 패턴의 실제 오차 일부를 가져갈 수 있기 때문입니다. 전체에 대한 아핀 변환은 마지막의 RANSAC 한 번뿐입니다.',
-        '알려진 문제: 짝을 찾지 못한 이미지가 찍은 순서의 사슬을 끊으면 가장 긴 조각만 이어지고, 나머지 이미지는 기록된 위치에 남습니다(docs/OPEN.md).'
-      ],
-      src: ['spec', 'open'] },
-
-    { id: 'ransac', short: '아핀 보정', group: G[4], name: '좌표 전체에 걸친 측정 오차를 아핀 변환 하나로 구합니다',
-      brief: '배율, 회전, 직교도의 오차와 전체의 평행 이동은 좌표 전체를 한 가지 규칙으로 틀어 놓습니다. 이 규칙을 아핀 변환 하나로 구하되, 크게 벗어난 패턴에 끌려가지 않도록 RANSAC을 씁니다.',
-      io: ['드리프트를 뺀 차이', '아핀 변환 G, 인라이어와 아웃라이어'],
-      note: '점이 설계 위치에서 벗어난 거리는 약 200배 크게 그렸고, 파란 원의 반지름이 0.5 nm입니다. 표본과 개수는 예입니다. 이 단계는 연구용 앱과 노트북의 흐름입니다.',
-      dir: 'ransac', ph: 'raw', emph: 'ransac', view: 'ransac', place: 'ransac',
-      beats: [
-        { t: 'SEM의 배율이 조금 틀리면 측정 좌표 전체가 늘어나고, 이미지가 조금 돌아가 있으면 전체가 회전합니다. 평행 이동, 배율, 회전, 직교도 오차를 하나로 묶은 것이 **아핀 변환**(affine transform)입니다.',
-          at: 'raE', ph: 'raw', pic: 'affineTerms' },
-        { t: '측정 좌표를 투명 필름에 찍어 설계 위에 올려놓았다고 생각하면 됩니다. 필름을 밀고, 돌리고, 늘려서 전체가 가장 잘 겹치게 하고도 ==남는 어긋남이 패턴의 오차==입니다.',
-          at: 'raE', ph: 'film' },
-        { t: '문제는 맞추는 방법입니다. 모든 컨택홀을 똑같이 믿고 한 번에 맞추면, 크게 벗어난 컨택홀이 변환을 자기 쪽으로 끌어당깁니다.',
-          at: 'raE', ph: 'far', pic: 'pull', look: [['B', 'raB', 'e']] },
-        { t: '**RANSAC**은 순서를 바꿉니다. 컨택홀 세 개를 무작위로 고르고, 그 셋을 설계 위치에 정확히 올려놓는 아핀 변환을 만듭니다. ==세 쌍이면 아핀 변환 하나가 정해집니다==.',
-          at: 'tri', ph: 'sample' },
-        { t: '그 변환을 모든 컨택홀에 적용한 뒤, 설계 위치에서 0.5 nm 안에 들어온 컨택홀을 셉니다. 원 안에 들어온 초록 점 ' + NUM.counts[0] + '개가 ==이 변환에 동의한 컨택홀==입니다.',
-          at: 'raE', ph: 'apply', data: 'iter' },
-        { t: '두 번째 표본에는 B가 들어 있습니다. B에 맞춘 변환은 나머지 컨택홀을 설계 위치에서 멀어지게 하므로, 동의한 컨택홀은 ' + NUM.counts[1] + '개뿐입니다. ==크게 벗어난 컨택홀은 동의를 얻지 못합니다==.',
-          at: 'raE', ph: 'applyB', data: 'iter', look: [['B', 'raB', 'e']] },
-        { t: '표본을 바꿔 가며 같은 일을 되풀이하고, 동의를 가장 많이 얻은 변환을 고릅니다. 이 예에서는 네 번째 표본이 ' + NUM.counts[3] + '개의 동의를 얻었습니다.',
-          at: 'raE', ph: 'iterate', data: 'iter', deep: 'iters' },
-        { t: '고른 변환에 동의한 컨택홀이 **인라이어**, 나머지가 **아웃라이어**입니다. 인라이어 전체로 변환을 다시 맞춘 것이 최종 아핀 변환 G이며, G는 ==아웃라이어를 포함한 모든 컨택홀==에 적용합니다.',
-          at: 'raE', ph: 'refit', data: 'outl', deep: 'window' }
-      ],
-      terms: [
+        ['좌표 보정', '차이에서 측정 오차를 추정해 빼는 단계(calibration). 추정하는 방법으로 이동 창 아핀과 RANSAC 전역 아핀이 있습니다.'],
         ['아핀 변환', '평행 이동, 배율, 회전, 기울어짐(직교도)을 합친 좌표 변환. 직선은 직선으로, 평행선은 평행선으로 옮깁니다.'],
-        ['RANSAC', '무작위로 고른 최소한의 표본으로 변환을 만들고, 가장 많은 데이터가 동의하는 변환을 고르는 방법(random sample consensus).'],
-        ['인라이어', '고른 변환을 적용했을 때 허용 범위(이 저장소는 0.5 nm) 안에 들어오는 컨택홀. 변환을 맞추는 데 씁니다.'],
-        ['아웃라이어', '허용 범위 밖에 남는 컨택홀. 변환을 맞출 때만 빠지고, 결과에는 그대로 남습니다.']
+        ['드리프트', '측정하는 동안 장비가 보는 위치가 시간에 따라 조금씩 변하는 현상.'],
+        ['이동 창 아핀', 'y를 따라 움직이는 창마다 따로 맞춘 아핀 변환(moving-window affine). MaskReg가 쓰는 좌표 보정 방법입니다.'],
+        ['RANSAC', '무작위로 고른 최소한의 표본으로 변환을 만들고, 가장 많은 데이터가 동의하는 변환을 고르는 방법(random sample consensus).']
       ],
       more: [
-        '허용 범위 τ는 0.5 nm로 고정되어 있습니다. 동의한 수가 같으면 인라이어의 잔차 합이 작은 쪽을 고릅니다. 마지막 맞춤은 인라이어가 더 바뀌지 않을 때까지 최대 3번 반복합니다.',
-        '인라이어는 제대로 만들어진 패턴이라고 가정합니다. 그래서 인라이어에 맞춘 G는 측정 오차만 나타내고, G를 모든 컨택홀에 적용하면 아웃라이어의 오차가 그대로 드러납니다.',
-        '크게 벗어난 값이 몇 개뿐일 때는 한 번에 맞춰도 변환이 조금밖에 끌려가지 않습니다. RANSAC이 필요한 것은 잘못 찾은 컨택홀이나 잘못 지은 짝처럼 크게 틀린 값이 한쪽에 몰려 있을 수 있기 때문입니다.',
-        'RANSAC은 SEM 좌표를 설계에 맞추는 이 단계에서만 쓰고, 스티칭에는 쓰지 않습니다. 연구용 앱의 RANSAC 모니터 탭에서 표본이 바뀌는 과정을 볼 수 있습니다.',
-        '아핀 변환은 설계 위치들의 중심을 기준점으로 삼아 적용합니다. 멀리 떨어진 원점을 기준으로 하면 회전과 배율이 평행 이동과 뒤섞이기 때문입니다.'
+        'MaskReg는 이동 창 아핀만 수행하며, 드리프트 보정과 RANSAC은 하지 않습니다. 창의 높이와 이동 간격의 기본값은 40 µm와 5 µm입니다(moving_window_um, moving_step_um).',
+        '기본 설정에서는 창 하나가 모든 스트라이프에 걸칩니다. moving_window_per_stripe를 켜면 스트라이프마다 따로 맞춥니다.',
+        '연구용 앱은 드리프트 보정을 아핀 변환보다 먼저 합니다. 보정 전의 데이터에 맞춘 아핀 변환은 패턴의 실제 오차 일부를 가져갈 수 있기 때문입니다. 전체에 대한 아핀 변환은 마지막의 RANSAC 한 번뿐이며, 허용 범위는 0.5 nm로 고정되어 있습니다.',
+        '모든 컨택홀에 공통인 평행 이동은 어느 방법에서나 결과에 영향을 주지 않습니다. 스티칭이 정하지 못한 ‘전체가 통째로 밀린 양’이 여기서 함께 빠집니다.'
       ],
-      src: ['spec', 'ransac81'] },
+      src: ['spec', 'decisions'] },
 
     // ---------- 결과 ----------
-    { id: 'report', short: '결과', group: G[5], name: 'G를 적용하고 남은 차이가 레지스트레이션 오차입니다',
+    { id: 'report', short: '결과', group: G[5], name: '좌표 보정을 거치고 남은 차이가 레지스트레이션 오차입니다',
       brief: '측정 오차를 덜어 내고 남은 값을 컨택홀마다 보고합니다. 화살표 지도, 색 지도, 행·열 평균, 통계는 같은 값을 서로 다른 범위에서 보여 줍니다.',
-      io: ['G를 적용한 SEM 좌표, 설계 위치', '컨택홀마다의 레지스트레이션 오차, 지도와 통계'],
-      note: '오차 화살표는 약 400배 길게 그렸습니다. 값은 예입니다.',
+      io: ['측정 오차를 뺀 차이', '컨택홀마다의 레지스트레이션 오차, 지도와 통계'],
+      note: '오차 화살표는 보이도록 크게 그렸습니다. 화살표의 길이와 색은 설명을 위해 만든 예이며 실제 측정 결과가 아닙니다.',
       dir: 'report', ph: 'arrows', emph: 'report', view: 'report', place: 'report',
       beats: [
-        { t: 'G를 적용한 SEM 위치에서 설계 위치를 뺀 값이 컨택홀마다의 레지스트레이션 오차입니다. 좌표 전체에 걸쳐 있던 흐름은 사라지고, ==패턴마다 제각각인 작은 오차==가 남았습니다.',
+        { t: '좌표 보정을 거치고 남은 차이가 컨택홀마다의 레지스트레이션 오차입니다. 좌표 전체에 걸쳐 있던 흐름은 사라지고, ==패턴마다 제각각인 작은 오차==가 남았습니다.',
           at: 'reE', ph: 'arrows' },
-        { t: 'A의 오차는 ' + vec(RES[IA], f2) + ' nm로, 예제를 만들 때 A에 넣어 둔 ' + vec(A_TRUE, f2) + ' nm와 거의 같습니다. B도 넣어 둔 값 그대로 드러났습니다. ==측정 오차를 덜어 내자 처음에 넣어 둔 값이 돌아온 것==입니다.',
-          at: 'reA', ph: 'truth', view: 'reAB', data: 'errAB' },
+        { t: 'A의 화살표는 짧고 B의 화살표는 깁니다. 처음에 마스크에서 확대해 본 대로 B는 설계 위치에서 크게 벗어나 있고, ==그 방향과 거리가 화살표로 드러납니다==.',
+          at: 'reA', ph: 'truth', view: 'reAB', look: [['A', 'reA', 'e', 'is-gold'], ['B', 'reB', 'es', 'is-bad']] },
         { t: '오차의 x 성분(dx)을 색으로 나타내면 지도가 됩니다. 어느 영역이 어느 쪽으로 밀렸는지, 유난히 큰 값이 어디에 있는지 한눈에 보입니다. y 성분(dy)도 같은 방식으로 그립니다.',
           at: 'reE', ph: 'heat' },
         { t: '지도 옆에는 행마다의 평균을, 아래에는 열마다의 평균을 둡니다. 컨택홀 하나하나의 값에 묻혀 있던 ==위치에 따른 경향==이 평균에서 드러납니다.',
           at: 'rowWall', ph: 'profiles', view: 'reWalls', look: [['행 평균', 'rowWall', 'n'], ['열 평균', 'colWall', 's']] },
         { t: '전체를 요약하는 값은 성분마다의 평균, 3σ, 최댓값입니다. 3σ는 표준편차의 세 배로, 마스크의 위치 정밀도를 나타낼 때 흔히 쓰는 값입니다.',
-          at: 'reE', ph: 'heat', data: 'stats', deep: 'views' },
-        { t: 'G도 결과의 일부입니다. 평행 이동, 배율, 회전, 직교도로 풀어 쓰면 측정 좌표가 얼마나 틀어져 있었는지 알 수 있습니다. 다만 마스크 전체가 고르게 늘어나거나 돌아간 오차는 측정 오차와 구별할 수 없어 G에 함께 들어갑니다.',
-          at: 'reE', ph: 'heat', pic: 'gTerms' }
+          at: 'reE', ph: 'heat', pic: 'stats', deep: 'views' },
+        { t: '이 값을 읽을 때는 좌표 보정이 무엇을 가져갔는지 함께 봐야 합니다. 서서히 변하는 오차는 보정에서 빠졌으므로, 지도에 남은 것은 ==주변과 다르게 벗어난 만큼==입니다.',
+          at: 'reE', ph: 'heat' }
       ],
       terms: [
         ['dx, dy', '오차의 x 성분과 y 성분(nm).'],
         ['3σ', '표준편차의 세 배.']
       ],
       more: [
-        '오차는 인라이어와 아웃라이어를 가리지 않고 모든 컨택홀에 대해 계산합니다. 부호는 SEM − 설계입니다.',
-        'G의 성분은 평행 이동(nm), 배율(ppm), 회전과 직교도(도)로 표시하며, 성분마다 그 성분만으로 가장 먼 컨택홀이 얼마나 움직이는지도 함께 적습니다.',
+        '오차는 짝지어진 모든 컨택홀에 대해 계산합니다. 부호는 SEM − 설계입니다.',
         'MaskReg는 결과를 데이터 폴더의 MaskReg_analysis.npz에 저장합니다. 폴더를 다시 열면 새로 계산하지 않고 저장된 결과를 보여 주며, 새로 실행하면 이전 결과는 MaskReg_backups 폴더로 옮겨 둡니다.',
-        '다른 장비로 측정한 같은 마스크의 결과(X, Y, dX, dY 네 열의 텍스트 파일)를 불러와 지도와 행 평균에 겹쳐 비교할 수 있습니다.'
+        '다른 장비로 측정한 같은 마스크의 결과(X, Y, dX, dY 네 열의 텍스트 파일)를 불러와 지도와 행 평균에 겹쳐 비교할 수 있습니다.',
+        'Map data 메뉴로 측정 위치와 오차(x, y, dx, dy)를 복사하거나 파일로 내보낼 수 있습니다.'
       ],
       src: ['spec'] },
 
     // ---------- 정리 ----------
-    { id: 'recap', short: '전체 흐름', group: G[6], name: '측정이 보탠 오차를 차례로 덜어 내면 패턴의 오차가 남습니다',
-      brief: '과정 전체는 두 부분입니다. 앞부분은 나눠 찍은 이미지를 하나의 좌표로 만들고, 뒷부분은 그 좌표에서 측정 오차를 덜어 내 패턴의 오차만 남깁니다.',
+    { id: 'recap', short: '전체 흐름', group: G[6], name: '단계마다 차이에서 한 가지씩 덜어 내면 패턴의 오차가 남습니다',
+      brief: '과정 전체는 두 부분입니다. 앞부분은 나눠 찍은 이미지를 하나의 좌표로 만들고, 뒷부분은 그 좌표를 설계와 비교해 측정 오차를 덜어 냅니다. 단계는 정해져 있고, 단계마다 쓰는 방법은 데이터에 맞게 고릅니다.',
       io: null,
-      note: '3D 모델의 값은 모두 설명을 위해 만든 예입니다.',
+      note: '3D 모델은 설명을 위해 만든 예를 그린 것입니다.',
       dir: 'recap', ph: 'flow', emph: 'all', view: 'all', place: null,
       beats: [
-        { t: 'SEM이 측정 영역을 겹치게 나눠 찍고, 이미지마다 컨택홀의 중심을 ==픽셀보다 정밀하게== 찾았습니다.',
-          at: 'tilesE', view: 'recapLow', emph: 'recapLow', ph: 'low' },
-        { t: '기록된 위치에 놓은 이미지는 겹침 영역에서 어긋나 있었고, 스티칭이 ==모든 쌍을 한꺼번에 맞춰== 하나의 좌표로 이었습니다.',
-          at: 'stE', view: 'recapMid', emph: 'recapMid', ph: 'mid' },
-        { t: '설계 위치와 짝지어 컨택홀마다 차이를 구하고, ==스트라이프마다 드리프트를 뺐습니다==.',
-          at: 'drE', view: 'recapHigh', emph: 'recapHigh', ph: 'high' },
-        { t: 'RANSAC으로 구한 아핀 변환 G가 좌표 전체에 걸친 측정 오차를 없앴고, ==남은 차이가 레지스트레이션 오차==가 되었습니다.',
-          at: 'reE', view: 'recapTop', emph: 'recapTop', ph: 'top' },
-        { t: '측정이 보탠 오차는 단계마다 줄었습니다. 이미지를 기록된 위치에 놓았을 때 ' + f1(REMAIN[0]) + ' nm였던 것이, 스티칭과 드리프트 보정, 아핀 보정을 거쳐 ' + f1(REMAIN[3]) + ' nm가 되었습니다.',
+        { t: 'SEM이 측정 영역을 겹치게 나눠 찍고, 이미지마다 컨택홀의 윤곽선과 중심을 ==픽셀보다 정밀하게== 구했습니다.',
+          at: 'L1n', view: 'recapLow', emph: 'recapLow', ph: 'low' },
+        { t: '기록된 위치에 놓은 이미지는 겹침 영역에서 어긋나 있었고, 스티칭이 ==겹침 영역의 쌍이 포개지도록== 이미지를 옮겨 하나의 좌표로 이었습니다.',
+          at: 'L3n', view: 'recapMid', emph: 'recapMid', ph: 'mid' },
+        { t: '설계 위치와 짝지어 컨택홀마다 차이를 구했습니다. 이 차이에는 ==패턴의 오차와 측정 오차가 함께== 들어 있었습니다.',
+          at: 'L5n', view: 'recapHigh', emph: 'recapHigh', ph: 'high' },
+        { t: '좌표 보정이 서서히 변하는 측정 오차를 차이에서 추정해 뺐고, ==남은 차이가 레지스트레이션 오차==가 되었습니다.',
+          at: 'L7n', view: 'recapTop', emph: 'recapTop', ph: 'top' },
+        { t: '단계마다 차이에서 한 가지씩 덜어 냈습니다. 스티칭은 이미지마다의 위치 오차를, 좌표 보정은 좌표 전체의 틀어짐과 드리프트를 덜어 냈습니다. ==단계는 그대로 두고 방법만 데이터에 맞게 바꿉니다==.',
           at: 'towerE', ph: 'lanes', emph: 'flowA', pic: 'peel' }
       ],
       terms: [],
       more: [
-        '각 단계는 사양서의 S1–S8에 대응합니다. 설계 읽기(S1), 컨택홀 찾기(S2), 기록된 위치에 놓기(S3), 겹침 영역의 쌍 찾기(S4), 스티칭(S5), 설계와 짝짓기(S6), RANSAC 아핀(S7), 오차 보고(S8)이며, 드리프트 보정은 S8에 설명된 연구용 흐름의 단계입니다.',
-        '마지막 그림의 값은 예제에 넣어 둔 실제 오차를 알기 때문에 계산할 수 있습니다. 실제 데이터에서는 패턴의 오차와 측정 오차가 따로 주어지지 않습니다.',
-        '이 투어의 예제는 설명을 위해 만든 값으로 계산한 것이며, 실제 데이터에서의 정확도나 처리 시간을 보여 주지 않습니다.'
+        '사양서의 단계 이름으로는 설계 읽기(S1), 패턴 찾기(S2), 기록된 위치에 놓기(S3), 겹침 영역의 쌍 찾기(S4), 스티칭(S5), 설계와 짝짓기(S6), 좌표 보정(S7과 S8의 이동 창 아핀·드리프트 보정), 오차 보고(S8)입니다.',
+        '투어의 그림은 설명을 위해 만든 예를 계산해 그린 것입니다. 실제 데이터에서의 정확도나 처리 시간을 보여 주지 않습니다.'
       ],
       src: ['spec'] }
   ];
