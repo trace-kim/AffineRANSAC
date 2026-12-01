@@ -761,9 +761,9 @@
         }
         p.text(label, 8, y - 12, { size: 10.5, w: 700, color: ok ? C.sem : C.bad });
       };
-      row(32, 0.3 * P, '어긋남 < 피치의 절반: 같은 컨택홀과 짝', true);
+      row(32, 0.3 * P, '어긋남 < 피치의 절반: 같은 컨택홀끼리 쌍', true);
       p.fade(ent(L, 0.8, 0.5));
-      row(108, 0.62 * P, '어긋남 > 피치의 절반: 옆 컨택홀과 짝', false);
+      row(108, 0.62 * P, '어긋남 > 피치의 절반: 옆 컨택홀과 쌍', false);
       p.fade(1);
       p.dot(196, 162, 4, C.pink);
       p.text('이미지 6', 204, 166, { size: 10, color: C.pink });
@@ -774,7 +774,7 @@
     // ways: an image's candidate shifts, judged by how many of the expected holes pair (lengths illustrative)
     candidates(p, L) {
       const rows = [['한 칸 왼쪽', 0.8], ['기록된 위치', 1.0], ['한 칸 오른쪽', 0.77]];
-      p.text('후보 자리마다, 이웃 이미지들과 짝지어진 컨택홀의 비율', 150, 18, { align: 'center', size: 10, w: 600 });
+      p.text('후보 자리마다, 이웃 이미지들과 쌍을 이룬 컨택홀의 비율', 150, 18, { align: 'center', size: 10, w: 600 });
       rows.forEach((r, i) => {
         const y = 34 + i * 34;
         const k = ent(L, 0.3 + i * 0.3, 0.6);
@@ -809,7 +809,7 @@
       };
       row(42, 0, '제자리: 같은 컨택홀을 두 번 봄 → 쌍이 포개짐', true);
       p.fade(ent(L, 0.9, 0.5));
-      row(112, 1, '한 칸 밀림: 옆 컨택홀과 짝 → 쌍마다 다르게 벌어짐', false);
+      row(112, 1, '한 칸 밀림: 옆 컨택홀과 쌍 → 쌍마다 다르게 벌어짐', false);
       p.fade(1);
       p.text('점선 원: 격자 위치 · 점: 컨택홀마다 조금씩 다른 실제 위치', 150, 160, { align: 'center', size: 9.5, color: C.mute });
     },

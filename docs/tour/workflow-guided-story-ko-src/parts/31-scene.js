@@ -202,8 +202,11 @@
     const FCOL = [0xa99bff, 0x8fd3ff, 0xf2a65a];
     const hotColMats = FCOL.map((c) => lineMat('calib', 6, c, 1));
     const hotCols = RULER.map((r, s) => liveLine(r[2].length, hotColMats[s], false));
-    // beside the first bold column, half-way up; and the middle of the plate's near edge (for words about the whole)
-    anc('colE', at(RULE_X[0] + 0.32, 0.3, 6, 0.012));
+    // The bold column the window's straight piece (the chord) is drawn on: the third stripe's, at the east of the
+    // plate, so that the note stands beside it with the whole plate in view to its west.
+    const CHORD_COL = 2;
+    // beside that column, half-way up; and the middle of the plate's near edge (for words about the whole)
+    anc('colE', at(RULE_X[CHORD_COL] + 0.32, 0.3, 6, 0.012));
     anc('caS', at(0, MOS.y0, 6, 0.012));
     ancFn('rule2', () => { const ks = RULER[2][2]; const k = ks[Math.floor(ks.length * 0.62)]; return at(pos7[k * 2] + 0.04, pos7[k * 2 + 1], 6, 0.012); });
     ancFn('rule0', () => { const ks = RULER[0][2]; const k = ks[Math.floor(ks.length * 0.3)]; return at(pos7[k * 2] - 0.04, pos7[k * 2 + 1], 6, 0.012); });

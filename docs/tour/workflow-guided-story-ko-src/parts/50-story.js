@@ -198,7 +198,7 @@
       const k = L.S.iter;
       if (k < 0) return [];
       const counted = L.S.colorK > 0.5;
-      return [['표본 ' + (k + 1) + (counted ? ' · 동의한 점 ' + ITERS[k].n + ' / ' + CON.length : ''), 'caNE', 'n', 'is-num']];
+      return [['표본 ' + (k + 1) + (counted ? ' · 들어맞은 점 ' + ITERS[k].n + ' / ' + CON.length : ''), 'caNE', 'n', 'is-num']];
     },
     outl: () => [['인라이어 ' + NUM.inl + ' · 아웃라이어 ' + NUM.outl, 'caNE', 'n', 'is-num'], ['B', 'caB', 'e', 'is-bad']]
   };
@@ -890,8 +890,13 @@
       const dot = a ? { l: a.x - 3, t: a.y - 3, r: a.x + 3, b: a.y + 3 } : null;
       // the leader's own label: on its anchor, or on another anchor at the same point (the drawn token's bar)
       const mine = !!tip && !tipLabel && !!a && (lb.key === B.lead || (Math.abs(a.x - tip.x) < 4 && Math.abs(a.y - tip.y) < 4));
+      // A name keeps the side it has while that side still fits (within one beat): where its own side fits only
+      // now and then, as its subject moves or the view sways, it would otherwise jump back and forth.
+      const same = lb.on && !!lb.cur && lb.heldBeat === B && lb.heldKey === lb.text + '|' + lb.key;
+      lb.heldBeat = null;
       if (a && a.vis && lb.w > 0 && !occ.some((o) => overlaps(dot, o))) {
-        const sides = plain || lb.side.length > 1 ? lb.side : (ORDER[lb.side] || 'nsew');
+        let sides = plain || lb.side.length > 1 ? lb.side : (ORDER[lb.side] || 'nsew');
+        if (same && !plain && lb.side.length === 1) sides = lb.cur + sides.replace(lb.cur, '');
         // A value in a crowded row (token numbers, positions, scores) that collides with a neighbour takes a
         // second row, one label height further out, then a third, before it is hidden: at phone width the
         // values stagger and the whole row stays readable (six-digit token numbers need all three).
@@ -906,6 +911,8 @@
               placed.push(q);
               lb.q = q;
               if (!plain) occ.push(tk, dot);
+              lb.heldBeat = B;
+              lb.heldKey = lb.text + '|' + lb.key;
               if (mine) tipLabel = q;
               const row = g > 4 && plain ? g : 0;
               if (lb.cur !== side || lb.row !== row) {

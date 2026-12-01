@@ -77,8 +77,13 @@ not wanted either. So:
   apart.
 - **Motions play again.** `LOOPS` (20-content.js) gives the seconds a beat's motion takes; it rests and starts
   again, so a reader who read the sentence first still sees it. Not with reduced motion.
+- **The view holds still enough.** The camera sways a little about the beat's view (`SWAY` in `38-camera.js`, 0.03
+  rad to each side). The reference tour's sway was four times that and could drift twice as far to one side: over
+  a beat it slid the subject under the note, or away from it.
 - **Words on the model.** `look` pins short captions where the motion is; a caption may be given the seconds
-  between which it shows (`① …`, `② …`), so that it names the stage of the motion the reader is looking at.
+  between which it shows (`① …`, `② …`), so that it names the stage of the motion the reader is looking at. A
+  caption keeps the side it has while that side still fits, so one on a moving part does not jump back and forth;
+  one on a window's middle strip is pinned at the strip's west end (`midW`), away from the note.
 - The 3D model is the main illustration; a 2D figure (`pic`) only for what the model cannot show. A picture must
   show what its sentence says: when a beat is added or reworded, look at it in the browser.
 
@@ -133,6 +138,16 @@ reference tours:
   coined literal word.
 - Three words are kept apart: 차이 (SEM − design as measured), 측정 오차 (what the measurement adds), 레지스트레이션
   오차 (what the pattern has; the result).
+- One word for one thing: 쌍 for two points that are the same contact and 매칭 for finding them (never 짝, 짝짓기);
+  들어맞는 for a contact inside RANSAC's tolerance (never 동의); 표본 for the three contacts RANSAC draws at once;
+  밝은 띠 only for the bright rim of a pattern in the SEM image (the window is 창, an overlap is 겹침 영역, neither
+  is a 띠); the graphs standing on the calibration plate are 그래프, not 벽; 열 is a column of contacts and is said
+  so where it first appears.
+- What a method assumes is written as its assumption ("…으로 봅니다", "…다고 보고"), not as a fact about the
+  reader's data: that what neighbours share comes from the measurement, that the in-image distortion is the same in
+  every image, that the bend of a row-mean curve is drift.
+- What a step does is written as what it takes away, never as an outcome it reaches: "빼고 … 남깁니다", not
+  "사라집니다"; "픽셀보다 잘게", not "훨씬 정밀합니다"; "거의 포개졌습니다", not "포개졌습니다".
 - An analogy opens an idea and is tied to the real thing in the same or the next sentence (파노라마 사진 for
   stitching, 용수철 for least squares, 투명 필름 for the affine).
 
@@ -143,9 +158,13 @@ serve the folder over http and, in the console:
 
 - walk every beat with `lmStory.pick(id, k)`, `lmStory.advance(seconds)` and `lmStory.detail()`: `missing`
   (anchors), `drawError` and `hidden` (labels that did not fit) should be empty, and `leaderLen` is how far the note
-  is from its subject, in px;
+  is from its subject, in px. Sample each beat every half second for 30 s, not once: a caption on a moving part
+  can hide, or change side (`data-side` of `.st-plabel`), only at some instants of the motion or of the sway, and
+  the leader's end must never fall inside the note's box;
 - `lmStory.freeze(true)` holds the model's clocks between frames, so that a screenshot taken after `advance` shows
   that instant (the motions otherwise run on while the picture is taken).
 
 Add `?v=N` to the address after a rebuild: the browser otherwise shows the cached page. Look at beats at more than
-one time of their motion, and at 1366 × 768 as well as 1920 × 1080.
+one time of their motion, and at 1366 × 768 as well as 1920 × 1080. Check that the port is free before serving:
+on Windows Python's `http.server` binds a port that another server already holds without an error, and the
+browser then gets the other server's folder (a 404 for this page).

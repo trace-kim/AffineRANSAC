@@ -17,9 +17,17 @@
       return hv;
     };
     const shift = { x: 0, y: 0, tx: 0, ty: 0 };
+    // A slight sway about the beat's view shows the model's depth: SWAY rad to each side of the view, one turn
+    // in 2π / SWAY_W seconds, starting from the view itself when a flight ends. It is kept this small because
+    // the note stands against its subject: a wider sway (0.12 rad, and up to twice that to one side) slid the
+    // subject under the note, or away from it, while the beat was being read.
+    const SWAY = 0.03;
+    const SWAY_W = 0.25;
+    let swayT = 0;
     const flyCam = (tgt, th2, ph, r, dur) => {
       let dth = th2 - camS.theta;
       dth = ((((dth + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
+      swayT = 0;
       tween.active = true;
       tween.t = 0;
       tween.dur = g.calm ? 0.01 : (dur || 1.1);
@@ -77,13 +85,13 @@
       calibSide: [V(0.3, LVY(6) + 0.9, 0), 1.0, 0.5, 8.6, 5.0, 'e'],
       // the same from nearer, at the far end of the third stripe, where one row is turned into a post
       rowSide: [V(1.3, LVY(6) + 0.7, -1.3), 1.0, 0.5, 4.4, 3.8, 'e'],
-      // the window the tour holds still; the west half of the window that holds B; one column of the first
-      // stripe from end to end
+      // the window the tour holds still; the west half of the window that holds B; the plate up to the bold
+      // column of the third stripe, on which the window's straight piece is drawn
       winZoom: [V(-0.2, LVY(6) + TOP, -MW_ALL.centres[WIN_AT] + 0.1), TH, 1.0, 6.4, 3.4, 'e'],
       // the first three windows, at the bottom of the plate
       winLow: [V(-0.2, LVY(6) + TOP, -MW_ALL.centres[1] + 0.1), TH, 1.0, 6.4, 4.4, 'e'],
       winB: [V(BX - 0.55, LVY(6) + TOP, -MW_ALL.centres[2] + 0.1), TH, 1.0, 3.4, 3.2, 'e'],
-      colZoom: [V(-1.8, LVY(6) + TOP, 0.3), TH, 0.95, 2.4, 7.0, 'e'],
+      colZoom: [V(-0.52, LVY(6) + TOP, 0.35), TH, 0.95, 6.15, 7.1, 'e'],
       report: plateV(7),
       // A and B on the report, with B's arrow
       reAB: [V(0, LVY(7) + TOP, 0.3), TH, 0.95, 2.6, 4.0, 'e'],
@@ -448,8 +456,9 @@
         camS.r = lerp(tween.from.r, tween.to.r, e);
         if (tween.t >= 1) tween.active = false;
       } else if (g.autoRotate && !g.manual && !g.calm && ptr.map.size === 0) {
-        // a slow sway around the guided view keeps the text on the tiles readable
-        camS.theta += dt * 0.03 * Math.cos(g.time * 0.25);
+        // the sway about the guided view (see SWAY)
+        camS.theta += SWAY * (Math.sin((swayT + dt) * SWAY_W) - Math.sin(swayT * SWAY_W));
+        swayT += dt;
       }
       applyCam();
       direct();

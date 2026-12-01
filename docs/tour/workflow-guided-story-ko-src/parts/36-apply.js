@@ -419,15 +419,17 @@
         RULER.forEach((r, s) => {
           setPts(hotCols[s], r[2].map((k) => dotAt(k, 0.011)));
           setPts(rulers[s], [dotAt(r[0], 0.0105), dotAt(r[1], 0.0105)]);
-          setK(hotColMats[s], S.hotColK);
+          // while the chord is drawn, the other two bold columns stand back
+          setK(hotColMats[s], S.hotColK * (s === CHORD_COL ? 1 : 1 - 0.75 * S.chordK));
         });
         setK(rulerMat, S.rulerK);
-        // the straight piece the window's affine makes of the first bold column
+        // the straight piece the window's affine makes of one bold column
         {
           const R = WINR[0];
           const M = MW_ALL;
+          const X = RULE_X[CHORD_COL];
           const fit = M.fits[clamp(Math.floor(S.sweep), 0, M.centres.length - 1)];
-          const cp = (Y) => { const d = affAt(fit, RULE_X[0], Y); return V(RULE_X[0] + K7 * d[0], y6 + 0.016, -(Y + K7 * d[1])); };
+          const cp = (Y) => { const d = affAt(fit, X, Y); return V(X + K7 * d[0], y6 + 0.016, -(Y + K7 * d[1])); };
           setPts(chord, [cp(R.cy - WIN_H / 2), cp(R.cy + WIN_H / 2)]);
           setK(chordMat, S.chordK);
         }
