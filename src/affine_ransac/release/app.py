@@ -57,6 +57,7 @@ from affine_ransac.release import style
 from affine_ransac.release.analysis import (ANALYSIS, DEFAULTS, PARAMETERS, AnalysisFailed, analyse_folder,
                                            measure_contact_sizes, read_contours, read_design_images,
                                            read_display_images)
+from affine_ransac.release.areas_dialog import AreasDialog
 from affine_ransac.release.cache import FORMAT, load_cache, made_by, save_cache
 from affine_ransac.release.config import config_path, download_root, read_ftp_config
 from affine_ransac.release.contour_dialog import ContourDialog
@@ -417,11 +418,13 @@ class MaskRegWindow(QtWidgets.QMainWindow):
     def restart(self):
         folder, settings, keep_tiles = self.folder, self.settings(), self.size_action.isChecked()
         detailed, pool = self.detail_action.isChecked(), self.kept_helpers()
+        # the areas drawn (D190) are in mask coordinates: the new run of the same folder keeps them
+        areas = self.result.areas if self.result is not None and self.result.folder == str(folder) else []
         self.log(f"=== Restarting the analysis of {folder}")
         self._release_tiles()
         self.run(f"Analysing {Path(folder).name}",
                  lambda log, progress: self._analyse_and_save(folder, settings, keep_tiles, log, progress, detailed,
-                                                              pool),
+                                                              pool, areas),
                  self.show_new_result)
 
     def _release_tiles(self):
@@ -430,15 +433,16 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         if self.result is not None:
             self.result.tiles = None
 
-    def _analyse_and_save(self, folder, settings, keep_tiles, log, progress, detailed=False, pool=None):
+    def _analyse_and_save(self, folder, settings, keep_tiles, log, progress, detailed=False, pool=None, areas=()):
         """Analyse the folder (in the background thread) and save the result; a failed save is only logged.
         keep_tiles: an image folder's result keeps its tiles, to measure the contact sizes on; detailed: the tile
         loading logs every tile, worker and wait (View > Detailed tile-loading log); pool: the kept worker processes
-        (high-performance mode), None: the run starts its own."""
+        (high-performance mode), None: the run starts its own; areas: those of the run it replaces (D190)."""
         kind = folder_kind(Path(folder))
         log(f"Analysing a {kind} folder with MaskReg {__version__} (analysis {ANALYSIS})")
         records = image_records(folder) if kind == "images" else None
         result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool)
+        result.areas = list(areas)
         progress(1.0, "Saving the result")
         try:
             log(f"Result saved: {save_cache(result, self.cache_dir, log=log)}")
@@ -518,6 +522,24 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 log(f"!! {error}")
             return sizes
         self.run("Measuring contact sizes", work, self.show_sizes)
+
+    def edit_areas(self):
+        """The Areas window (areas_dialog.py, D190). OK: the Registration tab shows the new areas, and they are saved
+        with the run in the background (a reopened folder has them)."""
+        dialog = AreasDialog(self.result, self)
+        if dialog.exec():
+            areas, result, cache_dir = dialog.areas(), self.result, self.cache_dir
+            self.registration_view.set_areas(areas)  # result.areas too
+
+            def work(log, progress):
+                progress(0.0, "Saving the areas with the run")
+                try:
+                    log(f"{len(areas)} area(s) saved with the run: {save_cache(result, cache_dir, backup=False)}")
+                except OSError as error:
+                    log(f"!! {error}")
+            self.run("Saving the areas", work, lambda _: self.status.set_idle(
+                f"{len(areas)} area(s) (Registration tab, Areas)"))
+        dialog.deleteLater()
 
     def show_sizes(self, sizes):
         self.result.contact_sizes = sizes
@@ -661,7 +683,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         tabs.addTab(self.stitching_view, "Stitching")
         self.tabs, self.size_tab = tabs, None
         if failure is None:
-            self.registration_view = RegistrationView(result, use_opengl)
+            self.registration_view = RegistrationView(result, use_opengl, self.edit_areas)
             tabs.addTab(self.registration_view, "Registration")
             if self.size_action.isChecked():
                 self._add_size_tab(result, use_opengl)
@@ -745,6 +767,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.speed_action.setEnabled(not self.busy)  # the kept workers are made or ended only between runs
         if self.size_tab is not None:
             self.size_tab.update_state(self.busy)
+        if self.result is not None and self.failure is None:
+            self.registration_view.area_button.setEnabled(not self.busy)  # saving them needs the job (edit_areas)
         if self.result is not None:
             self.stitching_view.load_button.setEnabled(
                 not self.busy and self.images is None and bool(self.result.image_paths))

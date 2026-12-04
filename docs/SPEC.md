@@ -1353,7 +1353,25 @@ colour scales, summary (*line centres* or *space centres*, the affine *on every 
 analysis (D173: the profile as shown; with one tone the rows are a pitch apart, so its limit is a period of two
 pitches) hold that tone, the errors still the run's; a choice that leaves no centre in the ticked stripes is not
 taken: lines and spaces stay shown and the summary says so; greyed out for a run saved before D182, hidden for other
-runs; *Map data* (D172) still holds every point). The error is **measured (SEM) − design**
+runs; *Map data* (D172) still holds every point); D190: **Areas**, after *Stripes*, the same drop-down
+(`StripeSelector(noun="Areas", keep_one=False)`) of the areas the user drew (`release/areas.Area`: a name and an x and
+y range in mask nm), **none ticked at start** (*Areas: off*: every contact, the tab as before; *Areas: none drawn*,
+greyed out, without areas): ticked, of the ticked stripes only the contacts whose design position lies in a ticked
+area (`areas.in_areas`; one in two areas belongs to both, as one in two stripes), so the maps, profiles, colour
+scales, summary (*… of all n stripes in area(s) …*) and frequency analysis show them, the errors still the run's
+(nothing fitted again); a choice that leaves nothing is not taken: the areas are unticked and the summary says *areas
+off*. **Areas...** beside it opens the **Areas window** (`release/areas_dialog.AreasDialog`): the run's image
+outlines (nominal), over which *Draw area* and a drag draw a rectangle (`DrawBox`: while drawing is on a left drag
+draws instead of panning; one area per click of *Draw area*; named *Area n*); every area a `RectROI` moved by a drag
+and resized by any corner; the list gives per area its name (edited there; empty keeps the old one), its contacts
+and its x and y range (µm); a click on an area or its row selects it (drawn thicker, blue, its name beside its
+top-left corner: only the selected areas' names, since the areas of a frame share corners); *Delete* (selected),
+*Save areas...* and *Load areas...* (an areas file, JSON `{"areas": [{"name", "x_nm", "y_nm"}]}`, mask nm, for the
+next dataset of the same layout; a load replaces the list; a file that is not one: a message, the list kept); OK
+gives them to the tab (`RegistrationView.set_areas`: the areas ticked before stay ticked by name) and the app saves
+them with the run in the background (`save_cache(backup=False)`, the run file's info `areas`, optional: a file
+without it loads with none; FORMAT unchanged); a restarted analysis of the same folder keeps them; Cancel changes
+nothing. The button is greyed out while a job runs. The error is **measured (SEM) − design**
 (`registration_error`; moving window `G_w(SEM) − design`). `release/analysis.analyse_folder` runs only what these
 tabs need: tiles (`analysis.load_image_tiles` with per-tile progress, or the contour CSVs), the in-image map on
 request (below), SEM stitching
@@ -1929,7 +1947,7 @@ AffineRANSAC/
 │  ├─ spectrum.py            # frequency analysis of a registration profile (Lomb–Scargle), D173
 │  ├─ machine.py             # CPU, memory, process creation time (Windows API) for the detailed loading log, D149
 │  ├─ app.py                 # standalone analyzer: python -m affine_ransac.app, D64
-│  ├─ release/               # MaskReg, the minimal app for users: analysis, cache, style, views (+ contact size tab, D95), app (D77), agent (command line for an AI agent, D154), ftp + ftp_dialog + config (D82, D83), folders_dialog (D96), update (D101), contour_dialog (D129), parameters_dialog (D136), log_view (D148), spectrum_window (D173)
+│  ├─ release/               # MaskReg, the minimal app for users: analysis, cache, style, views (+ contact size tab, D95), app (D77), agent (command line for an AI agent, D154), ftp + ftp_dialog + config (D82, D83), folders_dialog (D96), update (D101), contour_dialog (D129), parameters_dialog (D136), log_view (D148), spectrum_window (D173), areas + areas_dialog (D190)
 │  ├─ view_contact_size.py   # contact size tab: measure on request, maps (area / xCD / yCD), D71, D73, D74
 │  └─ cli.py                 # `affine-ransac run config.yaml`
 └─ tests/

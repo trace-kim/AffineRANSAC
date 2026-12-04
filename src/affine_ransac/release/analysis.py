@@ -57,6 +57,7 @@ from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, f
 from affine_ransac.registration import (DesignErrors, MergedErrors, design_errors, design_errors_after_stitching,
                                         merge_observations, offset_steps, paired_errors)
 from affine_ransac.release import horizontal_ls
+from affine_ransac.release.areas import Area
 from affine_ransac.stitching import placement_corrections
 from affine_ransac.step_log import StepLog, timed
 
@@ -126,6 +127,8 @@ class ReleaseResult:
     intrafield: IntrafieldMap | None = None
     # horizontal L/S: the CD of every centre, line or space (D182); saved. None: other patterns, or a run before D182
     line_space_cd: horizontal_ls.LineSpaceCD | None = None
+    # the areas the user drew (D190): what the Registration tab can show apart; saved, kept by a restarted analysis
+    areas: list[Area] = field(default_factory=list)
 
     @property
     def horizontal_ls(self) -> bool:

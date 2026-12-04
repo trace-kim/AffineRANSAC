@@ -26,7 +26,9 @@ View All the maps show the contacts' full height, centred on them, at the maps' 
 row: Auto, or a range typed in the boxes just below it (D119); under them its range (max − min) over all rows, of its
 largest ramp and between two lines dragged by hand, each drawn on the graph when ticked (RangeLines, D127). Every
 mean per row and per column opens its frequency analysis in a window of its own (SpectrumButton, D173).
-Stripes (StripeSelector): the maps and profiles show the contacts of the stripes ticked. Copy profiles / Export
+Stripes (StripeSelector): the maps and profiles show the contacts of the stripes ticked; Areas (D190, the same
+drop-down, none ticked at start): of those, only the contacts in the areas ticked, which the user draws in the Areas
+window (areas_dialog.py, opened by the app). Copy profiles / Export
 profiles CSV give both profiles as a table; Copy / Save image the whole figure, the graphs of dx and dy together
 (D116) or one graph (also in each graph's right-click menu and its Copy button, D120).
 
@@ -63,6 +65,7 @@ from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, Stit
 from affine_ransac.registration import band_means, error_summary, grid_means, largest_ramp, noise_sigma, row_means
 from affine_ransac.release import horizontal_ls, style
 from affine_ransac.release.analysis import ReleaseResult, tile_affines
+from affine_ransac.release.areas import Area, in_areas
 from affine_ransac.release.spectrum_window import MIN_POINTS, SpectrumWindow
 from affine_ransac.stitching import placement_corrections
 from affine_ransac.view_contact_size import QUANTITIES, size_summary, value_levels
@@ -1254,17 +1257,16 @@ def link_views(plots: list[pg.PlotItem]):
 
 class StripeSelector(QtWidgets.QPushButton):
     """A button whose drop-down lists the stripes, each with a tick box (all ticked at start), and an All button.
-    changed() is called when the ticks change; the last ticked stripe cannot be unticked."""
+    changed() is called when the ticks change; the last ticked stripe cannot be unticked.
+    The areas (D190) use it with noun "Areas", none ticked at start and none allowed (then every contact is shown)."""
 
-    def __init__(self, labels: list[str], changed):
+    def __init__(self, labels: list[str], changed, noun: str = "Stripes", keep_one: bool = True,
+                 tip: str = "The stripes whose contacts the maps and profiles show (a contact in the overlap of two "
+                            "stripes belongs to both)"):
         super().__init__()
-        self.changed = changed
+        self.changed, self.noun, self.keep_one = changed, noun, keep_one
         self.list = QtWidgets.QListWidget()
-        for label in labels:
-            item = QtWidgets.QListWidgetItem(label)
-            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(QtCore.Qt.CheckState.Checked)
-            self.list.addItem(item)
+        self.set_labels(labels, range(len(labels)) if keep_one else [])
         self.list.itemChanged.connect(self._ticked)
         everything = QtWidgets.QPushButton("All")
         everything.clicked.connect(lambda: self.set_selected(range(self.list.count())))
@@ -1277,25 +1279,38 @@ class StripeSelector(QtWidgets.QPushButton):
         action.setDefaultWidget(panel)
         menu.addAction(action)
         self.setMenu(menu)
-        self.setToolTip("The stripes whose contacts the maps and profiles show (a contact in the overlap of two "
-                        "stripes belongs to both)")
+        self.setToolTip(tip)
+        self._label()
+
+    def set_labels(self, labels: list[str], ticked):
+        """The list replaced by these labels, those at the indices `ticked` ticked; changed() is not called."""
+        self.list.blockSignals(True)
+        self.list.clear()
+        for k, label in enumerate(labels):
+            item = QtWidgets.QListWidgetItem(label)
+            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.CheckState.Checked if k in ticked else QtCore.Qt.CheckState.Unchecked)
+            self.list.addItem(item)
+        self.list.blockSignals(False)
+        self.setEnabled(bool(labels))
         self._label()
 
     def selected(self) -> list[int]:
         return [k for k in range(self.list.count())
                 if self.list.item(k).checkState() == QtCore.Qt.CheckState.Checked]
 
-    def set_selected(self, stripes):
+    def set_selected(self, stripes, notify: bool = True):
         self.list.blockSignals(True)
         for k in range(self.list.count()):
             self.list.item(k).setCheckState(QtCore.Qt.CheckState.Checked if k in stripes else
                                             QtCore.Qt.CheckState.Unchecked)
         self.list.blockSignals(False)
         self._label()
-        self.changed()
+        if notify:
+            self.changed()
 
     def _ticked(self, item):
-        if not self.selected():  # keep one stripe
+        if self.keep_one and not self.selected():  # keep one stripe
             self.list.blockSignals(True)
             item.setCheckState(QtCore.Qt.CheckState.Checked)
             self.list.blockSignals(False)
@@ -1305,11 +1320,15 @@ class StripeSelector(QtWidgets.QPushButton):
 
     def _label(self):
         n, total = len(self.selected()), self.list.count()
-        self.setText(f"Stripes: all {total}" if n == total else f"Stripes: {n} of {total}")
+        if n or self.keep_one:
+            self.setText(f"{self.noun}: all {total}" if n == total else f"{self.noun}: {n} of {total}")
+        else:  # areas: none ticked shows every contact
+            self.setText(f"{self.noun}: off" if total else f"{self.noun}: none drawn")
 
 
 class RegistrationView(QtWidgets.QWidget):
-    def __init__(self, result: ReleaseResult, use_opengl: bool = True):
+    def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None):
+        """edit_areas(): opens the Areas window (the app's; None: no Areas... button)."""
         super().__init__()
         r = result
         self.result = r
@@ -1318,6 +1337,7 @@ class RegistrationView(QtWidgets.QWidget):
         self.pitch_nm = float(np.median(distance[:, 1]))
         self.dot_um = 0.4 * self.pitch_nm / 1000  # a disk of ~0.4 x the pitch when zoomed in
         self.in_stripe = contact_stripes(r.design_nm[:, 0], r.centers, r.sizes, r.stripe)
+        self.in_area = in_areas(r.design_nm, r.areas)
 
         # One figure: the arrow map (arrows coloured by their length dr, profiles of dr, its own colour bar), then
         # the dx and dy colour maps (profiles of their own component, one shared colour bar). Same area in all.
@@ -1384,6 +1404,16 @@ class RegistrationView(QtWidgets.QWidget):
         low, high = stripe_ranges(r.centers, r.sizes, r.stripe)
         self.stripes = StripeSelector([f"Stripe {k + 1}  (x {a / 1000:.1f} to {b / 1000:.1f} µm)"
                                        for k, (a, b) in enumerate(zip(low, high))], self.select_stripes)
+        # The areas the user drew (D190): none ticked at start (every contact); ticked, only their contacts
+        self.areas = StripeSelector([area.name for area in r.areas], self.select_stripes, "Areas", keep_one=False,
+                                    tip="The areas whose contacts the maps and profiles show (a contact in two areas "
+                                        "belongs to both). None ticked: every contact")
+        self.area_button = QtWidgets.QPushButton("Areas...")
+        self.area_button.setToolTip("Draw, name, save or load the areas")
+        if edit_areas is None:
+            self.area_button.hide()
+        else:
+            self.area_button.clicked.connect(edit_areas)
         # Horizontal L/S: lines and spaces, or one of them (D186), as the L/S CD tab tells them apart; shown only,
         # the residuals stay the run's
         self.show_label, self.show_band = QtWidgets.QLabel("   Show:"), QtWidgets.QComboBox()
@@ -1455,7 +1485,8 @@ class RegistrationView(QtWidgets.QWidget):
                 self.spectrum_buttons.append(SpectrumButton(plot, self.figure, open_it))
 
         controls = QtWidgets.QHBoxLayout()
-        for widget in (self.stripes, self.show_label, self.show_band, QtWidgets.QLabel("   Values:"), self.values,
+        for widget in (self.stripes, self.areas, self.area_button, self.show_label, self.show_band,
+                       QtWidgets.QLabel("   Values:"), self.values,
                        QtWidgets.QLabel("cell"), self.cell,
                        QtWidgets.QLabel("  "), self.grid_lines, QtWidgets.QLabel("   Arrow scale ×"), self.arrow_scale,
                        self.arrow_key):
@@ -1483,20 +1514,29 @@ class RegistrationView(QtWidgets.QWidget):
         self.select_stripes()
 
     def select_stripes(self):
-        """Show the contacts of the ticked stripes (horizontal L/S: and the lines, spaces or both chosen in Show,
-        D186): their maps, profiles, colour scales and summary, the view on them. The errors stay those of the run's
+        """Show the contacts of the ticked stripes (and of the ticked areas, if any, D190; horizontal L/S: and the
+        lines, spaces or both chosen in Show, D186): their maps, profiles, colour scales and summary, the view on them. The errors stay those of the run's
         moving-window affine (every contact, or per stripe), not fitted again."""
         r, s = self.result, self.result.settings
         selected = self.stripes.selected()
         shown = self.in_stripe[:, selected].any(axis=1)
-        self.band = None if r.line_space_cd is None else SHOW_BANDS[self.show_band.currentIndex()][2]
         note = ""
+        areas = self.areas.selected()
+        if areas:  # D190: only the contacts of the ticked areas
+            inside = shown & self.in_area[:, areas].any(axis=1)
+            if inside.any():
+                shown = inside
+            else:  # as the last ticked stripe, a choice that would leave nothing is not taken
+                note = "Nothing of the ticked stripes lies in the ticked areas: areas off. "
+                areas = []
+                self.areas.set_selected([], notify=False)
+        self.band = None if r.line_space_cd is None else SHOW_BANDS[self.show_band.currentIndex()][2]
         if self.band is not None:  # a centre known as neither line nor space is shown only with both
             one = shown & (r.line_space_cd.band == self.band)
             if one.any():
                 shown = one
             else:  # as the last ticked stripe, a choice that would leave nothing is not taken
-                note = f"No {SHOWN_FEATURES[self.band]} in the ticked stripes: lines and spaces shown. "
+                note += f"No {SHOWN_FEATURES[self.band]} in the ticked stripes: lines and spaces shown. "
                 self.band = None
                 self.show_band.blockSignals(True)
                 self.show_band.setCurrentIndex(0)
@@ -1521,6 +1561,8 @@ class RegistrationView(QtWidgets.QWidget):
         total = self.in_stripe.shape[1]
         stripes = f"all {total} stripes" if len(selected) == total else \
             f"stripe(s) {', '.join(str(k + 1) for k in selected)} of {total}"
+        if areas:
+            stripes += f" in area{'s' if len(areas) > 1 else ''} {', '.join(r.areas[k].name for k in areas)}"
         self.stripes_text = stripes
         if r.horizontal_ls:
             fitted = "per stripe" if s.moving_window_per_stripe else "across stripes"
@@ -1536,6 +1578,15 @@ class RegistrationView(QtWidgets.QWidget):
                              f"{window}, {fitted}: {summary}.")
         self.fitted = True  # show them all
         self.set_values()
+
+    def set_areas(self, areas: list[Area]):
+        """New areas (the Areas window's OK; D190): in the chooser, those ticked before by name still ticked."""
+        ticked = {self.result.areas[k].name for k in self.areas.selected()}
+        self.result.areas = areas
+        self.in_area = in_areas(self.result.design_nm, areas)
+        self.areas.set_labels([area.name for area in areas],
+                              [k for k, area in enumerate(areas) if area.name in ticked])
+        self.select_stripes()
 
     def grid_mode(self) -> bool:
         return self.values.currentIndex() == 1

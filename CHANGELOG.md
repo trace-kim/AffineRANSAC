@@ -25,6 +25,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
 - Contact size tab: every map (Area, xCD, yCD) has its **mean per row** on its right and, with *Mean per column*
   ticked (off at start, as in the Registration tab), its **mean per column** below it; the tick boxes still show any
   of the maps side by side (D188, D189).
+- Registration tab, **Areas**: draw named rectangles over the run's images (*Areas...*), then tick areas beside
+  *Stripes* to show only their contacts on the maps, the means and the summary; the errors are the run's own. The
+  areas are saved with the run and can be saved to a file for the next dataset of the same layout (D190). Runs saved
+  before open with none.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

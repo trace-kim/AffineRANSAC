@@ -5,7 +5,8 @@ opened again.
 The contact sizes, once measured (Contact size tab), are optional arrays: a file without them loads with none. So
 are the SEM overlaps the stitching got wrong (`slipped`: paired one row off, D109, or not lining up, D137): a file
 saved before loads with None (not known); and the in-image map of a run that removed it (D141): a file without it
-loads with None (not removed); and the CDs of a horizontal L/S run (D182): a file without them loads with None.
+loads with None (not removed); and the CDs of a horizontal L/S run (D182): a file without them loads with None;
+and the areas the user drew (D190), in the info: a file without them loads with none.
 The tiles kept to measure them are not saved (the images are large).
 
 Where: CACHE_NAME in the data folder; if that cannot be written (read-only share), the same file under the
@@ -37,6 +38,7 @@ from affine_ransac.analysis import ContactSizes, saved_settings
 from affine_ransac.fitting.moving_window import MovingWindowResult
 from affine_ransac.intrafield import IntrafieldMap
 from affine_ransac.release.analysis import ReleaseResult
+from affine_ransac.release.areas import areas_from_list, areas_to_list
 from affine_ransac.release.horizontal_ls import LineSpaceCD
 from affine_ransac.results_file import _get_fields, _get_parts, _get_stitch, _put_fields, _put_parts, _put_stitch
 
@@ -86,7 +88,7 @@ def run_arrays(result: ReleaseResult) -> dict:
             "saved": time.strftime("%Y-%m-%d %H:%M"), "folder": result.folder, "kind": result.kind,
             "settings": asdict(result.settings), "tile_ids": result.tile_ids, "image_paths": result.image_paths,
             "oas_paths": result.oas_paths,
-            "log": result.log}
+            "log": result.log, "areas": areas_to_list(result.areas)}  # areas: optional (D190), none if missing
     arrays["info"] = np.array(json.dumps(info))
     return arrays
 
@@ -181,5 +183,6 @@ def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:
             slipped=[(int(i), int(j)) for i, j in arrays["slipped"]] if "slipped" in arrays else None,
             intrafield=_get_fields(arrays, "intrafield", IntrafieldMap) if "intrafield/shift_nm" in arrays else None,
             line_space_cd=(_get_fields(arrays, "line_space_cd", LineSpaceCD) if "line_space_cd/sem" in arrays
-                           else None))
+                           else None),
+            areas=areas_from_list(info.get("areas", [])))
     return result, info["saved"]
