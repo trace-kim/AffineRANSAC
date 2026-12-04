@@ -65,6 +65,12 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   them. The pins are saved with the run, kept by every restart and carried from a test run to *Analyse the whole
   folder*. Image folders of contacts only. Runs without pins give the same numbers; runs saved before open with none
   (D196).
+- **Maps one above the other** for a wide, short field: *View → Maps one above the other* puts the Registration
+  maps and the Contact size maps one above the other, each across the window, with its means and colour bar as
+  before; at start and with *View All* each map shows the whole field, and ticking another map or the means per
+  column keeps it whole. Switching rearranges the tabs at once and keeps everything ticked and selected; MaskReg
+  remembers your choice and never makes it for you. Off (as at the first start), the maps are side by side exactly
+  as before (D197).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

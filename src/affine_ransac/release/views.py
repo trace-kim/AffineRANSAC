@@ -21,16 +21,18 @@ in their details.
 RegistrationView: the error after the run's calibration (the moving-window affine, or one RANSAC affine for the whole
 run, D195; Calibration: the other one is redone by the app), measured (SEM) − design, in one figure: an arrow map
 (arrows coloured by their length dr, jet, own colour bar) and colour maps of dx and dy (jet, shared colour scale,
-rasterized to the screen like the research view; draw_map), side by side and showing the same area; values of every
-contact (Auto: disks of 0.8 x the pitch, or a symbol size in pixels, D121), or their mean per cell of a square grid
+rasterized to the screen like the research view; draw_map), side by side, or one above the other each across the
+figure (View > Maps one above the other, the user's switch, D197; set_stacked), and showing the same area; values of
+every contact (Auto: disks of 0.8 x the pitch, or a symbol size in pixels, D121), or their mean per cell of a square grid
 (grid_means); grid lines (on at start); the profiles' line width (D121). Every map has its profiles beside it
 (MarginalMap): the mean per row on its right, rotated so that y runs down the side like the map's y, and the mean
 per column below it (hidden unless ticked, D118), of dr beside the arrows and of its own component beside dx and dy;
 both follow the map's zoom and pan; in grid average, per row and column of cells (band_means, D125). At start and on
-View All the maps show the contacts' full height, centred on them, at the maps' own width (fit, D117). Each mean per
-row: Auto, or a range typed in the boxes just below it (D119); under them its range (max − min) over all rows, of its
-largest ramp and between two lines dragged by hand, each drawn on the graph when ticked (RangeLines, D127). Every
-mean per row and per column opens its frequency analysis in a window of its own (SpectrumButton, D173).
+View All the maps show the contacts' full height, centred on them, at the maps' own width (fit, D117); one above the
+other, the whole field. Each mean per row: Auto, or a range typed in the boxes just below it (D119); under them its
+range (max − min) over all rows, of its largest ramp and between two lines dragged by hand, each drawn on the graph
+when ticked (RangeLines, D127). Every mean per row and per column opens its frequency analysis in a window of its own
+(SpectrumButton, D173).
 Stripes (StripeSelector): the maps and profiles show the contacts of the stripes ticked; Areas (D190, the same
 drop-down, none ticked at start): of those, only the contacts in the areas ticked, which the user draws in the Areas
 window (areas_dialog.py, opened by the app). Copy profiles / Export
@@ -38,7 +40,8 @@ profiles CSV give both profiles as a table; Copy / Save image the whole figure, 
 (D116) or one graph (also in each graph's right-click menu and its Copy button, D120).
 
 ContactSizeTab (hidden unless turned on, D95): ROI width and Run measurement (the app measures in the background),
-then ContactSizeView: maps of the area, xCD and yCD of every contact (any of them side by side, showing the same area),
+then ContactSizeView: maps of the area, xCD and yCD of every contact (any of them side by side, or one above the other,
+D197, showing the same area),
 the SEM value or SEM − design, each with its own jet colour bar from the 1st to the 99th percentile and, as the L/S CD
 map, its mean per row on its right and, as in the Registration tab, its mean per column below it, hidden unless ticked
 (MarginalMap, D188, D189). Of a horizontal
@@ -1011,13 +1014,13 @@ class MarginalMap:
     y) and the mean per column below it (aligned with the map's x), in a GraphicsLayout at (row, col): the map
     takes (row, col), the row profile (row, col + 1), the column profile (row + 2, col); row + 1 is left for the
     controls below the row profile (RowRange). The profiles follow the map's zoom and pan. Positions in µm relative
-    to origin_nm."""
+    to origin_nm. row and col: where the map is now (a view may place the graphs again, D197)."""
     AXIS_PX = 64  # left axis width of the map and of the column profile, so that their x line up
 
     def __init__(self, layout: pg.GraphicsLayout, row: int, col: int, origin_nm, title: str, name: str, view_all):
         """name: what the map shows, for naming its graphs (e.g. "dx"); view_all(): the map's View All. A
         profile's View All fits its error axis only: the other one follows the map."""
-        self.name, self.col = name, col
+        self.name, self.row, self.col = name, row, col
         self.map = mask_plot(origin_nm, title, data_unit_nm=1000, view_box=FitViewBox(view_all))
         self.rows = pg.PlotItem(viewBox=FitViewBox(lambda: self.rows.vb.enableAutoRange(x=True)),
                                 axisItems={"left": style.MaskAxis("left", origin_nm[1], 1000)})
@@ -1444,12 +1447,14 @@ class StripeSelector(QtWidgets.QPushButton):
 
 
 class RegistrationView(QtWidgets.QWidget):
-    def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None, on_calibration=None):
+    def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None, on_calibration=None,
+                 stacked: bool = False):
         """edit_areas(): opens the Areas window (the app's; None: no Areas... button). on_calibration(calibration):
-        called when the other calibration is chosen in Calibration (D195; the app redoes it; None: no such chooser)."""
+        called when the other calibration is chosen in Calibration (D195; the app redoes it; None: no such chooser).
+        stacked: the maps one above the other (View > Maps one above the other, D197; set_stacked)."""
         super().__init__()
         r = result
-        self.result = r
+        self.result, self.stacked = r, stacked
         self.origin = np.round(r.design_nm.mean(axis=0), -3)  # whole µm
         distance, _ = cKDTree(r.design_nm).query(r.design_nm, k=2)
         self.pitch_nm = float(np.median(distance[:, 1]))
@@ -1490,6 +1495,7 @@ class RegistrationView(QtWidgets.QWidget):
         self.color_bar.sigLevelsChanged.connect(lambda *_: self.draw_maps())
         grid.addItem(self.color_bar, row=0, col=3 + 2 * len(self.components))
         self.panels = [self.arrow_panel] + [panel for panel, _, _ in self.maps]
+        self.side_by_side = [panel.col for panel in self.panels]  # each map's column side by side (place_graphs)
         link_views([panel.map for panel in self.panels])
         self.redraw = QtCore.QTimer(self, singleShot=True, interval=50)
         self.redraw.timeout.connect(self.draw_maps)
@@ -1575,14 +1581,15 @@ class RegistrationView(QtWidgets.QWidget):
         self.line_width.setToolTip("Width of the lines of the means per row and per column")
         self.line_width.valueChanged.connect(self.set_line_width)
         # Each mean per row has its error range in boxes just below it (D119), and under them its range three ways
-        # (D127), in a row of the figure left for them.
+        # (D127), in a row of the figure left for them: one below the maps side by side, one below each map stacked.
         self.row_ranges = [RowRange(panel.rows, self.figure) for panel in self.panels]
         self.range_lines = [RangeLines(panel.rows, self.figure, boxes)
                             for panel, boxes in zip(self.panels, self.row_ranges)]
-        room = QtWidgets.QGraphicsWidget()
-        room.setMinimumHeight(self.row_ranges[0].sizeHint().height() + self.range_lines[0].sizeHint().height() + 6)
-        room.setMaximumHeight(room.minimumHeight())
-        grid.addItem(room, row=1, col=0)
+        self.rooms = [QtWidgets.QGraphicsWidget() for _ in self.panels]
+        for room in self.rooms:
+            room.setMinimumHeight(self.row_ranges[0].sizeHint().height() + self.range_lines[0].sizeHint().height() + 6)
+            room.setMaximumHeight(room.minimumHeight())
+        grid.addItem(self.rooms[0], row=1, col=0)
         self.wiggle = QtWidgets.QDoubleSpinBox(decimals=2, minimum=0, maximum=1e3, singleStep=0.05, suffix=" nm",
                                                specialValueText="Auto", keyboardTracking=False)
         self.wiggle.setToolTip("Wiggles up to this height do not end a ramp of a mean per row (its range is under it, "
@@ -1645,6 +1652,8 @@ class RegistrationView(QtWidgets.QWidget):
         self.cell.valueChanged.connect(self.set_values)
         self.show_grid_lines(True)
         self.show_columns(False)
+        if stacked:
+            self.place_graphs()
         self.select_stripes()
 
     def select_stripes(self):
@@ -1797,14 +1806,57 @@ class RegistrationView(QtWidgets.QWidget):
         return self.position_um.min(axis=0) - half, self.position_um.max(axis=0) + half
 
     def fit(self):
-        """Every map shows the full height of the extent, centred on it in x, as wide as the map is: only y is
-        fitted (D117). The x range asked for is one pitch wide: with equal x and y scales the view box widens it to
-        the map, now and after any resize, so the fit holds and y never moves with the map's width."""
+        """Side by side, every map shows the full height of the extent, centred on it in x, as wide as the map is:
+        only y is fitted (D117). The x range asked for is one pitch wide: with equal x and y scales the view box
+        widens it to the map, now and after any resize, so the fit holds and y never moves with the map's width.
+        Stacked (D197), every map shows the whole extent: both ranges asked for, the view box widens one of them to
+        the map's shape, now and after any resize."""
         low, high = self.extent()
         centre, half = (low[0] + high[0]) / 2, self.pitch_nm / 2000
+        x_range = (low[0], high[0]) if self.stacked else (centre - half, centre + half)
         for panel in self.panels:
-            panel.map.vb.setRange(xRange=(centre - half, centre + half), yRange=(low[1], high[1]), padding=0)
+            panel.map.vb.setRange(xRange=x_range, yRange=(low[1], high[1]), padding=0)
         self.fitted = True
+
+    def set_stacked(self, on: bool):
+        """View > Maps one above the other (D197): the graphs placed again at once, nothing computed again; maps
+        fitted before are fitted for the new layout, a zoom or pan is kept."""
+        self.stacked = on
+        self.place_graphs()
+        if self.fitted:
+            self.fit()
+
+    def place_graphs(self):
+        """Side by side as built: the maps in row 0, each with its mean per row on its right, the dr colour bar
+        after the arrows and the dx and dy one after the last map; row 1 left for the range boxes, the means per
+        column in row 2 while ticked (D118). Stacked (D197): map k in row 2k across the figure, its mean per row on its
+        right, the dr colour bar beside the arrows and the dx and dy one beside the last map; in the row below, its
+        mean per column while ticked and, beside it under the mean per row, the room for the range boxes (a row of
+        their own under every map would leave the maps no height with the means per column shown). The same stretch
+        factors in both, so each map keeps its means as they are. The grid forgets the stretch and spacing of a row
+        or column once nothing is in it or after it, so they are set again here as built; the means per column's row
+        is not, as it had forgotten its own once they were hidden (an empty row given a stretch would take room)."""
+        grid = self.figure.ci.layout
+        while grid.count():  # every graph out of the grid, then back where this layout puts it
+            grid.removeAt(0)
+        for k, (panel, col) in enumerate(zip(self.panels, self.side_by_side)):
+            panel.row, panel.col = (2 * k, 0) if self.stacked else (0, col)
+            grid.addItem(panel.map, panel.row, panel.col)
+            grid.addItem(panel.rows, panel.row, panel.col + 1)
+            if self.columns_box.isChecked():
+                grid.addItem(panel.columns, self.columns_row(panel), panel.col)
+        grid.addItem(self.dr_bar, 0, 2)
+        grid.addItem(self.color_bar, self.panels[-1].row, 2 if self.stacked else 3 + 2 * len(self.components))
+        for k, room in enumerate(self.rooms):
+            used = self.stacked or k == 0
+            room.setVisible(used)
+            if used:
+                grid.addItem(room, *((2 * k + 1, 1) if self.stacked else (1, 0)))
+        for panel in self.panels:  # as MarginalMap's
+            grid.setRowStretchFactor(panel.row, 3)
+            grid.setColumnStretchFactor(panel.col, 4)
+            grid.setColumnStretchFactor(panel.col + 1, 1)
+        grid.setColumnSpacing(2, 24)  # as built: room between the dr colour bar's label and the dx map's axis
 
     def arrow_vectors(self) -> tuple[np.ndarray, np.ndarray]:
         """Arrow starts (µm, relative to the origin) and errors (nm): every contact, or every cell's mean at its
@@ -1825,10 +1877,15 @@ class RegistrationView(QtWidgets.QWidget):
         grid = self.figure.ci.layout
         for panel in self.panels:
             if on:
-                grid.addItem(panel.columns, 2, panel.col)
+                grid.addItem(panel.columns, self.columns_row(panel), panel.col)
             else:
                 grid.removeItem(panel.columns)
             panel.columns.setVisible(on)
+
+    def columns_row(self, panel: MarginalMap) -> int:
+        """The row of the figure of a map's mean per column: two below the map side by side, right below it stacked
+        (place_graphs)."""
+        return panel.row + (1 if self.stacked else 2)
 
     def draw_maps(self):
         for panel, image, component in self.maps:
@@ -1971,12 +2028,12 @@ NO_LS_CD = ("This run was saved before MaskReg measured L/S CDs: restart the ana
 
 
 class ContactSizeTab(QtWidgets.QWidget):
-    def __init__(self, result: ReleaseResult, use_opengl: bool = True, on_measure=None):
+    def __init__(self, result: ReleaseResult, use_opengl: bool = True, on_measure=None, stacked: bool = False):
         """The Contact size tab: ROI width, Run measurement, then the maps (ContactSizeView). on_measure(roi_width_nm)
         is called by Run measurement: the app measures in the background, then calls show_sizes. Sizes measured
-        before (result.contact_sizes) are shown at once."""
+        before (result.contact_sizes) are shown at once. stacked: the maps one above the other (D197; set_stacked)."""
         super().__init__()
-        self.result, self.use_opengl, self.view = result, use_opengl, None
+        self.result, self.use_opengl, self.view, self.stacked = result, use_opengl, None, stacked
         self.roi = QtWidgets.QDoubleSpinBox(decimals=1, maximum=1000.0, suffix=" nm")
         self.roi.setToolTip("xCD / yCD = mean of the chords, one per SEM pixel, in a band this wide through the "
                             "contact centre (0: the single chord through the centre)")
@@ -2015,7 +2072,15 @@ class ContactSizeTab(QtWidgets.QWidget):
 
     def show_sizes(self, sizes: ContactSizes):
         """Replace the maps (or the empty space) by those of sizes."""
-        self._show(ContactSizeView(self.result.design_nm, sizes, self.result.settings.row_gap_nm, self.use_opengl))
+        self._show(ContactSizeView(self.result.design_nm, sizes, self.result.settings.row_gap_nm, self.use_opengl,
+                                   self.stacked))
+
+    def set_stacked(self, on: bool):
+        """The Contact size maps side by side or one above the other (D197); the L/S CD tab has one map, across the
+        figure either way."""
+        self.stacked = on
+        if isinstance(self.view, ContactSizeView):
+            self.view.set_stacked(on)
 
     def _show(self, view: QtWidgets.QWidget):
         old = self.layout_.takeAt(1)
@@ -2028,13 +2093,14 @@ class ContactSizeTab(QtWidgets.QWidget):
 class ContactSizeView(QtWidgets.QWidget):
     COLUMNS = 3  # grid columns per quantity: the map, its mean per row, its colour bar
 
-    def __init__(self, design_nm: np.ndarray, sizes: ContactSizes, row_gap_nm: float = 10.0, use_opengl: bool = True):
+    def __init__(self, design_nm: np.ndarray, sizes: ContactSizes, row_gap_nm: float = 10.0, use_opengl: bool = True,
+                 stacked: bool = False):
         """design_nm: (N, 2) contact positions, mask nm; sizes: their area (nm²), xCD and yCD (nm) on the SEM and
         on the design, in the same rows; row_gap_nm: see group_rows (rows on the design y, columns on the design x).
         Per quantity a map with its mean per row on its right and its mean per column below it (hidden unless ticked,
-        D189), as the Registration tab's maps (D188)."""
+        D189), as the Registration tab's maps (D188). stacked: the maps one above the other (D197; set_stacked)."""
         super().__init__()
-        self.sizes, self.design_nm, self.row_gap_nm = sizes, design_nm, row_gap_nm
+        self.sizes, self.design_nm, self.row_gap_nm, self.stacked = sizes, design_nm, row_gap_nm, stacked
         self.origin = np.round(design_nm.mean(axis=0), -3)  # whole µm
         self.position_um = (design_nm - self.origin) / 1000
         distance, _ = cKDTree(design_nm).query(design_nm, k=2)
@@ -2063,6 +2129,9 @@ class ContactSizeView(QtWidgets.QWidget):
         self.in_layout = []  # the quantities shown (show_maps)
         self.placed = [item for panel, _, bar in self.maps for item in (panel.map, panel.rows, bar, panel.columns)]
         link_views([panel.map for panel, _, _ in self.maps])
+        self.fitted = True  # every contact in view (view_all) until the user zooms or pans a map (set_stacked)
+        for panel, _, _ in self.maps:
+            panel.map.vb.sigRangeChangedManually.connect(lambda *_: setattr(self, "fitted", False))
 
         self.show_boxes = []
         controls = QtWidgets.QHBoxLayout()
@@ -2115,6 +2184,16 @@ class ContactSizeView(QtWidgets.QWidget):
         for box, (panel, _, _) in zip(self.show_boxes, self.maps):
             if box.isChecked():
                 panel.map.vb.setRange(xRange=(low[0], high[0]), yRange=(low[1], high[1]))
+        self.fitted = True
+
+    def set_stacked(self, on: bool):
+        """View > Maps one above the other (D197): the maps placed again at once, nothing computed again; every
+        contact in view again unless the user zoomed or panned (then the area shown is kept)."""
+        self.stacked = on
+        self.show_maps()
+        if self.fitted:
+            self.figure.ci.layout.activate()  # the maps at their new size first: View All pads for it
+            self.view_all()
 
     def values(self, k: int) -> np.ndarray:
         """(N,) what map k shows: the SEM value, or SEM − design."""
@@ -2161,9 +2240,14 @@ class ContactSizeView(QtWidgets.QWidget):
         """Put the maps whose box is ticked side by side in the figure, each with its mean per row, its colour bar and,
         with Mean per column ticked, its mean per column (D189), at the centre and scale of a map shown before: its y
         range, x as wide as each map is. (Its area would not do: a map made narrower would zoom out to fit it, more at
-        every change.) The other graphs are taken out of the layout, which kept their room otherwise (D118)."""
+        every change.) Stacked (D197), map j in row 2j across the figure, its graphs placed as side by side (its mean
+        per column in the row right below it), showing the area asked of a map shown before (its target range: both
+        ranges, which the view box widens to each map's shape, so a whole field stays whole and nothing grows from
+        change to change). The other graphs are taken out of the layout, which kept their room otherwise (D118)."""
         visible = [panel.map for panel, _, _ in self.maps if panel.map.isVisible()]
-        (x0, x1), (y0, y1) = (visible[0] if visible else self.maps[0][0].map).vb.viewRange()
+        shown_before = (visible[0] if visible else self.maps[0][0].map).vb
+        (x0, x1), (y0, y1) = shown_before.viewRange()
+        asked = shown_before.targetRange()
         grid = self.figure.ci.layout
         for item in self.placed:
             grid.removeItem(item)
@@ -2172,26 +2256,30 @@ class ContactSizeView(QtWidgets.QWidget):
         self.placed = []
         for j, k in enumerate(self.in_layout):
             panel, _, bar = self.maps[k]
-            col = self.COLUMNS * j
-            places = [(panel.map, 0, col), (panel.rows, 0, col + 1), (bar, 0, col + 2)]
+            row, col = (2 * j, 0) if self.stacked else (0, self.COLUMNS * j)
+            places = [(panel.map, row, col), (panel.rows, row, col + 1), (bar, row, col + 2)]
             if self.columns_box.isChecked():
-                places.append((panel.columns, 2, col))
-            for item, row, column in places:
-                grid.addItem(item, row, column)
+                places.append((panel.columns, row + (1 if self.stacked else 2), col))
+            for item, place_row, column in places:
+                grid.addItem(item, place_row, column)
                 item.setVisible(True)
                 self.placed.append(item)
+        across = 1 if self.stacked else len(self.in_layout)  # maps in a row of the figure
         for column in range(self.COLUMNS * len(self.maps)):  # empty columns take no room
-            used = column < self.COLUMNS * len(self.in_layout)
+            used = column < self.COLUMNS * across
             grid.setColumnStretchFactor(column, (4, 1, 0)[column % self.COLUMNS] if used else 0)
         # More maps than the window holds widen the figure past it (as any figure too narrow for its graphs); with
         # fewer, it is fitted to the window again, which pyqtgraph does only on a resize.
         self.figure.ci.setGeometry(self.figure.range)
-        # The x range asked for is narrower than any map: with equal x and y scales the view box widens it to the map,
-        # now and once the layout has settled, so y holds (as the Registration tab's fit, D117).
-        centre = (x0 + x1) / 2
+        if self.stacked:  # the area asked of the map shown before (D197)
+            x_range, y_range = asked
+        else:
+            # The x range asked for is narrower than any map: with equal x and y scales the view box widens it to the
+            # map, now and once the layout has settled, so y holds (as the Registration tab's fit, D117).
+            centre = (x0 + x1) / 2
+            x_range, y_range = (centre - self.dot_um, centre + self.dot_um), (y0, y1)
         for k in self.in_layout:
-            self.maps[k][0].map.vb.setRange(xRange=(centre - self.dot_um, centre + self.dot_um), yRange=(y0, y1),
-                                            padding=0)
+            self.maps[k][0].map.vb.setRange(xRange=x_range, yRange=y_range, padding=0)
         self.redraw.start()
 
     def draw_maps(self):

@@ -311,6 +311,11 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.detail_action.setChecked(self.preferences.value("detailed_loading_log", "") == "true")  # off by default
         self.detail_action.toggled.connect(
             lambda on: self.preferences.setValue("detailed_loading_log", "true" if on else "false"))
+        # the Registration and Contact size maps one above the other (D197): the user's choice, never the data's
+        self.stack_action = view_menu.addAction("&Maps one above the other")
+        self.stack_action.setCheckable(True)
+        self.stack_action.setChecked(self.preferences.value("maps_stacked", "") == "true")  # side by side by default
+        self.stack_action.toggled.connect(self.set_stacked)
         help_menu = self.menuBar().addMenu("&Help")
         self.update_action = help_menu.addAction("Check for &updates...", lambda: self.check_for_update(quiet=False))
         self.update_action.setEnabled(update_source is not None)
@@ -730,8 +735,18 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.update_actions()
 
     def _add_size_tab(self, result, use_opengl: bool):
-        self.size_tab = ContactSizeTab(result, use_opengl, self.measure_sizes)
+        self.size_tab = ContactSizeTab(result, use_opengl, self.measure_sizes, self.stack_action.isChecked())
         self.tabs.addTab(self.size_tab, "L/S CD" if result.horizontal_ls else "Contact size")
+
+    def set_stacked(self, on: bool):
+        """View > Maps one above the other (remembered, D197): the maps of the tabs shown placed again at once, with
+        everything set on them kept; nothing is run or read again."""
+        self.preferences.setValue("maps_stacked", "true" if on else "false")
+        if self.result is None or self.failure is not None:  # a failed run has only its Stitching tab
+            return
+        self.registration_view.set_stacked(on)
+        if self.size_tab is not None:
+            self.size_tab.set_stacked(on)
 
     def set_gpu(self, on: bool):
         self.preferences.setValue("use_opengl", "true" if on else "false")
@@ -856,7 +871,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.tabs, self.size_tab = tabs, None
         if failure is None:
             self.registration_view = RegistrationView(result, use_opengl, self.edit_areas,
-                                                      lambda calibration: self.choose("calibration", calibration))
+                                                      lambda calibration: self.choose("calibration", calibration),
+                                                      self.stack_action.isChecked())
             tabs.addTab(self.registration_view, "Registration")
             if self.size_action.isChecked():
                 self._add_size_tab(result, use_opengl)
