@@ -37,6 +37,12 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   line, its contacts corrected by the nearest window. A serpentine measured from its left stripe keeps its stripes and
   its results; one measured from its right now numbers its stripes as measured, the rightmost first. Horizontal L/S
   is unchanged. Runs saved before open flagged as outdated (D192).
+- **No need to extract the contours again when a parameter is changed:** every image's extraction, outlines
+  included, is stored in `MaskReg_store` beside the run file as each image finishes. *Restart analysis* reads the
+  stored images and extracts only those whose extraction parameters or files changed; when only the moving window
+  changed, only the calibration is redone. A cancelled run keeps what it finished. *Analysis → Restart from the
+  images* extracts every image again. The log says how many images were read and extracted, and where the store is
+  and how large. Horizontal L/S does not use the store yet. The numbers are the same as without it (D193).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

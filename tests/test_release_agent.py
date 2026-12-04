@@ -80,7 +80,7 @@ def test_a_run_that_stops_after_the_stitching_prints_what_it_found_and_saves_not
     partial = result_with_failures(tmp_path / "data")
     partial.moving = None
 
-    def fail(*arguments):
+    def fail(*arguments, **options):  # options: the store (D193)
         raise AnalysisFailed("Only 0 measured contact(s)", partial, {5: "not stitched"})
     monkeypatch.setattr(agent, "analyse_folder", fail)
 

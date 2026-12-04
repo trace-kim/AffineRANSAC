@@ -1975,7 +1975,7 @@ def test_the_detailed_tile_loading_log_is_off_until_turned_on_and_remembered(tmp
 
     window.detail_action.setChecked(True)
     assert MaskRegWindow(window.preferences, cache_dir=str(tmp_path / "user cache")).detail_action.isChecked()  # kept
-    window.restart()
+    window.restart(from_images=True)  # every tile extracted again, not read from the store (D193)
     wait(window)
     text = window.log_view.toPlainText()
     assert "Loading in detail: the longest wait" in text and "sample tile" in text and "(worker " in text
@@ -2002,7 +2002,7 @@ def test_high_performance_mode_is_off_until_turned_on_warns_and_keeps_the_worker
     window.open_folder(str(tmp_path))
     wait(window)
     kept = window.helpers
-    window.restart()
+    window.restart(from_images=True)  # every tile extracted again, not read from the store (D193)
     wait(window)
     assert kept is not None and window.helpers is kept
     text = window.log_view.toPlainText()
@@ -2033,12 +2033,12 @@ def test_high_performance_mode_replaces_kept_workers_that_stopped_working_and_en
     worker = int(re.search(r"worker (\d+) created", window.log_view.toPlainText()).group(1))
     os.kill(worker, signal.SIGTERM)  # that worker process ended at once, as by Task Manager's End task
 
-    window.restart()
+    window.restart(from_images=True)  # every tile extracted again, not read from the store (D193)
     wait(window)
     assert len(failed) == 1 and window.helpers is None
     assert "!! The kept worker processes stopped working: the next run starts new ones" in \
         window.log_view.toPlainText()
-    window.restart()
+    window.restart(from_images=True)
     wait(window)
     assert len(failed) == 1 and window.helpers is not None
     kept = window.helpers

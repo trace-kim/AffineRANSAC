@@ -8,7 +8,9 @@ saved before loads with None (not known); and the in-image map of a run that rem
 loads with None (not removed); and the CDs of a horizontal L/S run (D182): a file without them loads with None;
 and the areas the user drew (D190), in the info: a file without them loads with none; and the stripes' directions
 and every tile's group of stripes side by side (D192), with the moving windows' directions, groups and skipped
-windows: a file without them loads with none (every stripe and window along y).
+windows: a file without them loads with none (every stripe and window along y); and what the calibration takes (D193:
+the observations and which of them each contact merges), so that a change of the calibration's parameters redoes the
+calibration alone: a file without them loads with None (such a run restarts from the store).
 The tiles kept to measure them are not saved (the images are large).
 
 Where: CACHE_NAME in the data folder; if that cannot be written (read-only share), the same file under the
@@ -25,7 +27,6 @@ another ANALYSIS is shown, and the window flags it.
 """
 
 import contextlib
-import hashlib
 import json
 import os
 import time
@@ -39,9 +40,10 @@ from affine_ransac import __version__
 from affine_ransac.analysis import ContactSizes, saved_settings
 from affine_ransac.fitting.moving_window import MovingWindowResult
 from affine_ransac.intrafield import IntrafieldMap
-from affine_ransac.release.analysis import ReleaseResult
+from affine_ransac.release.analysis import Observations, ReleaseResult
 from affine_ransac.release.areas import areas_from_list, areas_to_list
 from affine_ransac.release.horizontal_ls import LineSpaceCD
+from affine_ransac.release.store import folder_key
 from affine_ransac.results_file import _get_fields, _get_parts, _get_stitch, _put_fields, _put_parts, _put_stitch
 
 CACHE_NAME = "MaskReg_analysis.npz"
@@ -63,8 +65,7 @@ def made_by(version: str) -> str:
 
 def cache_paths(folder, user_cache_dir) -> list[Path]:
     """Where the cache of `folder` is looked for and written, in that order."""
-    key = hashlib.sha1(str(Path(folder).resolve()).lower().encode()).hexdigest()[:16]
-    return [Path(folder) / CACHE_NAME, Path(user_cache_dir) / f"{key}_{CACHE_NAME}"]
+    return [Path(folder) / CACHE_NAME, Path(user_cache_dir) / f"{folder_key(folder)}_{CACHE_NAME}"]
 
 
 def run_arrays(result: ReleaseResult) -> dict:
@@ -90,6 +91,9 @@ def run_arrays(result: ReleaseResult) -> dict:
         arrays["contact_sizes/roi_width_nm"] = np.asarray(result.contact_sizes.roi_width_nm)
     if result.line_space_cd is not None:  # optional: a horizontal L/S run since D182
         _put_fields(arrays, "line_space_cd", result.line_space_cd)
+    if result.observations is not None:  # optional (D193): what the calibration takes, to redo it alone
+        _put_fields(arrays, "observations", result.observations)
+        _put_parts(arrays, "members", result.members, np.empty(0, dtype=np.int64))
     info = {"format": FORMAT, "version": result.version, "analysis": result.analysis,
             "saved": time.strftime("%Y-%m-%d %H:%M"), "folder": result.folder, "kind": result.kind,
             "settings": asdict(result.settings), "tile_ids": result.tile_ids, "image_paths": result.image_paths,
@@ -192,5 +196,8 @@ def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:
                            else None),
             areas=areas_from_list(info.get("areas", [])),
             stripe_direction=arrays["stripe_direction"] if "stripe_direction" in arrays else np.zeros((0, 2)),
-            group=arrays["group"] if "group" in arrays else np.zeros(0, dtype=np.int64))
+            group=arrays["group"] if "group" in arrays else np.zeros(0, dtype=np.int64),
+            observations=(_get_fields(arrays, "observations", Observations) if "observations/tile" in arrays
+                          else None),
+            members=_get_parts(arrays, "members") if "members/lengths" in arrays else None)
     return result, info["saved"]

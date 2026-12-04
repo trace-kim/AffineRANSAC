@@ -9,7 +9,10 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
   shown at once; otherwise the folder is analysed (release/analysis.py) with the current parameters and the
   result saved there. File > Open recent: the last folders whose result was shown, opened the same way.
 - Analysis > Restart analysis: analyse the open folder again (current parameters) and save the new result; the old
-  one is kept as a backup (the last 5, cache.py).
+  one is kept as a backup (the last 5, cache.py). Every image run keeps each image's extraction in a store beside the
+  run file (store.py, D193): a restart extracts only the images whose extraction would change, and if only the
+  calibration's parameters changed, only the calibration of the run shown is redone. Analysis > Restart from the
+  images extracts every image again and stores it anew.
 - A run that stops after the stitching (too few measured contacts, release.analysis.AnalysisFailed) shows what it
   found on the Stitching tab alone: the tiles, their centres, the SEM images and design on request, and the tiles
   not measured with the reason. Nothing is saved; change the parameters and restart.
@@ -55,8 +58,8 @@ from affine_ransac.app import folder_kind, image_records
 from affine_ransac.release import ftp as remote
 from affine_ransac.release import style
 from affine_ransac.release.analysis import (ANALYSIS, DEFAULTS, PARAMETERS, AnalysisFailed, analyse_folder,
-                                           measure_contact_sizes, read_contours, read_design_images,
-                                           read_display_images)
+                                           calibration_only, measure_contact_sizes, read_contours,
+                                           read_design_images, read_display_images, recalibrated)
 from affine_ransac.release.areas_dialog import AreasDialog
 from affine_ransac.release.cache import FORMAT, load_cache, made_by, save_cache
 from affine_ransac.release.config import config_path, download_root, read_ftp_config
@@ -65,6 +68,7 @@ from affine_ransac.release.folders_dialog import FoldersDialog
 from affine_ransac.release.ftp_dialog import FtpDialog
 from affine_ransac.release.log_view import LogView
 from affine_ransac.release.parameters_dialog import USER_PARAMETERS, ParametersDialog
+from affine_ransac.release.store import store_for
 from affine_ransac.release.update import UPDATE_INI, download_setup, find_update, installed_source, run_setup
 from affine_ransac.release.views import ContactSizeTab, RegistrationView, StitchingView
 
@@ -255,7 +259,10 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction("&Quit", self.close)
         analysis_menu = self.menuBar().addMenu("&Analysis")
-        self._action(analysis_menu, "restart", "&Restart analysis", "F5", self.restart)
+        self._action(analysis_menu, "restart", "&Restart analysis", "F5", lambda: self.restart())
+        # the store ignored and overwritten: every image extracted again (D193)
+        self._action(analysis_menu, "restart_images", "Restart from the &images", "",
+                     lambda: self.restart(from_images=True))
         analysis_menu.addSeparator()
         self._action(analysis_menu, "parameters", "&Parameters...", "Ctrl+P", self.edit_parameters)
         self._action(analysis_menu, "contours", "&Contour diagnosis...", "Ctrl+D", self.diagnose_contours)
@@ -380,7 +387,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.preferences.setValue("last_folder", str(folder))
             if count:
                 self.folder = str(folder)
-                self.restart()
+                self.restart(files_changed=True)
             else:
                 self.open_folder(str(folder))
         self.run(f"Downloading {remote_path}", work, downloaded)
@@ -415,17 +422,46 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 f"kept as a backup.") == QtWidgets.QMessageBox.StandardButton.Yes:
             self.restart()
 
-    def restart(self):
+    def restart(self, from_images: bool = False, files_changed: bool = False):
+        """Analyse the open folder again with the current parameters (D193): if only the calibration's differ from
+        those of the run shown, only its calibration is redone; else the images are read from the store where stored
+        (from_images: Analysis > Restart from the images, every image extracted again and stored anew). files_changed:
+        files were added or changed (a download), so the run shown is not reused."""
         folder, settings, keep_tiles = self.folder, self.settings(), self.size_action.isChecked()
         detailed, pool = self.detail_action.isChecked(), self.kept_helpers()
+        shown = self.result if self.result is not None and self.result.folder == str(folder) else None
+        if (not from_images and not files_changed and shown is not None and self.failure is None
+                and calibration_only(shown, settings)):
+            self.log(f"=== Redoing the calibration of {folder}")
+            self.run(f"Calibrating {Path(folder).name}",
+                     lambda log, progress: self._recalibrate_and_save(shown, settings, log, progress),
+                     self.show_recalibrated)
+            return
         # the areas drawn (D190) are in mask coordinates: the new run of the same folder keeps them
-        areas = self.result.areas if self.result is not None and self.result.folder == str(folder) else []
-        self.log(f"=== Restarting the analysis of {folder}")
+        areas = shown.areas if shown is not None else []
+        self.log(f"=== Restarting the analysis of {folder}" + (" from the images" if from_images else ""))
         self._release_tiles()
         self.run(f"Analysing {Path(folder).name}",
                  lambda log, progress: self._analyse_and_save(folder, settings, keep_tiles, log, progress, detailed,
-                                                              pool, areas),
+                                                              pool, areas, from_images),
                  self.show_new_result)
+
+    def _recalibrate_and_save(self, shown, settings, log, progress):
+        """The run shown calibrated again with the new calibration parameters (release.analysis.recalibrated; in the
+        background thread), saved as a new run (the run it replaces kept as a backup); a failed save is only logged."""
+        result = recalibrated(shown, settings, log, progress)
+        progress(1.0, "Saving the result")
+        try:
+            log(f"Result saved: {save_cache(result, self.cache_dir, log=log)}")
+        except OSError as error:
+            log(f"!! {error}")
+        return result
+
+    def show_recalibrated(self, result):
+        """Show a run whose calibration alone was redone: the SEM images, design and contours loaded stay, being those
+        of the same tiles and stitching."""
+        self.show_result(result)
+        self.remember_folder(result.folder)
 
     def _release_tiles(self):
         """Let go of the tiles the shown result keeps before another run loads its own: both at once could exhaust
@@ -433,15 +469,23 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         if self.result is not None:
             self.result.tiles = None
 
-    def _analyse_and_save(self, folder, settings, keep_tiles, log, progress, detailed=False, pool=None, areas=()):
+    def _analyse_and_save(self, folder, settings, keep_tiles, log, progress, detailed=False, pool=None, areas=(),
+                          from_images=False):
         """Analyse the folder (in the background thread) and save the result; a failed save is only logged.
         keep_tiles: an image folder's result keeps its tiles, to measure the contact sizes on; detailed: the tile
         loading logs every tile, worker and wait (View > Detailed tile-loading log); pool: the kept worker processes
-        (high-performance mode), None: the run starts its own; areas: those of the run it replaces (D190)."""
+        (high-performance mode), None: the run starts its own; areas: those of the run it replaces (D190). An image
+        folder's run uses the store of its extractions (D193; from_images: not read, every image stored anew), whose
+        place and size are logged last."""
         kind = folder_kind(Path(folder))
         log(f"Analysing a {kind} folder with MaskReg {__version__} (analysis {ANALYSIS})")
         records = image_records(folder) if kind == "images" else None
-        result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool)
+        store = store_for(folder, self.cache_dir, log, read=not from_images) if kind == "images" else None
+        try:
+            result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool, store)
+        finally:  # a run cancelled or failed has stored what it finished
+            if store is not None:
+                log(store.summary())
         result.areas = list(areas)
         progress(1.0, "Saving the result")
         try:
@@ -484,10 +528,13 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.run("Loading the design", lambda log, progress: read_design_images(result, progress), self.show_design)
 
     def load_contours(self):
-        result = self.result
+        """The contours of the run shown: from the store where stored with the run's key (D193), else detected again."""
+        result, cache_dir = self.result, self.cache_dir
         self.log(f"=== Loading the contours of {len(result.image_paths)} SEM images")
         pool = self.kept_helpers()
-        self.run("Loading contours", lambda log, progress: read_contours(result, progress, log, pool),
+        self.run("Loading contours",
+                 lambda log, progress: read_contours(result, progress, log, pool,
+                                                     store_for(result.folder, cache_dir, log)),
                  self.show_contours)
 
     def show_contours(self, contours):
@@ -761,6 +808,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.recent_menu.menuAction().setEnabled(not self.busy)
         self.actions["ftp"].setEnabled(not self.busy)
         self.actions["restart"].setEnabled(not self.busy and self.folder is not None)
+        self.actions["restart_images"].setEnabled(not self.busy and self.folder is not None)
         self.actions["parameters"].setEnabled(not self.busy)
         self.actions["contours"].setEnabled(not self.busy)
         self.size_action.setEnabled(not self.busy)

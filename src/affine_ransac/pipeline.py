@@ -157,7 +157,7 @@ def outlines_inside_frame(outlines: list[np.ndarray], fov_nm) -> list[np.ndarray
 
 @dataclass
 class TileResult:
-    image: np.ndarray           # uint8, as loaded
+    image: np.ndarray | None    # uint8, as loaded; None: read from MaskReg's store without its pixels (D193)
     center_nm: np.ndarray       # (2,) nominal mask position of the image centre, nm
     fov_nm: np.ndarray          # (2,) field of view (width, height), nm
     pixel_size_nm: float
@@ -171,11 +171,17 @@ class TileResult:
     # Mask position of the .oas file's (0, 0) when it is not center_nm: a realigned tile (realign.realign_tiles),
     # whose design contacts come from all files, not from its own (only drawn, never measured).
     oas_center_nm: np.ndarray | None = None
+    stored_shape: tuple[int, int] | None = None  # (rows, columns) of an image read from the store without its pixels
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        """(rows, columns) of the image, with or without its pixels."""
+        return self.image.shape if self.image is not None else self.stored_shape
 
     def sem_points_nm(self, refined: bool = True) -> np.ndarray:
         """SEM contact centres in mask nm at the nominal placement."""
         found = self.refined if refined else self.otsu
-        return pixel_to_tile_nm(found.centers, self.image.shape, self.pixel_size_nm) + self.center_nm
+        return pixel_to_tile_nm(found.centers, self.shape, self.pixel_size_nm) + self.center_nm
 
     def design_points_nm(self) -> np.ndarray:
         """Design contact centres in mask nm (tile-local + nominal centre; the design never moves)."""
@@ -188,8 +194,8 @@ class TileResult:
         .oas (design_outlines; none without one). geometry.polygon.contact_sizes: chords through the
         centre, averaged over a band roi_width_nm wide, one chord per SEM pixel."""
         found = self.refined if refined else self.otsu
-        outlines = [pixel_to_tile_nm(c, self.image.shape, self.pixel_size_nm) for c in found.contours]
-        centers = pixel_to_tile_nm(found.centers, self.image.shape, self.pixel_size_nm)
+        outlines = [pixel_to_tile_nm(c, self.shape, self.pixel_size_nm) for c in found.contours]
+        centers = pixel_to_tile_nm(found.centers, self.shape, self.pixel_size_nm)
         sem = contact_sizes(outlines, centers, roi_width_nm, self.pixel_size_nm)
         if self.oas_path is None or self.oas_center_nm is not None or len(self.design.centers) == 0:
             return sem, np.full((len(self.design.centers), 3), np.nan)
@@ -1035,9 +1041,15 @@ def stripe_groups(stripe: np.ndarray, direction: np.ndarray, overlaps) -> tuple[
                 if group[s] < 0:
                     group[s] = found
                     todo.extend(np.flatnonzero(linked[s] & (group < 0)))
-    tiles = np.bincount(stripe, minlength=n)
+    return group, group_directions(group, stripe, direction)
+
+
+def group_directions(group: np.ndarray, stripe: np.ndarray, direction: np.ndarray) -> np.ndarray:
+    """(n_groups, 2) the direction of each group of stripes side by side (group: per stripe, stripe_groups): that of
+    its stripe with the most tiles, the first of them on a tie. stripe: per tile; direction: per stripe."""
+    tiles = np.bincount(stripe, minlength=len(direction))
     longest = [np.flatnonzero(group == g)[np.argmax(tiles[group == g])] for g in range(group.max() + 1)]
-    return group, direction[longest]
+    return direction[longest]
 
 
 def stripe_boxes(centers: np.ndarray, fovs: np.ndarray, stripe: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

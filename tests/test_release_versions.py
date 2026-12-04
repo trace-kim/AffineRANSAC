@@ -1,6 +1,6 @@
 """The rules for MaskReg's versions and run files (docs/SPEC.md, "Versions and run files", D99).
 
-The first two tests stop a change that would break the rules silently:
+The first three tests stop a change that would break the rules silently:
 - RESULTS: what the release computes on the synthetic folders, per ANALYSIS number (release/analysis.py). If a change
   moves these numbers, the same folder now gives other results: raise ANALYSIS by one, record the new numbers under
   it (print them with  pytest tests/test_release_versions.py -k results -s), add a CHANGELOG.md line. Never edit the
@@ -8,6 +8,10 @@ The first two tests stop a change that would break the rules silently:
 - LAYOUT: what a run file holds, per FORMAT (release/cache.py). If a change alters it and a file saved before can no
   longer be read, raise FORMAT and record the new layout under it; if old files still load (the new entry is
   optional, with a default), add it to the current layout. Either way, add a CHANGELOG.md line.
+- EXTRACTIONS: what an image's extraction gives on the synthetic image folder, per EXTRACTION number (release/store.py,
+  D193). If a change moves these numbers, the images stored before would no longer be what a run extracts: raise
+  EXTRACTION by one (and ANALYSIS: the same folder gives other results), record the new numbers under it (print them
+  with  pytest tests/test_release_versions.py -k extraction -s), add a CHANGELOG.md line.
 """
 
 import json
@@ -23,9 +27,12 @@ import pytest
 from pyqtgraph.Qt import QtWidgets
 
 from affine_ransac import __version__
-from affine_ransac.release.analysis import ANALYSIS, DEFAULTS, analyse_folder
+from affine_ransac.analysis import any_shape_options, tile_options
+from affine_ransac.pipeline import process_tile
+from affine_ransac.release.analysis import ANALYSIS, DEFAULTS, _edge_tile, analyse_folder
 from affine_ransac.release.cache import (BACKUPS, CACHE_NAME, FORMAT, NewerRunFile, load_cache, made_by,
                                          save_cache)
+from affine_ransac.release.store import EXTRACTION
 from test_analysis import write_contour_folder, write_image_folder
 from test_pipeline import ERRORS, FOV, LATTICE, NOMINAL, SIZE, render_tile
 from test_release import make_window, wait
@@ -118,11 +125,15 @@ STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia
           "pairs/residuals/lengths", "pairs/rotation", "pairs/shift", "rejected/box", "rejected/counts",
           "rejected/failed", "rejected/ij"]
 LAYOUT = {
-    # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped
+    # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped; D193 the
+    # optional observations/* and members/* (what the calibration takes, to redo it alone)
     3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "group", "info",
+                          "members/data", "members/lengths",
                           "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/models",
                           "moving/references", "moving/residuals", "moving/skipped",
-                          "moving/stripe", "moving/window", "oas_centers", "sem_nm", "sem_points/data", "sem_points/lengths", "sizes",
+                          "moving/stripe", "moving/window", "oas_centers",
+                          "observations/design_nm", "observations/sem_nm", "observations/tile",
+                          "sem_nm", "sem_points/data", "sem_points/lengths", "sizes",
                           "slipped", "stripe", "stripe_direction"] + [f"stitch/{name}" for name in STITCH] + [f"design_stitch/{name}" for name in STITCH]),
         "info": ["analysis", "areas", "folder", "format", "image_paths", "kind", "log", "oas_paths", "saved",
                  "settings", "tile_ids", "version"]},
@@ -181,6 +192,42 @@ def test_a_run_file_holds_the_layout_recorded_for_its_format(tmp_path):
         "The run file's layout changed. If a file saved before can no longer be read, raise FORMAT "
         "(release/cache.py) and record this layout under it; if old files still load, add the change to the current "
         "layout. Either way, add a CHANGELOG.md line")
+
+
+# Per EXTRACTION: per tile of the synthetic image folder (PNG; contacts, release defaults with Otsu) [detected
+# contacts, refined contacts, outline points detected, refined, sum of the refined centres x, y (px), design contacts];
+# then the contours of tile 0 (pattern contours) [edge points, closed, open contours, sum of the edge points x, y (nm)].
+EXTRACTIONS = {
+    1: [49, 49, 3626, 3626, 12479.390951053, 12492.876509778, 49,
+        56, 56, 4032, 4032, 14430.681072598, 13809.646917058, 56,
+        56, 56, 4032, 4032, 13692.055952248, 14369.417045397, 56,
+        64, 64, 4608, 4608, 15577.254944879, 15577.110620753, 64,
+        4672, 49, 32, 5594.728671963, -2439.957154618]}
+
+
+def extraction_fingerprint(folder) -> list[float]:
+    records = write_lossless_image_folder(folder)
+    s = replace(DEFAULTS, layer=1, datatype=0, detection="otsu")
+    found = []
+    for r in records:
+        tile = process_tile(r.image_path, r.oas_path, (r.center_x_nm, r.center_y_nm), (r.fov_x_nm, r.fov_y_nm),
+                            (s.layer, s.datatype), **tile_options(s))
+        found += [len(tile.otsu.centers), len(tile.refined.centers), sum(len(c) for c in tile.otsu.contours),
+                  sum(len(c) for c in tile.refined.contours), *tile.refined.centers.sum(axis=0),
+                  len(tile.design.centers)]
+    points, closed, opened, _ = _edge_tile(str(records[0].image_path), (records[0].fov_x_nm, records[0].fov_y_nm),
+                                           any_shape_options(s))
+    return found + [len(points.xy), closed, opened, *points.xy.sum(axis=0)]
+
+
+def test_the_extraction_is_that_recorded_for_its_extraction_number(tmp_path):
+    found = extraction_fingerprint(tmp_path)
+    print([round(float(v), 9) for v in found])
+    assert EXTRACTION in EXTRACTIONS, f"record the extraction of EXTRACTION {EXTRACTION} in EXTRACTIONS"
+    assert found == pytest.approx(EXTRACTIONS[EXTRACTION], abs=1e-6), (
+        f"The extraction changed, so the images stored before are not what a run now extracts. If that is intended, "
+        f"raise EXTRACTION (release/store.py) to {EXTRACTION + 1} and ANALYSIS (release/analysis.py), record these "
+        f"numbers under the new EXTRACTION and add a CHANGELOG.md line")
 
 
 def rewrite_info(path, **changes):

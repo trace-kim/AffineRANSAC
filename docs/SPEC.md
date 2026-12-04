@@ -1517,7 +1517,39 @@ worker processes that load the tiles (`analysis.helper_pool`) from the first run
 contours*, until MaskReg closes (`closeEvent`) or the mode is turned off (`MaskRegWindow.stop_helpers`); it can be
 changed only between runs. A run that finds the kept workers broken (`BrokenProcessPool`: one of them ended) fails,
 the kept set is dropped with a `!!` line, and the next run starts new ones.
-*Analysis → Restart analysis* (F5) analyses the open folder again. **A failed run (D102):** a
+*Analysis → Restart analysis* (F5) analyses the open folder again, redoing only what the changed parameters touch
+(D193): an image folder reads every image stored in its store (below) with the key of what its extraction would be
+sent, and extracts only the others; when, of the parameters of the folder's kind (`PARAMETERS`), only the
+calibration's (`release/analysis.CALIBRATION`: `moving_window_um`, `moving_step_um`, `moving_window_per_stripe`)
+differ from those of the run shown, only its calibration is redone (`calibration_only`, `recalibrated`): on the run's
+own merged contacts and observations, nothing read, extracted or stitched again, the SEM images, design and contours
+loaded staying; the log says what was reused and what was redone. Calibration-only needs a complete run of this
+`ANALYSIS` holding what the calibration takes (`ReleaseResult.observations`, `.members`; optional `observations/*` and
+`members/*` arrays of the run file, so `FORMAT` 3 stays; a file saved before has none and restarts as a whole run);
+a failed run, a download into the folder (files added or changed) and *Restart from the images* always run in
+full. Both paths call the same calibration (`release/analysis.calibrated`), so they give the same numbers. *Analysis →
+Restart from the images* runs in full without reading the store: every image is extracted again and stored anew.
+**The store (D193, `release/store.py`).** Every image run keeps each image's extraction in `MaskReg_store/` beside
+the run file, one file `<image file name>.npz` per image (plain arrays and a JSON `info`, `allow_pickle=False`, written
+as `<name>.<pid>.part` and renamed when complete), or, if the data folder cannot be written (a probe file), in
+`<user cache>/<folder key>_MaskReg_store`; neither: logged `!!`, every image extracted, nothing stored. Contacts
+(`load_image_tiles`): the detected and refined centres, areas and outlines (all points in one array with each
+outline's start), thresholds, contacts left out, the matched design contacts and shift, the pixel size, the step
+times and the image's size, not its pixels; contours (`stitch_by_contours`): the edge points, normals and counts. The
+**key** (`store.extraction_key`): a hash of the kind, `store.EXTRACTION`, each file the worker is sent by name, size and
+modification time (the image and, for contacts, its `.oas`) and the plain values it is sent besides (centre, field,
+layer; `analysis.tile_options` or `any_shape_options`); numbers compared as floats; no hand-kept list of the
+parameters. A stored file whose key differs is not stored for this run (extracted and overwritten); one that cannot be
+read (damaged, another layout) is extracted again with one `!!` line naming it; a write that fails is logged `!!`
+once and the run goes on without storing. Each image is written by the worker that extracted it as soon as it is done,
+so a cancelled run keeps what it finished and the next run goes on from there. A tile read from the store holds no
+pixels (`TileResult.image` None, `stored_shape`) and reads its outlines from its file only when asked
+(`store.StoredOutlines`, checking the key: changed since → `StoreError`, "restart the analysis"), so a run of
+thousands of stored images does not hold every outline. The log of a run: `Images: N read from the store, M extracted`
+and, last, `Store: <folder>, N image(s), X MiB`. *Load contours* reads the outlines of tiles stored with the run's key
+(not those of a realigned run, whose centres moved) and detects the others again. Horizontal L/S does not use the
+store (its extraction is sent the whole `Settings`, so a key from it would change with every parameter; logged). The
+store is never deleted by MaskReg; deleting the folder only makes the next run extract every image. **A failed run (D102):** a
 run that stops after the stitching because fewer than 3 contacts were measured raises `release/analysis.AnalysisFailed`,
 which carries what was found (the `ReleaseResult` without contacts, `moving` None; never saved) and why each tile was
 not measured (`DesignErrors.skipped`); the window then shows that result's Stitching tab alone (no Registration or
@@ -1535,7 +1567,7 @@ run moves the run it replaces into `MaskReg_backups/` next to it (`cache.back_up
 `<file name>_<YYYYMMDD-HHMMSS>.npz` after when that run was saved (a second already taken: the next free one), and
 only the newest `KEEP_BACKUPS` = 5 are kept; saving the same run again (its contact sizes added) makes no backup
 (`save_cache(backup=False)`). The file is written as `<name>.part` and renamed when complete, so a failed save leaves
-the previous run in place. **Versions and run files (D99).** Three numbers, each with one rule:
+the previous run in place. **Versions and run files (D99).** Four numbers, each with one rule:
 - `affine_ransac.__version__` (MAJOR.MINOR.PATCH; `pyproject.toml` reads it), the version of MaskReg (and the
   package). Raised only when a version is released, as a git tag `vX.Y.Z` (README, *Releasing MaskReg*): MAJOR if
   `FORMAT` went up since the last release (saved runs of older versions are analysed again when opened), MINOR if
@@ -1543,6 +1575,8 @@ the previous run in place. **Versions and run files (D99).** Three numbers, each
   last released number; `CHANGELOG.md` collects the changes under *Unreleased*.
 - `release/cache.FORMAT`: raised when a run file saved before can no longer be read.
 - `release/analysis.ANALYSIS`: raised when the same folder and parameters would give other numbers.
+- `release/store.EXTRACTION` (D193): raised when what an image's extraction gives changes (a change that raises it
+  raises `ANALYSIS` as well); it is part of every store key, so the images stored before are extracted again.
 
 Every run file holds the `version` and `analysis` of the MaskReg that made it (`ReleaseResult.version`, `.analysis`;
 files saved before D99: "" and 0, shown as "MaskReg before 1.0.0"). **Checks on opening** (`cache.load_cache`,
@@ -1571,7 +1605,8 @@ MaskReg's default parameters (`DEFAULTS`, not the ones the user saved in the Par
 with `--set`; only the names of the Parameters dialog are taken (`PARAMETERS[kind]`), `true` / `false` for the on-off
 ones. The run is saved as a run file of its own (`cache.run_arrays`, `cache.write_run`: the same `FORMAT`), by
 default `maskreg_runs/<folder name>_<YYYYMMDD-HHMMSS>.npz` under the current folder, **never as the folder's saved
-run or its backups**: those stay the user's. Standard output is one JSON object, the review; the log and the
+run or its backups**: those stay the user's. An image folder's run reads and fills the folder's store (D193) as
+MaskReg's runs do, in the data folder only (none there: nothing stored). Standard output is one JSON object, the review; the log and the
 progress (a line per tenth) go to standard error. `review` prints the same for a run file saved before. The review
 (`agent.review`; names per finding capped at `MAX_LISTED` = 20, the count always given; errors in nm):
 
@@ -1594,9 +1629,11 @@ nothing, as in MaskReg.
 RMS and maximum, the first contact's residual, the summed stitching corrections) of the synthetic contour folder
 (release defaults, and a 3 µm window so that the window moves) and of the synthetic image folder (tiles saved as PNG,
 since JPEG encoders differ between OpenCV builds; Otsu); `LAYOUT` holds, per `FORMAT`, the arrays and info keys of a
-run file. A change that moves either fails, saying which number to raise. Limit: synthetic folders only, so a change
+run file; `EXTRACTIONS` holds, per `EXTRACTION`, a fingerprint of each image's extraction (contact counts, outline
+points, centre sums, design contacts; the edge points of one image as pattern contours) of the synthetic image folder.
+A change that moves any fails, saying which number to raise. Limit: synthetic folders only, so a change
 that shows only on real data or with a setting off by default (e.g. `realign`) is judged by whoever makes it.
-*Help → About* shows the three numbers; the log of every run names the version. **Packaging (D100):** MaskReg is
+*Help → About* shows the version, `FORMAT` and `ANALYSIS`; the log of every run names the version. **Packaging (D100):** MaskReg is
 handed out as a program of its own, Python included: PyInstaller, one folder (`packaging/MaskReg.spec` →
 `dist/MaskReg/MaskReg.exe`, no console window; entry `packaging/maskreg.py`), wrapped in an Inno Setup installer
 (`packaging/MaskReg.iss` → `dist/MaskReg-setup-<version>.exe`; per user, no admin rights, into
@@ -1724,7 +1761,8 @@ which the KLayout merge ~28 ms, vertex copy ~8 ms, the chord arithmetic ~1–2 m
 **Release: Contact size tab (D95).** Hidden unless *View → Contact size tab* is ticked (remembered in the
 preferences). While it is on, an image run keeps what measuring needs in memory
 (`release/analysis.analyse_folder(keep_tiles=True)` → `ReleaseResult.tiles`, a `LoadedTiles`: the loaded tiles
-with their images, their observations and the merged contacts; never saved); hiding the tab, opening a folder or
+with their images, their observations and the merged contacts; never saved; tiles read from the store, D193, without
+their pixels, their outlines read from the store when measuring); hiding the tab, opening a folder or
 restarting the analysis lets them go first. *Run measurement* (ROI width, as in the research tab) runs
 `release/analysis.measure_contact_sizes` → `analysis.merged_contact_sizes` (shared with the research app's
 `measure_contact_sizes`) as a background job of the window (status bar, progress per tile), then saves the result

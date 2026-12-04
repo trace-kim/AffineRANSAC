@@ -11,6 +11,11 @@ side by side, or with settings.moving_window_per_stripe each stripe on its own, 
 stripe's windows (D123).
 progress(fraction, stage) reports how far the run is, 0..1, for the status bar.
 
+The store (release/store.py, D193): an image stored with the key of what its extraction would be sent is read from
+it instead of extracted again. The calibration (calibrated) is split from the rest, so that when only its parameters
+change (calibration_only) the run shown is calibrated again on its own contacts (recalibrated), nothing read or
+stitched again.
+
 For the Stitching tab's placement Stitched + affine (D142): each tile's moving-window affine (tile_affines).
 
 On request (the Contact size tab, hidden unless turned on): an image run keeps its loaded tiles in memory
@@ -42,7 +47,8 @@ from affine_ransac import __version__
 from affine_ransac.analysis import (BY_IMAGE, CONTOUR_SETTINGS, HORIZONTAL_LS, ContactSizes, Settings,
                                    any_shape_options, check_image_records, check_settings, checked_overlaps,
                                    contour_options, detect_layer, helper_pool, in_image_map, load_image_tiles,
-                                   merged_contact_sizes, placement_guide, placement_text, report_stitching)
+                                   merged_contact_sizes, placement_guide, placement_text, report_stitching,
+                                   tile_options)
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
 from affine_ransac.contour_memory import bounded_results, contour_workers
 from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
@@ -53,10 +59,11 @@ from affine_ransac.intrafield import IntrafieldMap, correct_points
 from affine_ransac.io.design import contact_outlines, list_layers, load_layout
 from affine_ransac.io.contour_csv import read_contour_folder
 from affine_ransac.io.sem_image import load_sem_image
-from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, find_contours, measured_pairs,
-                                    measured_stripes, measurement_pairs, outlines_inside_frame, process_tile,
-                                    stitch_design, stitch_image_by_image, stitch_tiles, stripe_directions,
-                                    stripe_groups, tile_boxes_from_points, tile_neighbours, tile_stripes)
+from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, find_contours, group_directions,
+                                    measured_pairs, measured_stripes, measurement_pairs, outlines_inside_frame,
+                                    process_tile, stitch_design, stitch_image_by_image, stitch_tiles,
+                                    stripe_directions, stripe_groups, tile_boxes_from_points, tile_neighbours,
+                                    tile_stripes)
 from affine_ransac.registration import (DesignErrors, MergedErrors, design_errors, design_errors_after_stitching,
                                         merge_observations, offset_steps, paired_errors)
 from affine_ransac.release import horizontal_ls
@@ -86,6 +93,18 @@ PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
                                                                         "min_match_fraction", "realign"]}
 LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: by far the longest step)
 IMAGE_BUDGET_PX = 4e8  # SEM images shown on request: at most this many pixels in memory (~400 MB)
+# The parameters that only the calibration reads (D193): when they alone change, only the calibration is redone
+CALIBRATION = ("moving_window_um", "moving_step_um", "moving_window_per_stripe")
+
+
+@dataclass
+class Observations:
+    """Every tile's contacts paired with its design where the stitching put them: what the calibration takes besides
+    the merged contacts (D193). Kept with the run, so that a change of the calibration's parameters alone redoes only
+    the calibration."""
+    tile: np.ndarray       # (N,) the tile of each observation
+    sem_nm: np.ndarray     # (N, 2) its stitched SEM centre, mask nm
+    design_nm: np.ndarray  # (N, 2) its stitched design centre, mask nm
 
 
 @dataclass
@@ -141,6 +160,10 @@ class ReleaseResult:
     # (n_tiles,) the group of stripes lying side by side of each tile (pipeline.stripe_groups, D192), whose windows
     # correct it unless fitted per stripe; empty: not known (horizontal L/S, runs saved before)
     group: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    # what the calibration takes besides the merged contacts (D193): the observations, and per contact (rows of sem_nm)
+    # the observations it merges; saved. None: a run saved before, whose calibration cannot be redone alone
+    observations: Observations | None = None
+    members: list[np.ndarray] | None = None
 
     @property
     def horizontal_ls(self) -> bool:
@@ -164,11 +187,14 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
                    log: Callable[[str], None] = print,
                    progress: Callable[[float, str], None] = lambda fraction, stage: None,
                    keep_tiles: bool = False, detailed_log: bool = False,
-                   pool: ProcessPoolExecutor | None = None) -> ReleaseResult:
+                   pool: ProcessPoolExecutor | None = None, store=None) -> ReleaseResult:
     """Analyse a folder of this kind. records: the image folder's tiles (io/metadata.read_tile_index).
     keep_tiles: an image folder's result keeps its tiles in memory (result.tiles), to measure the contact sizes.
     detailed_log: an image folder's tile loading logs every tile, worker and wait (load_image_tiles detailed, D149).
-    pool: the worker processes to load the tiles in, left running (high-performance mode, D151); None: new ones."""
+    pool: the worker processes to load the tiles in, left running (high-performance mode, D151); None: new ones.
+    store: the store of every image's extraction (release.store.Store, D193; images only): what is stored with the key
+    of what it would be sent is read from it, the rest extracted and stored; horizontal L/S does not use it. None:
+    every image extracted, nothing stored."""
     s = settings
     lines = []
 
@@ -181,7 +207,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         raise ValueError("Lines can only be tried in the contour diagnosis window. Choose horizontal L/S, "
                          "contours or contacts to run.")
     if kind == "images" and s.pattern == "contours":  # stitched by their contours; no further yet (D156)
-        raise stitch_by_contours(folder, records, s, record, lines, progress, pool)
+        raise stitch_by_contours(folder, records, s, record, lines, progress, pool, store)
     horizontal = kind == "images" and s.pattern == HORIZONTAL_LS
     progress(0.0, "Reading the tiles")
     if kind == "images":
@@ -201,8 +227,9 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         if s.realign or s.in_image_correction:
             record("Horizontal L/S uses the paired design clips and moving-window y calibration. "
                    "The two-dimensional realignment and in-image correction are skipped.")
-        s = replace(horizontal_ls.band_settings(s), realign=False, in_image_correction=False,
-                    stitch_method="all overlaps")
+        if store is not None:
+            record("Horizontal L/S does not use the store: every image is extracted again")
+        s = horizontal_settings(s)
         tile_ids = [r.tile_id for r in records]
         centers = np.array([(r.center_x_nm, r.center_y_nm) for r in records], dtype=float)
         image_centers = oas_centers = centers
@@ -221,7 +248,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     elif kind == "images":
         tile_ids, tiles = load_image_tiles(
             records, s, record, lambda done, total: progress(LOAD_SHARE * done / total, f"Loading tile {done} of {total}"),
-            detailed=detailed_log, pool=pool)
+            detailed=detailed_log, pool=pool, store=store)
         centers = image_centers = np.array([t.center_nm for t in tiles])
         sizes = np.array([t.fov_nm for t in tiles])
         by_x = tile_stripes(centers)
@@ -271,9 +298,9 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     scan = measured_scan(names, centers, sizes, by_x, s, record, by_x_only=horizontal)
     stripe = scan.stripe
     s = replace(s, first_stripe_upward=scan.first_upward)
-    group, group_direction = np.zeros(0, dtype=np.int64), np.zeros((0, 2))
+    group = np.zeros(0, dtype=np.int64)
     if not horizontal:  # the stripes lying side by side share their moving windows (D192)
-        of_stripe, group_direction = stripe_groups(stripe, scan.direction, neighbours)
+        of_stripe, _ = stripe_groups(stripe, scan.direction, neighbours)
         group = of_stripe[stripe]
     intrafield = None
     if s.in_image_correction:  # from the contacts paired at the nominal placement, before the stitching (D53)
@@ -303,50 +330,107 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     features = "L/S centres" if horizontal else "contacts"
     record(f"{len(observations.tile)} observations -> {len(contacts.count)} {features}")
 
-    def result(moving, kept=None, line_space_cd=None):
-        return ReleaseResult(str(folder), kind, s, list(tile_ids), np.asarray(centers), np.asarray(sizes), stripe,
-                             sem_points, design_points, stitch, design_stitch, contacts.sem_nm, contacts.design_nm,
-                             moving, image_paths, lines, oas_paths, oas_centers, tiles=kept, slipped=slipped,
-                             intrafield=intrafield, line_space_cd=line_space_cd, stripe_direction=scan.direction,
-                             group=group)
+    # everything but the calibration: what the calibration-only restart starts from (D193)
+    found = ReleaseResult(str(folder), kind, s, list(tile_ids), np.asarray(centers), np.asarray(sizes), stripe,
+                          sem_points, design_points, stitch, design_stitch, contacts.sem_nm, contacts.design_nm, None,
+                          image_paths, lines, oas_paths, oas_centers, slipped=slipped, intrafield=intrafield,
+                          stripe_direction=scan.direction, group=group,
+                          observations=Observations(observations.tile, observations.sem_nm, observations.design_nm),
+                          members=contacts.members)
     if len(contacts.count) < 3:
         unit = "L/S centre(s)" if horizontal else "contact(s)"
         raise AnalysisFailed(f"Only {len(contacts.count)} measured {unit}. The Stitching tab shows the tiles, "
                              f"their SEM images and design, and why each tile was not measured",
-                             result(None), observations.skipped)
+                             found, observations.skipped)
 
     progress(LOAD_SHARE + 0.15, "Moving-window affine")
-    if horizontal:  # as before (D170): along y over the stripes by x, a y-only fit; a sparse window stops the run
-        # Ignore sub-slice x scatter and heights indistinguishable within the design matching tolerance.
-        span = (sizes[:, 0].min() / (2 * horizontal_ls.SLICES), s.design_tolerance_nm)
-        if s.moving_window_per_stripe:  # every image by its own stripe's windows, on the observations (D123)
-            moving = moving_window_per_stripe(observations.sem_nm, observations.design_nm, stripe[observations.tile],
-                                              contacts.members, s.moving_window_um * 1000, s.moving_step_um * 1000,
-                                              y_only=True, min_span_nm=span)
-            record(f"Moving-window affine per stripe: {len(moving.centres_nm)} windows in {len(set(moving.stripe))} "
-                   f"stripe(s)")
-        else:
-            moving = moving_window_affine(contacts.sem_nm, contacts.design_nm, s.moving_window_um * 1000,
-                                          s.moving_step_um * 1000, y_only=True, min_span_nm=span)
-    else:
-        moving = fitted_moving_window(observations, contacts, stripe, scan.direction, group, group_direction, s,
-                                      record)
-        if np.isnan(moving.residuals[:, 1]).all():
-            raise AnalysisFailed("No moving window holds 3 contacts, so no contact could be corrected. The Stitching "
-                                 "tab shows the tiles, their SEM images and design", result(None),
-                                 observations.skipped)
-    line_space_cd = None
+    found.moving = calibrated(found, record, observations.skipped)
     if horizontal:  # every band's CD, from the outlines found while loading (D182)
-        line_space_cd = horizontal_ls.merged_cds(contacts, observations, sem_cds, design_cds)
-        bands = line_space_cd.band
+        found.line_space_cd = horizontal_ls.merged_cds(contacts, observations, sem_cds, design_cds)
+        bands = found.line_space_cd.band
         record(f"L/S CD of {(bands == horizontal_ls.LINE).sum()} line and {(bands == horizontal_ls.SPACE).sum()} "
                f"space centres (the drawn design bands are the spaces)")
         if (bands == horizontal_ls.NOT_KNOWN).any():
             record(f"!! {(bands == horizontal_ls.NOT_KNOWN).sum()} L/S centre(s) not known as line or space: paired "
                    f"with no design band of their own image, or with bands of both tones")
     progress(1.0, "Done")
-    keep_contacts = keep_tiles and kind == "images" and not horizontal
-    return result(moving, LoadedTiles(tiles, observations, contacts) if keep_contacts else None, line_space_cd)
+    if keep_tiles and kind == "images" and not horizontal:
+        found.tiles = LoadedTiles(tiles, observations, contacts)
+    return found
+
+
+def horizontal_settings(s: Settings) -> Settings:
+    """The settings a horizontal L/S run uses whatever was asked (D170): the bands as the brightest grey-level class,
+    no realignment, no in-image correction, stitched over all overlaps."""
+    return replace(horizontal_ls.band_settings(s), realign=False, in_image_correction=False,
+                   stitch_method="all overlaps")
+
+
+def calibrated(r: ReleaseResult, log, not_measured: dict | None = None) -> MovingWindowResult:
+    """THE calibration of a run whose contacts are merged (D193): analyse_folder and the calibration-only restart
+    (recalibrated) both call it. From the merged contacts (r.sem_nm, r.design_nm, r.members), the observations
+    (r.observations), the stripes and r.settings; r.moving is not read. The moving-window affine along the direction
+    of travel (fitted_moving_window, D192); horizontal L/S as before D192 (D170): along y over the stripes by x, a
+    y-only fit, a window of fewer than 3 centres stops the run. AnalysisFailed (r, and not_measured: why each tile was
+    not measured) if no contact gets a correction."""
+    s, o = r.settings, r.observations
+    window, step = s.moving_window_um * 1000, s.moving_step_um * 1000
+    if r.horizontal_ls:
+        # Ignore sub-slice x scatter and heights indistinguishable within the design matching tolerance.
+        span = (r.sizes[:, 0].min() / (2 * horizontal_ls.SLICES), s.design_tolerance_nm)
+        if not s.moving_window_per_stripe:
+            return moving_window_affine(r.sem_nm, r.design_nm, window, step, y_only=True, min_span_nm=span)
+        # every image by its own stripe's windows, on the observations (D123)
+        moving = moving_window_per_stripe(o.sem_nm, o.design_nm, r.stripe[o.tile], r.members, window, step,
+                                          y_only=True, min_span_nm=span)
+        log(f"Moving-window affine per stripe: {len(moving.centres_nm)} windows in {len(set(moving.stripe))} "
+            f"stripe(s)")
+        return moving
+    of_stripe = np.zeros(len(r.stripe_direction), dtype=np.int64)  # the group of each stripe
+    of_stripe[r.stripe] = r.group
+    moving = fitted_moving_window(o, r, r.stripe, r.stripe_direction, r.group,
+                                  group_directions(of_stripe, r.stripe, r.stripe_direction), s, log)
+    if np.isnan(moving.residuals[:, 1]).all():
+        raise AnalysisFailed("No moving window holds 3 contacts, so no contact could be corrected. The Stitching "
+                             "tab shows the tiles, their SEM images and design", r, not_measured or {})
+    return moving
+
+
+def calibration_only(shown: ReleaseResult, s: Settings) -> bool:
+    """Whether running the folder of the run shown with the parameters s needs only its calibration redone (D193):
+    the run is complete (not a failed one), of this ANALYSIS, and keeps what its calibration takes (r.observations;
+    runs saved before do not); and of the parameters of its kind of folder (PARAMETERS) only calibration ones
+    (CALIBRATION) differ. What the run sets itself (the contact layer, the scan's direction; horizontal L/S its own
+    settings, horizontal_settings) does not count."""
+    if shown.moving is None or shown.analysis != ANALYSIS or shown.observations is None:
+        return False
+    asked = horizontal_settings(s) if shown.horizontal_ls else s
+    changed = {name for name in PARAMETERS[shown.kind] if getattr(asked, name) != getattr(shown.settings, name)}
+    return bool(changed) and changed <= set(CALIBRATION)
+
+
+def recalibrated(shown: ReleaseResult, settings: Settings, log: Callable[[str], None] = print,
+                 progress: Callable[[float, str], None] = lambda fraction, stage: None) -> ReleaseResult:
+    """The run shown with only its calibration redone, with the calibration parameters (CALIBRATION) of `settings`
+    (D193; for when they are all that changed, calibration_only): calibrated on its own merged contacts and
+    observations, nothing read, extracted or stitched again. Everything else is the run's (stitchings, contacts,
+    areas, contact sizes, L/S CDs, tiles kept). Its log: the run's, a line saying what was reused and what changed,
+    then what the calibration logged."""
+    s = replace(shown.settings, **{name: getattr(settings, name) for name in CALIBRATION})
+    lines = list(shown.log)
+
+    def record(text: str):
+        lines.append(text)
+        log(text)
+    changes = ", ".join(f"{name} {getattr(shown.settings, name)} → {getattr(s, name)}" for name in CALIBRATION
+                        if getattr(s, name) != getattr(shown.settings, name))
+    reused = "the extraction" if shown.kind == "images" else "the contacts read from the files"
+    record(f"Reused: {reused} and the stitching. Redone: the calibration ({changes})")
+    new = replace(shown, settings=s, moving=None, log=lines, version=__version__, analysis=ANALYSIS)
+    progress(0.0, "Moving-window affine")
+    new.moving = calibrated(new, record)
+    progress(1.0, "Done")
+    return new
 
 
 def _edge_tile(image_path, fov_nm, options: dict, log: StepLog | None = None) -> tuple[EdgePoints, int, int, float]:
@@ -361,21 +445,24 @@ def _edge_tile(image_path, fov_nm, options: dict, log: StepLog | None = None) ->
     return points, int(refined.closed.sum()), int((~refined.closed).sum()), pixel_nm
 
 
-def _timed_edge_tile(image_path, fov_nm, options: dict):
-    """Carry each worker's extraction step log back to the run, including configured denoising/upscaling."""
+def _timed_edge_tile(image_path, fov_nm, options: dict, entry=None):
+    """Carry each worker's extraction step log back to the run, including configured denoising/upscaling. entry: the
+    image's place in the store (release.store.Entry, D193), where its result is stored as soon as it is done; last,
+    why that failed ("" if it did not, or without an entry)."""
     timing = StepLog()
-    result = _edge_tile(image_path, fov_nm, options, log=timing)
-    return result, timing.seconds, timing.counts
+    found = _edge_tile(image_path, fov_nm, options, log=timing), timing.seconds, timing.counts
+    return (*found, "" if entry is None else entry.write_edges(found))
 
 
 def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[str], progress,
-                       pool: ProcessPoolExecutor | None = None) -> AnalysisFailed:
+                       pool: ProcessPoolExecutor | None = None, store=None) -> AnalysisFailed:
     """The run of an image folder with pattern contours, as far as it is built (D156): every image's contours of any
     pattern (worker processes, as the tiles of a contact run), the images placed by them one at a time
     (contour_stitching.placed_by_contours; search up to max_match_nm from the stage position, on the pixel grid),
     and how far the edges of every overlap then lie apart (overlap_distances), logged with record (lines: the log
     so far). Returns the AnalysisFailed to raise (stitched_only): its result shows on the Stitching tab and is not
-    saved; it has no contacts and no design."""
+    saved; it has no contacts and no design. store (release.store.Store, D193): the images stored with the key of what
+    their worker would be sent are read from it; the others are extracted and stored as each is done."""
     if not records:
         raise ValueError("No images in the folder")
     n, tile_ids = len(records), [r.tile_id for r in records]
@@ -383,22 +470,49 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     sizes = np.array([[r.fov_x_nm, r.fov_y_nm] for r in records], dtype=float)
     record("Pattern contours: the images are stitched by their contours; not compared with the design yet")
     scan = measured_scan([Path(r.image_path).stem for r in records], centers, sizes, tile_stripes(centers), s, record)
-    edges, pixels, closed, opened = [], [], 0, 0
     extraction_started, extraction_work, tv_rounds = time.perf_counter(), StepLog(), []
-    workers = contour_workers([r.image_path for r in records], s.upscale, record, pool=pool)
-    arguments = ((str(r.image_path), tuple(size), any_shape_options(s)) for r, size in zip(records, sizes))
+    options = any_shape_options(s)
+    # each image's file in the store, keyed by what its worker is sent: the image file and the values besides it
+    entries = [None if store is None else store.entry("contours", [r.image_path], (tuple(size), options))
+               for r, size in zip(records, sizes)]
+    found, unreadable, unwritten = {}, [], []  # image -> its extraction as _timed_edge_tile gives it
+    for k, entry in enumerate(entries):  # the stored images first
+        stored, problem = (None, "") if entry is None else entry.edges()
+        unreadable += [problem] if problem else []
+        if stored is not None:
+            found[k] = stored
+            progress(LOAD_SHARE * len(found) / n, f"Contours of image {k + 1} of {n} read from the store")
+    read = len(found)
+    todo = [k for k in range(n) if k not in found]
+    workers = contour_workers([records[k].image_path for k in todo], s.upscale, record, pool=pool) if todo else 1
+    # the entries are looked up as each image is sent: after a write that failed, none is stored
+    arguments = ((str(records[k].image_path), tuple(sizes[k]), options, None if unwritten else entries[k])
+                 for k in todo)
     with helper_pool(workers) if pool is None else nullcontext(pool) as pool:  # a pool given is left running
         with closing(bounded_results(pool, _timed_edge_tile, arguments, workers)) as results:
-            for k, ((points, n_closed, n_open, pixel), seconds, counts) in enumerate(results):
+            for k, (extraction, seconds, counts, problem) in zip(todo, results):
+                if problem and not unwritten:
+                    record(f"!! The store could not be written ({problem}): the run goes on without storing")
+                unwritten += [problem] if problem else []
                 for name, elapsed in seconds.items():
                     extraction_work.add(name, elapsed)
                 if "total variation rounds" in counts:
                     tv_rounds.append(counts["total variation rounds"])
-                points.xy += centers[k]  # this worker result is owned here; do not keep a second coordinate array
-                edges.append(points)
-                pixels.append(pixel)
-                closed, opened = closed + n_closed, opened + n_open
-                progress(LOAD_SHARE * (k + 1) / n, f"Contours of image {k + 1} of {n}")
+                found[k] = extraction, seconds, counts
+                progress(LOAD_SHARE * len(found) / n, f"Contours of image {k + 1} of {n}")
+    edges, pixels, closed, opened = [], [], 0, 0
+    for k in range(n):
+        (points, n_closed, n_open, pixel), _, _ = found.pop(k)
+        points.xy += centers[k]  # this result is owned here; do not keep a second coordinate array
+        edges.append(points)
+        pixels.append(pixel)
+        closed, opened = closed + n_closed, opened + n_open
+    if store is not None:
+        record(f"Images: {read} read from the store, {n - read} extracted"
+               + ("" if store.read else " (Restart from the images: the store was not read)"))
+    if unreadable:
+        record(f"!! {len(unreadable)} stored image(s) could not be read, so they were extracted again: "
+               f"{unreadable[:10]}{' ...' if len(unreadable) > 10 else ''}")
     record(f"{n} images: {closed} closed and {opened} open contours, {sum(len(e.xy) for e in edges)} edge points")
     record(f"Contour edge arrays retained: {sum(e.xy.nbytes + e.normals.nbytes for e in edges) / 2 ** 30:.3f} GiB")
     record(f"Contour extraction: {time.perf_counter() - extraction_started:.3f} s elapsed; "
@@ -582,15 +696,17 @@ def scan_direction(names: list[str], centers, stripe, fallback: bool, log) -> bo
     return upward
 
 
-def fitted_moving_window(observations: DesignErrors, contacts: MergedErrors, stripe: np.ndarray,
-                         direction: np.ndarray, group: np.ndarray, group_direction: np.ndarray, s: Settings,
-                         log) -> MovingWindowResult:
+def fitted_moving_window(observations: DesignErrors | Observations, contacts: MergedErrors | ReleaseResult,
+                         stripe: np.ndarray, direction: np.ndarray, group: np.ndarray, group_direction: np.ndarray,
+                         s: Settings, log) -> MovingWindowResult:
     """The moving-window affine along the direction of travel (D192). With s.moving_window_per_stripe each stripe's
     observations on their own, along the stripe's direction (D123); else per group of stripes lying side by side:
     one group (any serpentine or raster) on the merged contacts along its direction, several (a cell frame) each on
-    its own images' observations, a contact seen by two groups the mean of both corrections. stripe, group: per tile;
-    direction: per stripe; group_direction: per group. A window of fewer than 3 contacts is skipped, its contacts
-    corrected by the nearest window of their own stripe or group; one with none at all gets NaN; logged with !!."""
+    its own images' observations, a contact seen by two groups the mean of both corrections. observations: their tile,
+    sem_nm and design_nm; contacts: the merged contacts, their sem_nm, design_nm and members (the run holds them,
+    calibrated, D193). stripe, group: per tile; direction: per stripe; group_direction: per group. A window of fewer
+    than 3 contacts is skipped, its contacts corrected by the nearest window of their own stripe or group; one with
+    none at all gets NaN; logged with !!."""
     window, step = s.moving_window_um * 1000, s.moving_step_um * 1000
     if s.moving_window_per_stripe:  # every image by its own stripe's windows, on the observations (D123)
         moving = moving_window_per_stripe(observations.sem_nm, observations.design_nm, stripe[observations.tile],
@@ -818,38 +934,55 @@ def read_any_contours(result: ReleaseResult, progress, pool: ProcessPoolExecutor
                         drawable_outlines(detected, closed), drawable_outlines(refined, closed), *centres)
 
 
-def _tile_contours(arguments: tuple, options: dict) -> tuple[list[np.ndarray], list[np.ndarray], np.ndarray, np.ndarray]:
-    """process_tile(*arguments, **options) reduced to what TileContours needs, tile-local nm: (detected contours,
-    refined contours, detected centres, refined centres); at module level so that worker processes can run it."""
-    tile = process_tile(*arguments, **options)
-
+def tile_contours(tile: TileResult) -> tuple[list[np.ndarray], list[np.ndarray], np.ndarray, np.ndarray]:
+    """A tile reduced to what TileContours needs, tile-local nm: (detected contours, refined contours, detected
+    centres, refined centres); a tile read from the store too (its outlines are read from its file here)."""
     def local(points):
-        return pixel_to_tile_nm(np.asarray(points, dtype=float).reshape(-1, 2), tile.image.shape, tile.pixel_size_nm)
+        return pixel_to_tile_nm(np.asarray(points, dtype=float).reshape(-1, 2), tile.shape, tile.pixel_size_nm)
     return ([local(c) for c in tile.otsu.contours], [local(c) for c in tile.refined.contours],
             local(tile.otsu.centers), local(tile.refined.centers))
 
 
+def _tile_contours(arguments: tuple, options: dict) -> tuple[list[np.ndarray], list[np.ndarray], np.ndarray, np.ndarray]:
+    """process_tile(*arguments, **options) reduced to what TileContours needs (tile_contours); at module level so that
+    worker processes can run it."""
+    return tile_contours(process_tile(*arguments, **options))
+
+
 def read_contours(result: ReleaseResult, progress: Callable[[float, str], None] = lambda fraction, stage: None,
                   log: Callable[[str], None] = lambda text: None,
-                  pool: ProcessPoolExecutor | None = None) -> TileContours:
+                  pool: ProcessPoolExecutor | None = None, store=None) -> TileContours:
     """The contours of an image run (TileContours), found again as the run found them: each SEM image detected and
     refined with the run's settings (process_tile without its design), in worker processes like the tiles. The
     centres it used (the refined ones; the detected ones with refinement none; with the run's in-image map removed,
     if it had one) must be the run's; tiles where they are not (an image changed since the run?) are logged with !!.
     The contours and centres returned are the detection's, without the map: they lie on the image.
     pool: the worker processes to use, left running (high-performance mode, D151); None: new ones. If progress raises
-    (MaskReg's Cancel, D152), the tiles not started are dropped."""
+    (MaskReg's Cancel, D152), the tiles not started are dropped. store (release.store.Store, D193): a tile stored with
+    the key of what the run sent it (load_image_tiles) gives its outlines from there instead of being detected again
+    (a realigned run's tiles never do: their centres moved)."""
     s = result.settings
     if s.pattern == "contours" or result.horizontal_ls:
         return read_any_contours(result, progress, pool, log)
-    arguments = [(path, None, center, size, (s.layer, s.datatype))
-                 for path, center, size in zip(result.image_paths, result.centers, result.sizes)]
+    layer = (s.layer, s.datatype)
+    sent = [(path, oas or None, center, size, layer)  # what the run sent each tile, whose key finds it in the store
+            for path, oas, center, size in zip(result.image_paths, result.oas_paths, result.centers, result.sizes)]
+    stored = {}
+    for k, a in enumerate(sent if store is not None else []):
+        tile, _ = store.entry("contacts", a[:2], (a[2:], tile_options(s))).tile(a)  # unreadable: detected again
+        if tile is not None:
+            stored[k] = tile
+    if stored:
+        log(f"Contours of {len(stored)} of {len(sent)} tiles read from the store, the others detected again")
+    arguments = [(path, None, center, size, layer) for path, _, center, size, _ in sent]  # detected without the design
     tiles, detected, refined, detected_centres, refined_centres, differ = [], [], [], [], [], []
     with helper_pool() if pool is None else nullcontext(pool) as pool:  # a pool given is left running
-        futures = [pool.submit(_tile_contours, a, contour_options(s)) for a in arguments]
+        futures = {k: pool.submit(_tile_contours, a, contour_options(s)) for k, a in enumerate(arguments)
+                   if k not in stored}
         try:
-            for k, future in enumerate(futures):
-                found, moved, found_centres, moved_centres = future.result()
+            for k in range(len(arguments)):
+                found, moved, found_centres, moved_centres = (tile_contours(stored.pop(k)) if k in stored
+                                                              else futures[k].result())
                 used = moved_centres + result.centers[k]
                 if result.intrafield is not None:  # the run stitched its centres with the map removed (D141)
                     used = correct_points(used, result.centers[k], result.intrafield)
@@ -862,7 +995,7 @@ def read_contours(result: ReleaseResult, progress: Callable[[float, str], None] 
                 refined_centres.append(moved_centres)
                 progress((k + 1) / len(arguments), f"Contours of tile {k + 1} of {len(arguments)}")
         finally:
-            for future in futures:
+            for future in futures.values():
                 future.cancel()  # after an error or a cancel (MaskReg, D152), the tiles not started are not read
     if differ:
         log(f"!! The contours of {len(differ)} tile(s) do not give the centres of the run (an image changed since the "

@@ -324,6 +324,13 @@ def any_shape_options(s: Settings) -> dict:
     return {name: getattr(s, name) for name in ANY_SHAPE_SETTINGS}
 
 
+def tile_options(s: Settings) -> dict:
+    """The options process_tile is sent for every tile of an image run (load_image_tiles), by name: the contour
+    settings and those of the design matching."""
+    return dict(contour_options(s), design_search_nm=s.design_search_nm, min_match_fraction=s.min_match_fraction,
+                design_tolerance_nm=s.design_tolerance_nm, match_design=not s.realign)
+
+
 def check_image_records(records: list, layer: tuple[int, int] | None):
     """ValueError if the image folder cannot be analysed: no records, image or .oas files missing, no image
     with an .oas, or the requested layer missing from the first .oas. Pass None if already checked across clips."""
@@ -511,13 +518,16 @@ def _end_with_parent():
         os._exit(0)
 
 
-def _process_tile(arguments: tuple, options: dict) -> tuple[TileResult, tuple]:
+def _process_tile(arguments: tuple, options: dict, entry=None) -> tuple[TileResult, tuple, str]:
     """process_tile(*arguments, **options), and when and where it ran: (worker process id, when the worker was created
     and ready, when this tile started and finished), all as time.time(); at module level so that worker processes can
-    run it."""
+    run it. entry: the tile's place in MaskReg's store (release.store.Entry), where it is stored as soon as it is done;
+    then why that failed ("" if it did not, or without an entry)."""
     started = time.time()
     tile = process_tile(*arguments, **options)
-    return tile, (os.getpid(), process_created(), _worker_ready_at, started, time.time())
+    finished = time.time()
+    problem = "" if entry is None else entry.write_tile(tile)
+    return tile, (os.getpid(), process_created(), _worker_ready_at, started, finished), problem
 
 
 def _step_times(tile: TileResult) -> str:
@@ -527,7 +537,7 @@ def _step_times(tile: TileResult) -> str:
 
 def load_image_tiles(records: list, settings: Settings, log: Callable[[str], None] = print,
                      progress: Callable[[int, int], None] | None = None, detailed: bool = False,
-                     pool: ProcessPoolExecutor | None = None) -> tuple[list[str], list[TileResult]]:
+                     pool: ProcessPoolExecutor | None = None, store=None) -> tuple[list[str], list[TileResult]]:
     """The tile ids and loaded tiles (process_tile) of an image folder's records, after the checks (settings,
     records, sample tiles matched to their design). progress(done, total) after every tile.
     settings.realign: the design is read without matching, then the tiles are realigned
@@ -536,7 +546,11 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
     waiting a status line every HEARTBEAT_S with the machine's CPU and memory (D149). The time in these lines,
     "+12.3 s", is since the loading began, measured where the line was made ("-80.0 s": before it began).
     pool: worker processes to use and leave running (helper_pool; MaskReg's high-performance mode keeps them for later
-    runs, D151); None: new ones, ended after the loading."""
+    runs, D151); None: new ones, ended after the loading.
+    store: MaskReg's store of the extractions (release.store.Store, D193): a tile stored with the key of what it is
+    sent is read from it, without its pixels; the others are extracted and stored, each as soon as it is done (by the
+    worker that extracted it); a write that fails is logged once and the run goes on without storing. None: every tile
+    extracted, nothing stored (the research app)."""
     s = settings
     layer = (s.layer, s.datatype)
     check_settings(s, "images")
@@ -551,8 +565,30 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
 
     def arguments(r):  # plain values only, so they can be sent to a worker process
         return r.image_path, r.oas_path, (r.center_x_nm, r.center_y_nm), (r.fov_x_nm, r.fov_y_nm), layer
-    options = dict(contour_options(s), design_search_nm=s.design_search_nm, min_match_fraction=s.min_match_fraction,
-                   design_tolerance_nm=s.design_tolerance_nm, match_design=not realign)
+    options = tile_options(s)
+    # each tile's file in the store, keyed by what it is sent: its image and .oas files, and the values besides them
+    entries = [None if store is None else store.entry("contacts", arguments(r)[:2], (arguments(r)[2:], options))
+               for r in records]
+    stored, unreadable, unwritten = set(), [], []
+
+    def from_store(k: int) -> TileResult | None:
+        if entries[k] is None:
+            return None
+        tile, problem = entries[k].tile(arguments(records[k]))
+        if problem:
+            unreadable.append(problem)
+        if tile is not None:
+            stored.add(k)
+        return tile
+
+    def written(problem: str):  # the first write that fails is logged; nothing more is sent to the store
+        if problem and not unwritten:
+            log(f"!! The store could not be written ({problem}): the run goes on without storing")
+        if problem:
+            unwritten.append(problem)
+
+    def to_store(k: int):  # where a tile not stored yet is to be stored (None: not stored)
+        return None if unwritten else entries[k]
 
     # A few tiles first: if none matches its design, the settings or the data are wrong; stop now.
     with_oas = [k for k, r in enumerate(records) if r.oas_path is not None]
@@ -566,9 +602,14 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
 
     loaded = {}
     for k in sample:
-        loaded[k] = process_tile(*arguments(records[k]), **options)
+        loaded[k] = from_store(k)
+        if loaded[k] is None:
+            loaded[k] = process_tile(*arguments(records[k]), **options)
+            if to_store(k) is not None:
+                written(to_store(k).write_tile(loaded[k]))
         if detailed:
-            log(f"{since(time.time())}: sample tile {tile_ids[k]} loaded in this process ({_step_times(loaded[k])})")
+            where = "read from the store" if k in stored else f"loaded in this process ({_step_times(loaded[k])})"
+            log(f"{since(time.time())}: sample tile {tile_ids[k]} {where}")
         if progress is not None:
             progress(len(loaded), len(records))
     if not realign and not any(t.design.ok for t in loaded.values()):
@@ -579,12 +620,20 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
     if not realign:
         log(f"Sample tiles matched to their design: {sum(t.design.ok for t in loaded.values())} of {len(loaded)}")
 
-    # The other tiles in parallel, about one per physical core (each tile is independent), taken in their order.
+    # The other tiles: those stored read from the store here, the rest in parallel, about one per physical core (each
+    # tile is independent), taken in their order.
+    for k in range(len(records)):
+        tile = None if k in loaded else from_store(k)
+        if tile is not None:
+            loaded[k] = tile
+            if progress is not None:
+                progress(len(loaded), len(records))
     rest = [k for k in range(len(records)) if k not in loaded]
     done = len(loaded)
     workers = worker_count()
-    log(f"Loading the other {len(rest)} tiles in {workers} worker processes"
-        + ("" if pool is None else ", kept running for later runs"))
+    if rest:
+        log(f"Loading the other {len(rest)} tiles in {workers} worker processes"
+            + ("" if pool is None else ", kept running for later runs"))
     if detailed:
         log(f"{since(time.time())}: {os.cpu_count()} logical CPUs; in each process {cv2.getNumThreads()} OpenCV "
             f"threads, OPENBLAS_NUM_THREADS {os.environ.get('OPENBLAS_NUM_THREADS', 'not set')}; {machine.text()}")
@@ -592,7 +641,7 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
     seen = set()  # the workers whose start was logged
     pool_started = time.time()
     with helper_pool() if pool is None else nullcontext(pool) as pool:  # a pool given is left running
-        futures = [pool.submit(_process_tile, arguments(records[k]), options) for k in rest]
+        futures = [pool.submit(_process_tile, arguments(records[k]), options, to_store(k)) for k in rest]
         for k, future in zip(rest, futures):
             future.add_done_callback(lambda _, k=k: back.setdefault(k, time.time()))
         try:
@@ -601,7 +650,8 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
                     if detailed:
                         log(f"{since(time.time())}: waiting for tile {tile_ids[k]}; {done} of {len(records)} shown, "
                             f"{len(back)} back from the workers; {machine.text()}")
-                loaded[k], (pid, created, ready, started, finished) = future.result()
+                loaded[k], (pid, created, ready, started, finished), problem = future.result()
+                written(problem)
                 back.setdefault(k, time.time())  # wait() can return before the callback above has run
                 done += 1
                 if detailed:
@@ -625,7 +675,16 @@ def load_image_tiles(records: list, settings: Settings, log: Callable[[str], Non
         log(f"Loading in detail: the longest wait with no tile coming back from the workers was "
             f"{times[gap + 1] - times[gap]:.1f} s, from {since(times[gap])} to {since(times[gap + 1])}")
     tiles = [loaded[k] for k in range(len(records))]
-    log(timing_summary(tiles, time.perf_counter() - start, sample, workers))
+    extracted = [k for k in range(len(records)) if k not in stored]  # the timing: of the tiles extracted in this run
+    if extracted:
+        log(timing_summary([tiles[k] for k in extracted], time.perf_counter() - start,
+                           [i for i, k in enumerate(extracted) if k in sample], workers))
+    if store is not None:
+        log(f"Images: {len(stored)} read from the store, {len(extracted)} extracted"
+            + ("" if store.read else " (Restart from the images: the store was not read)"))
+    if unreadable:
+        log(f"!! {len(unreadable)} stored image(s) could not be read, so they were extracted again: "
+            f"{unreadable[:10]}{' ...' if len(unreadable) > 10 else ''}")
     log(contrast_summary(tiles, tile_ids, s.min_contrast))
     if realign:
         tiles = realign_tiles(tiles, s, log)

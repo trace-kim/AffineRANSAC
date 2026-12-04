@@ -6,7 +6,9 @@
 run: MaskReg's analysis of the folder (release.analysis.analyse_folder, so the same numbers), with MaskReg's default
 parameters except those given with --set (only the ones of the Parameters dialog, PARAMETERS). The run is saved as a
 run file of its own (--out; default maskreg_runs/<folder name>_<time>.npz under the current folder), never as the
-folder's saved run, which stays the user's. review: the same summary of a run file saved before.
+folder's saved run, which stays the user's. An image folder's run reads and fills the store of its images'
+extraction in the data folder, as a restart in MaskReg does (D193). review: the same summary of a run file saved
+before.
 
 Standard output is one JSON object, the review of the run (review); the log and the progress go to standard error.
 Exit code 1 with {"error": ...} if it could not run, or with the review of what was found and "failed" if the run
@@ -27,6 +29,7 @@ from affine_ransac.analysis import Settings
 from affine_ransac.registration import error_summary
 from affine_ransac.release.analysis import DEFAULTS, PARAMETERS, AnalysisFailed, ReleaseResult, analyse_folder
 from affine_ransac.release.cache import NewerRunFile, read_run, run_arrays, write_run
+from affine_ransac.release.store import store_for
 
 MAX_LISTED = 20  # names listed per finding; the count is always given
 
@@ -117,8 +120,15 @@ def run(folder: Path, pairs: list[str], out: Path | None) -> dict:
             tenths[0] = int(fraction * 10)
             print(f"[{tenths[0] * 10} %] {stage}", file=sys.stderr, flush=True)
 
-    result = analyse_folder(folder, kind, settings, records, lambda text: print(text, file=sys.stderr, flush=True),
-                            progress)
+    def log(text: str):
+        print(text, file=sys.stderr, flush=True)
+    # the folder's store of the images' extraction, as a restart in MaskReg uses it (D193); here only in the data folder
+    store = store_for(folder, None, log) if kind == "images" else None
+    try:
+        result = analyse_folder(folder, kind, settings, records, log, progress, store=store)
+    finally:
+        if store is not None:
+            log(store.summary())
     out = out or Path.cwd() / "maskreg_runs" / f"{folder.name}_{time.strftime('%Y%m%d-%H%M%S')}.npz"
     write_run(run_arrays(result), out)
     return review_file(out)  # read back from the file: what a later review will say
