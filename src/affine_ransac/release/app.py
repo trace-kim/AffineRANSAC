@@ -27,6 +27,8 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
 - The tabs' choosers (D195): Method on the Stitching tab (the stitching method; a failed run's too) and Calibration on
   the Registration tab (moving window or RANSAC affine). A choice is kept as the current parameter and restarts the
   analysis at once, as a parameter change whose restart was accepted: from the stitching, or the calibration alone.
+- SEM images (D198): Load SEM images on the Stitching, Registration and Contact size (L/S CD) tabs reads them once
+  for every tab; they show in the tab that asked, behind the maps in the last two, and the other tabs' box is enabled.
 - Alignment by hand (D196; image folders of contacts): Stitching tab, one image selected, Align by hand... opens a
   window (align_dialog.py) where the image is moved onto its neighbours; OK keeps a pin (pins.py) and restarts the
   analysis from the stitching, which starts the image from there. Pins... lists them (pins_dialog.py); removing one
@@ -639,9 +641,16 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.restart()
 
     def load_images(self):
+        """The Stitching tab's Load SEM images."""
+        self.read_images(self.stitching_view)
+
+    def read_images(self, tab):
+        """Read the SEM images in the background, once for every tab (D198); shown in the tab whose Load SEM images
+        asked for them, the others' SEM images box enabled, not ticked."""
         paths = self.result.image_paths
         self.log(f"=== Loading {len(paths)} SEM images")
-        self.run("Loading SEM images", lambda log, progress: read_display_images(paths, progress), self.show_images)
+        self.run("Loading SEM images", lambda log, progress: read_display_images(paths, progress),
+                 lambda images: self.show_images(images, tab))
 
     def load_design(self):
         result = self.result
@@ -735,7 +744,10 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.update_actions()
 
     def _add_size_tab(self, result, use_opengl: bool):
-        self.size_tab = ContactSizeTab(result, use_opengl, self.measure_sizes, self.stack_action.isChecked())
+        self.size_tab = ContactSizeTab(result, use_opengl, self.measure_sizes, self.stack_action.isChecked(),
+                                       lambda: self.read_images(self.size_tab))
+        if self.images is not None:
+            self.size_tab.set_images(self.images, show=False)
         self.tabs.addTab(self.size_tab, "L/S CD" if result.horizontal_ls else "Contact size")
 
     def set_stacked(self, on: bool):
@@ -845,10 +857,16 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         if not result.part_of:  # Open recent opens the folder's saved run, which a test run is not (D194)
             self.remember_folder(result.folder)
 
-    def show_images(self, images):
+    def show_images(self, images, tab=None):
+        """The SEM images read (read_images) to every tab, shown in tab (D198)."""
         self.images = images
-        self.stitching_view.set_images(images)
-        self.status.set_idle(f"{len(images)} SEM images loaded (Stitching tab, SEM images)")
+        views = [self.stitching_view] + ([self.registration_view] if self.failure is None else []) + \
+            ([self.size_tab] if self.size_tab is not None else [])
+        for view in views:
+            view.set_images(images, show=view is tab)
+        # by identity: a tab drawn again while they were read (GPU switched) is deleted, and Qt cannot be asked of it
+        where = f" ({self.tabs.tabText(self.tabs.indexOf(tab))} tab, SEM images)" if any(v is tab for v in views) else ""
+        self.status.set_idle(f"{len(images)} SEM images loaded{where}")
 
     def show_result(self, result, failure: AnalysisFailed | None = None):
         """failure: result is the partial result of that failed run: only its Stitching tab, with the tiles not
@@ -872,7 +890,10 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         if failure is None:
             self.registration_view = RegistrationView(result, use_opengl, self.edit_areas,
                                                       lambda calibration: self.choose("calibration", calibration),
-                                                      self.stack_action.isChecked())
+                                                      self.stack_action.isChecked(),
+                                                      lambda: self.read_images(self.registration_view))
+            if self.images is not None:
+                self.registration_view.set_images(self.images, show=False)
             tabs.addTab(self.registration_view, "Registration")
             if self.size_action.isChecked():
                 self._add_size_tab(result, use_opengl)

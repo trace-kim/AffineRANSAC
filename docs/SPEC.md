@@ -1368,7 +1368,7 @@ merged contact's design centre to its measured centre at the placement shown (st
 `design_nm` + the moving window's residual, the registration error at true length; none at the nominal placement),
 red where longer than half the contact spacing (paired with a neighbouring design contact);
 the overlaps not matched (boxes filled in the colour of their stitching: measured orange, design blue) and the tiles not stitched (thick red outlines), each a layer of its own, off at start like the tile names (dark text on white labels, D108), D76, D107; the **status line** above the plot grades the stitching, worst first (D109): *Error* (red) when SEM overlaps look paired one contact row off (`ReleaseResult.slipped`, the slipped-pair check of D75, kept with the run; a run saved before has none, which the line says) or, stitched image by image, do not line up (D137), *Warning* (red) when tiles are not stitched (their contacts are not measured), else *Stitching OK* (green), amber *with overlaps not matched* when some overlaps were left out, saying how many of them are corner overlaps; then both stitchings' counts; the legend lists only the layers shown (a click on an entry unticks its layer); **a click** (D112) on a tile shows that tile alone (outlined black on white, named; its SEM image and design pattern in front of the others, so its own image shows in its overlaps) and, beside the plot, in words, what is wrong with it: each overlap not matched, in which stitching, with a *show why* link; the neighbours of its other overlaps; in an overlap the tile whose centre is nearer is taken. With *Overlaps not matched* shown, a click in such a box (the smallest holding the point), or *show why* (which also zooms to it), shows only the overlap's two tiles (solid and dashed outlines, both named) and each one's contacts in the box, where they were compared (nominal placement; the measured contacts of an image aligned by hand where its pin started them, D196), filled for the first and hollow for the second (circles measured, squares design), named in the legend, and gives the verdict in words (pairs found and needed, each one's contacts in it); a click beside every tile clears the selection; **Load SEM images** reads the images in the background,
-downsampled by a whole factor to stay under 4·10⁸ pixels in memory, `release/analysis.read_display_images`; an opacity slider, D80; **Load design** fills every `.oas` file's contacts in its stripe's colour, D93, in the tone the analysis read it: a tone-reversed file shows its holes, `release/analysis.drawn_outlines`, D106; **Load contours**, D113, detects and refines every SEM image again as the run did, `release/analysis.read_contours`, in worker processes, the centres the run used checked against its own (the run's in-image map, if any, removed from them first: D141), with `!!` where they differ, then four layers like the others, ticked once loaded: *Detected contours* and *Detected centres* (the detection method's, magenta) and *Refined contours* and *Refined centres* (after edge refinement, cyan; named after the run's edge rule, D122), every contour at full resolution; the contours are drawn for the contacts in view only, none when more than `MAX_CONTOURS` = 5000 are (a note says to zoom in); not saved with the run; the legend of the measured centres names the method the run used; **Method** (D195), the
+downsampled by a whole factor to stay under 4·10⁸ pixels in memory, `release/analysis.read_display_images`; an opacity slider, D80; read once for every tab (D198: loaded from the Registration or Contact size tab, the box here is enabled, not ticked); **Load design** fills every `.oas` file's contacts in its stripe's colour, D93, in the tone the analysis read it: a tone-reversed file shows its holes, `release/analysis.drawn_outlines`, D106; **Load contours**, D113, detects and refines every SEM image again as the run did, `release/analysis.read_contours`, in worker processes, the centres the run used checked against its own (the run's in-image map, if any, removed from them first: D141), with `!!` where they differ, then four layers like the others, ticked once loaded: *Detected contours* and *Detected centres* (the detection method's, magenta) and *Refined contours* and *Refined centres* (after edge refinement, cyan; named after the run's edge rule, D122), every contour at full resolution; the contours are drawn for the contacts in view only, none when more than `MAX_CONTOURS` = 5000 are (a note says to zoom in); not saved with the run; the legend of the measured centres names the method the run used; **Method** (D195), the
 last control of the row of the placement and the layers: the stitching methods (`analysis.STITCH_METHODS`), showing
 the run's `stitch_method`; choosing another keeps it as the current parameter (the Parameters window shows it) and
 restarts the analysis at once, without a question, as a parameter change whose restart was accepted
@@ -1902,7 +1902,7 @@ ticked, keeps the area asked of a map shown before (its target range, x and y), 
 switching shows every contact again (View All, for the maps' new size) unless the user zoomed or panned a map (then
 the area shown is kept). The L/S CD tab has one map, across the figure either way (its start view and View All show
 every centre in both directions): the switch leaves it as it is. No range boxes, ranges or frequency analysis. The
-summary lines of the research tab. No SEM images or design behind the maps.
+summary lines of the research tab. The SEM images behind the maps on request (D198, below); no design.
 
 **Release: L/S CD (D182).** A horizontal L/S run measures the CD of every L/S centre while it loads, from the outlines
 it finds anyway, so no image is read twice. A band's CD in its x slice is its mean thickness across the slice. On the
@@ -1939,6 +1939,23 @@ on the map's right, as in the Registration tab (`MarginalMap`, following the map
 of what the map shows, the lines and the spaces each a line of its own named in the legend, rows by `group_rows` on
 the design y; a centre without a value is left out of its row, one known as neither out of both; its axis *CD (nm)*
 or *SEM − design (nm)*, the dashed zero line only with SEM − design. The map's View All fits every centre.
+
+**Release: SEM images behind the maps (D198).** The Registration tab (second row of controls, after *Ramp wiggles up
+to*), the Contact size tab (after *Mean per column*) and the L/S CD tab (after *Value*) have the same three controls
+(`views.SEMBackdrop`): **SEM images** (off at start, D76; greyed out until the images are loaded), **Map opacity**
+(a slider, 100 % at start: the opacity of the colour maps over the images; the arrows are not changed) and **Load SEM
+images**. The images are read once for every tab (`MaskRegWindow.read_images`, `read_display_images` as the
+Stitching tab's): they show in the tab whose button asked; in the other tabs the box is enabled, not ticked (the
+Stitching tab's too); a tab built afterwards (the Contact size tab turned on, the tabs drawn again) gets them, not
+shown; a new Contact size measurement's maps start with the box off. Each tile's image is placed as the Stitching
+tab's *Stitched + affine* (D142; `views.backdrop_items`): its stitching shift, then its tile's affine
+(`tile_affines`), the measured side corrected as the registration errors are, so each contact's image lies under its
+dot at its design position, off by its error at most (and near a step between windows, by the step, D142); a tile not
+stitched has no position and no image. One image item per tile and map, below the map's colours (z −200), made the
+first time that map shows them (D74: slow to make), kept and hidden when the box is unticked; a map not shown has
+none. While shown, the colour maps (and the grid-average cells) are drawn transparent between the contacts
+(`colorize(transparent=True)`) at the chosen opacity; unticked, white and opaque as before. Copy / Save image take
+them as shown. Contour-CSV runs have no images: the button says so.
 
 **Release: Contour diagnosis (D129).** *Analysis → Contour diagnosis...* (Ctrl+D; `release/contour_dialog.ContourDialog`,
 a window of its own, modal like *Parameters*). **Load image...** opens one SEM image (any file the loader reads; it

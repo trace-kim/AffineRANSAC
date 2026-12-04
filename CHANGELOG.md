@@ -71,6 +71,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   column keeps it whole. Switching rearranges the tabs at once and keeps everything ticked and selected; MaskReg
   remembers your choice and never makes it for you. Off (as at the first start), the maps are side by side exactly
   as before (D197).
+- **SEM images behind the maps** of the Registration, Contact size and L/S CD tabs: *Load SEM images* in any of
+  these tabs or in the Stitching tab reads them once for all; tick *SEM images* to see them behind the maps, each
+  image where the run's affine puts its contacts, so every contact's image lies under its dot. *Map opacity* lets
+  the image show through the colours. Off at start; the maps are as before while it is off (D198).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

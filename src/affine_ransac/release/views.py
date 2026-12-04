@@ -38,6 +38,10 @@ drop-down, none ticked at start): of those, only the contacts in the areas ticke
 window (areas_dialog.py, opened by the app). Copy profiles / Export
 profiles CSV give both profiles as a table; Copy / Save image the whole figure, the graphs of dx and dy together
 (D116) or one graph (also in each graph's right-click menu and its Copy button, D120).
+SEM images behind the maps (SEMBackdrop, D198; also in the Contact size and L/S CD tabs): off at start, enabled once
+loaded (Load SEM images here or in another tab), each image where the Stitching tab's Stitched + affine puts it, so
+each contact's image lies under its dot; while shown, the colour maps are transparent between the contacts and as
+opaque as Map opacity says.
 
 ContactSizeTab (hidden unless turned on, D95): ROI width and Run measurement (the app measures in the background),
 then ContactSizeView: maps of the area, xCD and yCD of every contact (any of them side by side, or one above the other,
@@ -803,8 +807,9 @@ class StitchingView(QtWidgets.QWidget):
         self.details.setHtml(overlap_details(r, i, j))
         self.details.show()
 
-    def set_images(self, images: list[tuple[np.ndarray, tuple]]):
-        """Show the SEM images: per tile (image, shape of the full image), from the app's loader."""
+    def set_images(self, images: list[tuple[np.ndarray, tuple]], show: bool = True):
+        """Show the SEM images: per tile (image, shape of the full image), from the app's loader; show False (loaded by
+        another tab's Load SEM images, D198): the box enabled, not ticked."""
         for item in self.image_items:
             self.plot.removeItem(item)
         self.image_items = []
@@ -818,7 +823,7 @@ class StitchingView(QtWidgets.QWidget):
         self.images_box.setEnabled(True)
         self.opacity.setEnabled(True)
         self.set_opacity(self.opacity.value())
-        self.images_box.setChecked(True)
+        self.images_box.setChecked(show)
         self.load_button.setEnabled(False)
         self.update_positions()
         self.update_visibility()
@@ -1446,12 +1451,109 @@ class StripeSelector(QtWidgets.QPushButton):
             self.setText(f"{self.noun}: off" if total else f"{self.noun}: none drawn")
 
 
+def backdrop_items(r: ReleaseResult, images: list[tuple[np.ndarray, tuple]], origin_nm: np.ndarray
+                   ) -> list[pg.ImageItem]:
+    """The SEM images (read_display_images) as items of a map whose data is in µm relative to origin_nm (D198): each
+    tile's image where the Stitching tab's placement Stitched + affine puts it (D142), its stitching shift and then its
+    tile's affine (tile_affines), as the registration errors correct the measured contacts, so that each contact's
+    image lies under its dot at its design position, off by its error at most (and, near a step between two windows,
+    by the step: D142). A tile not stitched has no position: no image."""
+    sem_shift = placement_corrections(r.stitch.corrections, r.design_stitch.corrections)["mean"][0]
+    affines = tile_affines(r)
+    to_um = np.diag([1e-3, 1e-3, 1.0])
+    items = []
+    for k, (image, full_shape) in enumerate(images):
+        if not np.isfinite(sem_shift[k]).all():
+            continue
+        item = tile_image_item(image, r.centers[k] - origin_nm, r.sizes[k][0], full_shape,
+                               r.sizes[k][1] if r.horizontal_ls else None)  # at its nominal place, nm
+        shift = np.eye(3)
+        shift[:2, 2] = sem_shift[k]
+        item.setTransform(qtransform(to_um @ recentre(affines[k], origin_nm) @ shift @ matrix_of(item.transform())))
+        items.append(item)
+    return items
+
+
+class SEMBackdrop(QtWidgets.QWidget):
+    """The SEM images behind a tab's maps (D198) and their controls, in one row: SEM images (off at start; enabled once
+    the images are loaded, here or in another tab: the app reads them once for every tab), Map opacity (of the colour
+    maps over the images, 100 % at start) and Load SEM images. Placed by backdrop_items; a map's items are made the
+    first time it shows them (an item per tile and map is slow to make, D74). changed: the box or the opacity changed,
+    so the maps are drawn again (the view's)."""
+    changed = QtCore.Signal()
+
+    def __init__(self, result: ReleaseResult, on_load=None):
+        """on_load(): called by Load SEM images (None, or a result without images: the button disabled)."""
+        super().__init__()
+        self.result, self.images, self.busy = result, None, False
+        self.items = {}  # map (PlotItem) -> its image items
+        self.box = QtWidgets.QCheckBox("SEM images")
+        self.box.setToolTip("The SEM images behind the maps, where the run's affine puts their contacts (the Stitching "
+                            "tab's Stitched + affine). Enabled once loaded, here or in the Stitching tab")
+        self.box.toggled.connect(lambda *_: self.changed.emit())
+        self.opacity = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal, minimum=0, maximum=100, value=100)
+        self.opacity.setFixedWidth(120)
+        self.opacity.setToolTip("Opacity of the colour maps over the SEM images")
+        self.opacity_label = QtWidgets.QLabel("100 %")
+        self.opacity.valueChanged.connect(self._opacity_changed)
+        self.load_button = QtWidgets.QPushButton("Load SEM images")
+        self.loadable = on_load is not None and bool(result.image_paths)
+        self.load_button.setToolTip("Read the SEM images and show them behind the maps" if self.loadable else
+                                    "No SEM images: this folder holds contour CSVs" if not result.image_paths else
+                                    "Not available")
+        if self.loadable:
+            self.load_button.clicked.connect(lambda: on_load())
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.box, QtWidgets.QLabel("  Map opacity"), self.opacity, self.opacity_label, self.load_button):
+            row.addWidget(widget)
+        self.update_state(busy=False)
+
+    def set_images(self, images: list[tuple[np.ndarray, tuple]], show: bool):
+        """The SEM images, once loaded (the app's, read_display_images); shown at once if this tab asked for them."""
+        self.images = images
+        self.update_state(self.busy)
+        self.box.setChecked(show)
+
+    def update_state(self, busy: bool):
+        """Load SEM images only while they are not loaded and no job runs; the box and the opacity once loaded."""
+        self.busy = busy
+        loaded = self.images is not None
+        self.box.setEnabled(loaded)
+        self.opacity.setEnabled(loaded)
+        self.load_button.setEnabled(self.loadable and not loaded and not busy)
+
+    def shown(self) -> bool:
+        return self.images is not None and self.box.isChecked()
+
+    def map_opacity(self) -> float:
+        """The opacity of the colour maps: as chosen while the images are shown, else opaque."""
+        return self.opacity.value() / 100 if self.shown() else 1.0
+
+    def show_in(self, plots: list[pg.PlotItem], origin_nm: np.ndarray):
+        """The images behind each of these maps (data in µm relative to origin_nm) while shown, made the first time;
+        else hidden."""
+        for plot in plots:
+            if self.shown() and plot not in self.items:
+                self.items[plot] = backdrop_items(self.result, self.images, origin_nm)
+                for item in self.items[plot]:
+                    plot.addItem(item, ignoreBounds=True)
+                    item.setZValue(-200)  # below the colours; after addItem, which lifts it to its view box's -100
+            for item in self.items.get(plot, []):
+                item.setVisible(self.shown())
+
+    def _opacity_changed(self, percent: int):
+        self.opacity_label.setText(f"{percent} %")
+        self.changed.emit()
+
+
 class RegistrationView(QtWidgets.QWidget):
     def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None, on_calibration=None,
-                 stacked: bool = False):
+                 stacked: bool = False, on_load_images=None):
         """edit_areas(): opens the Areas window (the app's; None: no Areas... button). on_calibration(calibration):
         called when the other calibration is chosen in Calibration (D195; the app redoes it; None: no such chooser).
-        stacked: the maps one above the other (View > Maps one above the other, D197; set_stacked)."""
+        stacked: the maps one above the other (View > Maps one above the other, D197; set_stacked). on_load_images():
+        called by Load SEM images (D198; the app reads them, then calls set_images; None: that button disabled)."""
         super().__init__()
         r = result
         self.result, self.stacked = r, stacked
@@ -1556,6 +1658,8 @@ class RegistrationView(QtWidgets.QWidget):
             self.show_band.setToolTip("Show only the line centres or only the space centres on the maps, the means "
                                       "per row and per column and their frequency analysis. The errors stay those "
                                       "of the run's affine, fitted on every L/S centre.")
+        self.backdrop = SEMBackdrop(r, on_load_images)  # the SEM images behind the maps (D198)
+        self.backdrop.changed.connect(self.show_images)
         # The calibration (D195): the other one is redone on the run's contacts (on_calibration, the app's)
         self.calibration_label, self.calibration = QtWidgets.QLabel("   Calibration:"), QtWidgets.QComboBox()
         self.calibration.addItems([CALIBRATION_LABELS[name] for name in CALIBRATIONS])
@@ -1638,7 +1742,7 @@ class RegistrationView(QtWidgets.QWidget):
         row_controls = QtWidgets.QHBoxLayout()
         for widget in (self.columns_box, QtWidgets.QLabel("    Symbol size"), self.symbol_size,
                        QtWidgets.QLabel("   Line width"), self.line_width, QtWidgets.QLabel("   Ramp wiggles up to"),
-                       self.wiggle):
+                       self.wiggle, QtWidgets.QLabel("   "), self.backdrop):
             row_controls.addWidget(widget)
         row_controls.addStretch(1)
         row_controls.addWidget(map_data)
@@ -1742,12 +1846,23 @@ class RegistrationView(QtWidgets.QWidget):
     def update_state(self, busy: bool):
         """The Calibration chooser (D195): disabled while a job runs and for horizontal L/S (y only, by the moving
         window); between jobs it shows the run's calibration, so that a choice whose run was cancelled or failed goes
-        back to it."""
+        back to it. And Load SEM images (D198)."""
         self.calibration.setEnabled(not busy and not self.result.horizontal_ls)
         if not busy:
             self.calibration.blockSignals(True)
             self.calibration.setCurrentIndex(CALIBRATIONS.index(self.result.settings.calibration))
             self.calibration.blockSignals(False)
+        self.backdrop.update_state(busy)
+
+    def set_images(self, images: list[tuple[np.ndarray, tuple]], show: bool):
+        """The SEM images, loaded by the app (D198): the box enabled, and ticked if this tab asked for them."""
+        self.backdrop.set_images(images, show)
+
+    def show_images(self):
+        """The SEM images behind the three maps or not (D198), then the colour maps drawn again: transparent between the
+        contacts while the images are shown, at the opacity chosen."""
+        self.backdrop.show_in([panel.map for panel in self.panels], self.origin)
+        self.draw_maps()
 
     def set_areas(self, areas: list[Area]):
         """New areas (the Areas window's OK; D190): in the chooser, those ticked before by name still ticked."""
@@ -1888,16 +2003,21 @@ class RegistrationView(QtWidgets.QWidget):
         return panel.row + (1 if self.stacked else 2)
 
     def draw_maps(self):
+        """The dx and dy colour maps, white between the contacts, or transparent there while the SEM images are shown
+        behind them (D198), at the opacity chosen."""
+        transparent = self.backdrop.shown()
         for panel, image, component in self.maps:
             if self.grid_mode():  # one square per cell, the same at every zoom
                 cell = self.cell.value()
                 rows, cols = self.grid_mean.shape[:2]
-                image.setImage(colorize(self.grid_mean[:, :, component], self.color_bar.levels(), background=255),
-                               autoLevels=False)
+                image.setImage(colorize(self.grid_mean[:, :, component], self.color_bar.levels(), transparent,
+                                        background=255), autoLevels=False)
                 image.setRect(QtCore.QRectF(*self.grid_corner_um, cols * cell, rows * cell))
             else:
                 draw_map(panel.map, image, self.position_um, self.error_nm[:, component], self.color_bar.levels(),
-                         self.dot_um, self.devicePixelRatioF(), background=255, size_px=self.symbol_size.value())
+                         self.dot_um, self.devicePixelRatioF(), transparent, background=255,
+                         size_px=self.symbol_size.value())
+            image.setOpacity(self.backdrop.map_opacity())
 
     def set_line_width(self, width: int):
         """The lines of the means per row and per column, this many pixels wide (D121)."""
@@ -2028,12 +2148,16 @@ NO_LS_CD = ("This run was saved before MaskReg measured L/S CDs: restart the ana
 
 
 class ContactSizeTab(QtWidgets.QWidget):
-    def __init__(self, result: ReleaseResult, use_opengl: bool = True, on_measure=None, stacked: bool = False):
+    def __init__(self, result: ReleaseResult, use_opengl: bool = True, on_measure=None, stacked: bool = False,
+                 on_load_images=None):
         """The Contact size tab: ROI width, Run measurement, then the maps (ContactSizeView). on_measure(roi_width_nm)
         is called by Run measurement: the app measures in the background, then calls show_sizes. Sizes measured
-        before (result.contact_sizes) are shown at once. stacked: the maps one above the other (D197; set_stacked)."""
+        before (result.contact_sizes) are shown at once. stacked: the maps one above the other (D197; set_stacked).
+        on_load_images(): called by the maps' Load SEM images (D198; the app reads them, then calls set_images; None:
+        that button disabled); every new view of maps gets the images loaded so far, not shown."""
         super().__init__()
         self.result, self.use_opengl, self.view, self.stacked = result, use_opengl, None, stacked
+        self.images, self.on_load_images = None, on_load_images
         self.roi = QtWidgets.QDoubleSpinBox(decimals=1, maximum=1000.0, suffix=" nm")
         self.roi.setToolTip("xCD / yCD = mean of the chords, one per SEM pixel, in a band this wide through the "
                             "contact centre (0: the single chord through the centre)")
@@ -2051,15 +2175,33 @@ class ContactSizeTab(QtWidgets.QWidget):
         self.layout_.addLayout(bar)
         self.layout_.addStretch(1)  # replaced by the maps
         if result.line_space_cd is not None:
-            self._show(LineSpaceCDView(result.design_nm, result.line_space_cd, result.settings.row_gap_nm, use_opengl))
+            self._show(LineSpaceCDView(result.design_nm, result.line_space_cd, result.settings.row_gap_nm, use_opengl,
+                                       self.new_backdrop()))
         elif result.contact_sizes is not None:
             self.roi.setValue(result.contact_sizes.roi_width_nm)
             self.show_sizes(result.contact_sizes)
         self.update_state(busy=False)
 
+    def new_backdrop(self) -> SEMBackdrop:
+        """The SEM images controls of a new view of maps (D198), with the images loaded so far, not shown."""
+        backdrop = SEMBackdrop(self.result, self.on_load_images)
+        if self.images is not None:
+            backdrop.set_images(self.images, show=False)
+        return backdrop
+
+    def set_images(self, images: list[tuple[np.ndarray, tuple]], show: bool):
+        """The SEM images, loaded by the app (D198): kept for the views to come; the maps' box enabled, and ticked if
+        this tab asked for them."""
+        self.images = images
+        if self.view is not None:
+            self.view.backdrop.set_images(images, show)
+
     def update_state(self, busy: bool):
-        """Run measurement only with the run's tiles in memory and nothing else running; the note says why not."""
+        """Run measurement only with the run's tiles in memory and nothing else running; the note says why not. And
+        the maps' Load SEM images (D198)."""
         r = self.result
+        if self.view is not None:
+            self.view.backdrop.update_state(busy)
         self.run_button.setEnabled(r.tiles is not None and not busy)
         if r.kind != "images":
             self.note.setText(NOT_IMAGES)
@@ -2073,7 +2215,7 @@ class ContactSizeTab(QtWidgets.QWidget):
     def show_sizes(self, sizes: ContactSizes):
         """Replace the maps (or the empty space) by those of sizes."""
         self._show(ContactSizeView(self.result.design_nm, sizes, self.result.settings.row_gap_nm, self.use_opengl,
-                                   self.stacked))
+                                   self.stacked, self.new_backdrop()))
 
     def set_stacked(self, on: bool):
         """The Contact size maps side by side or one above the other (D197); the L/S CD tab has one map, across the
@@ -2094,13 +2236,15 @@ class ContactSizeView(QtWidgets.QWidget):
     COLUMNS = 3  # grid columns per quantity: the map, its mean per row, its colour bar
 
     def __init__(self, design_nm: np.ndarray, sizes: ContactSizes, row_gap_nm: float = 10.0, use_opengl: bool = True,
-                 stacked: bool = False):
+                 stacked: bool = False, backdrop: SEMBackdrop | None = None):
         """design_nm: (N, 2) contact positions, mask nm; sizes: their area (nm²), xCD and yCD (nm) on the SEM and
         on the design, in the same rows; row_gap_nm: see group_rows (rows on the design y, columns on the design x).
         Per quantity a map with its mean per row on its right and its mean per column below it (hidden unless ticked,
-        D189), as the Registration tab's maps (D188). stacked: the maps one above the other (D197; set_stacked)."""
+        D189), as the Registration tab's maps (D188). stacked: the maps one above the other (D197; set_stacked).
+        backdrop: the SEM images behind the maps and their controls, after Mean per column (D198; None: neither)."""
         super().__init__()
         self.sizes, self.design_nm, self.row_gap_nm, self.stacked = sizes, design_nm, row_gap_nm, stacked
+        self.backdrop = backdrop
         self.origin = np.round(design_nm.mean(axis=0), -3)  # whole µm
         self.position_um = (design_nm - self.origin) / 1000
         distance, _ = cKDTree(design_nm).query(design_nm, k=2)
@@ -2154,6 +2298,10 @@ class ContactSizeView(QtWidgets.QWidget):
         self.columns_box.toggled.connect(self.show_maps)
         controls.addWidget(QtWidgets.QLabel("  "))
         controls.addWidget(self.columns_box)
+        if backdrop is not None:
+            controls.addWidget(QtWidgets.QLabel("   "))
+            controls.addWidget(backdrop)
+            backdrop.changed.connect(self.show_images)
         controls.addStretch(1)
         for button in style.image_menus(self.shown_graphs):
             controls.addWidget(button)
@@ -2280,13 +2428,25 @@ class ContactSizeView(QtWidgets.QWidget):
             x_range, y_range = (centre - self.dot_um, centre + self.dot_um), (y0, y1)
         for k in self.in_layout:
             self.maps[k][0].map.vb.setRange(xRange=x_range, yRange=y_range, padding=0)
+        if self.backdrop is not None:  # a map shown for the first time gets its images (D198)
+            self.backdrop.show_in([self.maps[k][0].map for k in self.in_layout], self.origin)
         self.redraw.start()
 
+    def show_images(self):
+        """The SEM images behind the maps shown or not (D198), then the maps drawn again (draw_maps)."""
+        self.backdrop.show_in([self.maps[k][0].map for k in self.in_layout], self.origin)
+        self.draw_maps()
+
     def draw_maps(self):
+        """The maps shown, white between the contacts, or transparent there while the SEM images are shown behind them
+        (D198), at the opacity chosen."""
+        transparent = self.backdrop is not None and self.backdrop.shown()
+        opacity = 1.0 if self.backdrop is None else self.backdrop.map_opacity()
         for k, (box, (panel, image, bar)) in enumerate(zip(self.show_boxes, self.maps)):
             if box.isChecked():  # a hidden map is drawn when it is shown
                 draw_map(panel.map, image, self.position_um, self.values(k), bar.levels(), self.dot_um,
-                         self.devicePixelRatioF(), background=255)
+                         self.devicePixelRatioF(), transparent, background=255)
+                image.setOpacity(opacity)
 
     def shown_graphs(self):
         """For the image menus: the figure and the graphs shown, each map with its colour bar, then its means (the
@@ -2307,13 +2467,15 @@ SHOWN_FEATURES = {None: "L/S centres", horizontal_ls.LINE: "line centres", horiz
 
 class LineSpaceCDView(QtWidgets.QWidget):
     def __init__(self, design_nm: np.ndarray, cds: horizontal_ls.LineSpaceCD, row_gap_nm: float = 10.0,
-                 use_opengl: bool = True):
+                 use_opengl: bool = True, backdrop: SEMBackdrop | None = None):
         """design_nm: (N, 2) L/S centres, mask nm; cds: their CDs on the SEM and the design and their band (line or
         space), in the same rows; row_gap_nm: see group_rows. One map of the lines and spaces, or of one of them
         (D182), with the SEM edge where Edge puts it (horizontal_ls.EDGES, D183), and its mean per row on its right,
-        of the lines and of the spaces shown, each a line of its own (D184)."""
+        of the lines and of the spaces shown, each a line of its own (D184). backdrop: the SEM images behind the map
+        and their controls, after Value (D198; None: neither)."""
         super().__init__()
         self.cds, self.design_y, self.row_gap_nm = cds, design_nm[:, 1], row_gap_nm
+        self.backdrop = backdrop
         self.origin = np.round(design_nm.mean(axis=0), -3)  # whole µm
         self.position_um = (design_nm - self.origin) / 1000
         distance, _ = cKDTree(design_nm).query(design_nm, k=2)
@@ -2357,6 +2519,10 @@ class LineSpaceCDView(QtWidgets.QWidget):
         for widget in (QtWidgets.QLabel("Show:"), self.show_band, QtWidgets.QLabel("   Edge:"), self.edge,
                        QtWidgets.QLabel("   Value:"), self.sem_button, self.difference_button):
             controls.addWidget(widget)
+        if backdrop is not None:
+            controls.addWidget(QtWidgets.QLabel("   "))
+            controls.addWidget(backdrop)
+            backdrop.changed.connect(self.show_images)
         controls.addStretch(1)
         graphs = [("CD map", [self.plot, self.bar]), ("CD mean per row", [self.rows])]
         for button in style.image_menus(lambda: (self.figure, graphs)):
@@ -2428,7 +2594,16 @@ class LineSpaceCDView(QtWidgets.QWidget):
             if (self.cds.band[shown] == band).any():
                 self.legend.addItem(self.profiles[band], title)
 
+    def show_images(self):
+        """The SEM images behind the map or not (D198), then the map drawn again (draw_map)."""
+        self.backdrop.show_in([self.plot], self.origin)
+        self.draw_map()
+
     def draw_map(self):
+        """The map, white between the centres, or transparent there while the SEM images are shown behind it (D198),
+        at the opacity chosen."""
         shown = self.shown()
+        transparent = self.backdrop is not None and self.backdrop.shown()
         draw_map(self.plot, self.image, self.position_um[shown], self.values()[shown], self.bar.levels(),
-                 self.dot_um, self.devicePixelRatioF(), background=255)
+                 self.dot_um, self.devicePixelRatioF(), transparent, background=255)
+        self.image.setOpacity(1.0 if self.backdrop is None else self.backdrop.map_opacity())
