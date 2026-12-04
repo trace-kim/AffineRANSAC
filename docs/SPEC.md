@@ -689,7 +689,9 @@ of it), the share that pair within a quarter of the contact spacing (`PAIRING_GA
 distance to the nearest contact: wide against the noise, well below half the pitch), counted on the image with fewer
 (`agreement`, so contacts one image failed to detect do not count), and how far apart the two images lie (the length
 of the robust fit of those pairs, `fit_overlap`). An image placed wrong by more than the gate shows in the agreement,
-by less in the offset; by a whole pitch on a repeating pattern it lines up, which does not matter (D105). Where the
+by less in the offset; by a whole pitch on a repeating pattern it lines up, so this check cannot see it. It is a
+stitching failure all the same (D191): the overlap then merges different contacts, whose errors average into something
+neither had (user, 2026-11-08 and 2026-12-05); D105 covers only an image against its design. Where the
 pattern does not fully repeat, a whole-pitch slip still pairs most contacts, so the agreement is also compared with
 that of the other shifts of one image against the other (`placement_options` from where it is, up to `max_match_nm`;
 `OverlapCheck.better`): one that agrees clearly better (`ties`, the placement's rule) means the overlap does not line up
@@ -703,8 +705,12 @@ Why the agreement and not the mismatches of `scored_shifts` (D50) or the pairs (
 or two rows thick often has no contact inside a box of contacts shrunk by the tolerance, which scores the true shift
 worst; and the pairs alone let a shift that pairs most contacts win for being smaller (D138). The boxes of the
 agreement are those of each image's own contacts, not shrunk. The design is still stitched over all overlaps, and the realignment (D105)
-stitches the SEM over all overlaps whatever the method. On a repeating pattern the whole-pitch term of an image is not
-known, which does not matter (the design is ideal, D105) as long as each tile's SEM–design pairs use the same term:
+stitches the SEM over all overlaps whatever the method. On a repeating pattern the contacts' positions alone cannot
+tell an image's whole-pitch term against its neighbours (every such shift pairs all contacts): the tie rule decides
+(the smallest correction), which is right only while an image lies less than half a pitch from where the stage says,
+relative to its neighbours. A wrong term there is a stitching failure (D191) that the check above cannot see. What does
+not matter is the term of the whole mosaic against the design (the design is ideal, D105), as long as each tile's
+SEM–design pairs use the stitching's term:
 with this method `design_errors(follow_stitching=True)` (D134; research app, MaskReg pairs after the stitching,
 D143) lets the tied tiles choose their candidate by the shift
 after the corrections (candidate + SEM correction − design correction, at the tile's design centre), which agrees
@@ -1064,8 +1070,9 @@ followed, or they off it; on a pattern that nearly repeats some still pair by ch
 pairs, and is matched on its own if none come: a step at that seam, logged with `!!` (`offset_steps`: neighbouring
 images whose offsets differ by more than `design_tolerance_nm`). The offset is followed from tile to tile, so a scale
 added up over many tiles (D86's case) is followed too: no affine is needed before the pairing, and none is used. On a
-repeating pattern every tile then takes the whole-pitch term of the stitching, which does not matter (the design is
-ideal, D105), instead of its own, which can differ from its neighbours' by whole pitches. Contacts of an image moved
+repeating pattern every tile then takes the whole-pitch term of the stitching against the design, which does not
+matter (the design is ideal, D105; a whole-pitch term between two SEM images is a stitching failure, D191), instead of
+its own, which can differ from its neighbours' by whole pitches. Contacts of an image moved
 out beyond every design file are not paired. `match_shift_nm` holds each tile's offset after the corrections;
 `ambiguous` and `match_mismatches` are None.
 

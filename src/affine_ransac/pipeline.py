@@ -840,8 +840,8 @@ def overlap_checks(points: list[np.ndarray], centers: np.ndarray, fovs: np.ndarr
     wrong by more in the agreement. The agreement is also compared with that of the other shifts of tile j against
     tile i (up to search_nm from where it is, placement_options): one clearly better (ties) means the overlap does
     not line up even if most of its contacts pair, e.g. an image placed a whole pitch off where the pattern does not
-    fully repeat (D140). By a whole pitch on a pattern that repeats it lines up: every such shift ties (and that does
-    not matter, D105). by_fit (stitching method fingerprint, D144): the other shifts are compared as that method
+    fully repeat (D140). By a whole pitch on a pattern that repeats it lines up: every such shift ties, so this check
+    cannot see it, though it is a stitching failure (the overlap merges different contacts, D191). by_fit (stitching method fingerprint, D144): the other shifts are compared as that method
     chooses, by their residual first (clearly_better), so a contact row cut by an image frame, which can leave a
     contact or two of the true shift without a partner, does not outvote it. Overlaps where either image has fewer
     than min_matched such contacts (e.g. corners) are not checked.

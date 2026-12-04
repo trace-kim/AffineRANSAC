@@ -47,6 +47,9 @@ Staggered test mosaics, the release's own functions, one change at a time.
   alone a row off, at 3.2190 nm: it won by **0.0006 nm**. The right row was among photo 79's options.
 - **Stitching:** both versions put every photo within about 0.1 nm of its true position, apart from whole rows, which
   do no harm on a repeating array.
+  *Wrong, corrected by the user on 2026-11-08 and 2026-12-05 (D191): a whole row between two photos is a stitching
+  failure. Only a photo against its design is free of whole rows (D105). The test above counted such photos as
+  placed right, so it says nothing about them.*
 - **Clean grids:** photos were paired off in 8 of 16 mosaics with the old version and 5 of 16 with the new. Picking
   the answer where neighbours agree first fixed all 10 affected mosaics, in both versions.
 - **0.3 % missed holes:** all 8 mosaics were affected, in both versions. Agreement first still left 1–3 lone photos
