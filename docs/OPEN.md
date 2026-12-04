@@ -18,6 +18,7 @@ day; nothing here was confirmed again by the user that day.
 | Contour extraction checked against the design, several methods | 2026-11-27 | User: their images do not get proper contours; they suspect the recent changes (parameters, denoising) and want several methods, with the design's number of contours as the check. Measured here (synthetic, five setting sets including total variation with upscale 4): today's extraction gives the 2026-11-12 contours and the 2026-10-26 contacts to the last digit; the diagnosis window's reuse key holds every preparation setting (code checked). Proposed, nothing built: (1) per image, the SEM regions matched one to one with the design shapes shifted onto the image (matched, missing, extra, joined, split, at the border), results unchanged; (2) several threshold methods on one prepared image, per design shape the first in the user's order that matches one to one, refined as now, never chosen by nearness to the design (off by default); (3) seeds from the shrunk design grown over an edge image (watershed), as one more method (off by default). Added cost measured here (2026-11-27, synthetic 2048² image upscaled 4 times, one core, the added steps only): per extra threshold method about 1 s (blur and Otsu 0.23 s, three-class Otsu 0.41 s, CLAHE 0.27 s, regions 0.15 s, region × shape overlap 0.50 s), design shapes into labels 0.10 s once, OpenCV watershed 3.9 s (scikit-image's 37 s); the design shift search for contours not timed (depends on the edge points). Asked: what is wrong and for which pattern; whether an older dataset with its old parameters still gives good contours; whether every drawn shape shows in the image (assist features). Waiting for the answers and the go. |
 | Cell measured along its edges and centre: what follows the areas (D190) | 2026-12-04 | User: the cell is holes; no division of the extraction or calibration by area for the two-pattern dataset (one universal contour extraction; an image may hold both holes and line-like blobs, which may end in the next image). Code checked: the stitchings over all overlaps and image by image pair images by position only, so a frame stitches like any mosaic; what assumes vertical stripes is the stripe grouping by x, the measurement-order pairs (serpentine) with the slipped-pair check, the scan-direction check, the per-stripe window, the Stripes chooser, and the moving window, which slides along y only. Seen on a synthetic frame (offscreen): ticking a wide edge area, *View All fits the height* (D117) shows only the middle of the edge, its mean per column too, until zoomed out. Proposed, not built: measured-one-after-the-other pairs from consecutive overlapping file numbers where the scan is not a serpentine; off by default, a calibration per cell section with windows along its long side (not asked whether the user's "no different calibration" covers the cell too); a line per ticked area in the means. Asked: a calibration per section or one for the cell; whether a wide area should be fitted to its length. The same day, later: the row-wise raster (next row) needs the same pieces; proposed together there, with a recommendation for both questions. 2026-12-05: the user approved the row-wise raster's steps (*Asked for, not built*), which build both: windows along each group of side-by-side stripes' own direction, so one calibration per cell edge, and a map layout the user switches. 2026-12-05, step 1 built (D192, not run on the real data): stripes from the file numbers, so a frame measured edge by edge gets a stripe per edge and the centre cross one per bar, each a group of its own with windows along it; the measurement-order pairs are consecutive overlapping numbers; the chooser takes each stripe's box. Checked on synthetic frames only. |
 | Row-wise raster with a cell edge: why the stitching failed | 2026-12-05 | User ran a large folder of a staggered hole array measured in rows along x (each next row lower, x back to its start, no serpentine; the left third of the leftmost images blank absorber at the cell edge): stitching failed for many images near the first image (the cell's upper-left corner), though there were more than enough holes. The stitching method, the parameters and the pitch of that run were not said. **Corrected by the user (D191):** a whole-pitch offset between two SEM images is a stitching failure anywhere in the array, not only where an edge shows it; the proposal of 2026-12-04 called it harmless inside the array, wrongly (D105 covers only an image against its design). So on a repeating array a stitching whose contacts all pair is not thereby right, and the tie rule (the smallest correction) is right only while an image lies less than half a pitch from where the stage says, relative to its neighbours. **Found in the code, not known to be the user's cause** (synthetic points, scratch script, not in the repo): `pipeline.seen_pairs` and `matching._score` take the contacts both sides should see from the box of each side's own contacts, so an array that ends at a straight edge ties whole-pitch shifts exactly as one cut by the image frame: an edge image really 60 nm off on an 80 nm array is placed one pitch wrong, pairing every contact, and its design match too. **Other causes not ruled out:** contacts found in the blank absorber; offsets beyond `max_match_nm` after the return move or early in the run; the wrong measured-one-after-the-other pairs under *all overlaps* / *measurement order first* (step 1, built 2026-12-05, D192: now the neighbours within each row; see *Known problems* for what that leaves). **Asked on 2026-12-04, not answered:** the Stitching tab's headline and method; for one failed image whether *measured* or *design* says not stitched, and its shift against the pitch; what failed looks like with the SEM images and contours loaded (holes off each other, the edge a pitch off, contours in the blank part); the pitch, `max_match_nm`, `min_matched`. **Waiting for these, not built:** the automatic stitching options, each off by default: contacts expected inside the other image's frame, so that pattern edges count; placement in measurement order, each image starting from the one before; the design pairing seeded from an image with a clear match. The six steps the user approved are built (D192–D197, under *Built* below), waiting for the user's run. |
+| Row-wise raster, the six steps built: which of the review's fixes to make | 2026-12-05 | The six steps (D192 to D197) were each built by a dispatched session and reviewed afterwards; nothing was fixed in review, as the user asked ("do not fix it unless there is an absolutely critical fix required. Just keep a log of fixes required and tell me afterwards"), and nothing critical was found. The fixes wanted are listed under *Known problems, not fixed* (the part headed *Found in the review of the six steps*) and, for the forward-only raster's measurement-order reference, in the item above it. Told to the user on 2026-12-05. Waiting for: which of them to make; and the width and scaling of the screens MaskReg runs on (the window now needs about 1650 px, measured offscreen). |
 | Load contours: the "same centres" check is too loose | 2026-10-30 | `release/analysis.read_contours` compares with `np.allclose(..., atol=0.01)` and the default relative tolerance, which allows about 10 nm per mm of coordinate; the spec says within 0.01 nm (D141). Code checked: still so. The fix is `rtol=0` and a test at mask-scale coordinates; it may flag runs that pass today. Waiting for the go. |
 | Stripe drift: one unmatched tile breaks the chain (research app) | 2026-10-09 | A tile whose overlaps do not match breaks the stitching in measurement order: only the largest piece is placed, the rest stays nominal, and the drift-corrected sets lose most tiles. Code checked: a tile not stitched in measurement order still stays nominal. Options told to the user: bridge the breaks through the all-overlap placement, or flag tiles with large offsets. Waiting for the choice. |
 | Single tiles paired one row off on a repeating array | 2026-10-28 | `docs/notes/2026-10-28-single-tile-row-off.md`: two flaws in `matching.consistent_choice`, found on synthetic staggered mosaics, not confirmed on the real data; the note ends with four questions to the user. Spec S5 *Known problem* 1 and 2 are earlier synthetic diagnoses that the user did not accept. D143 and D144 (below) were built the same day. |
@@ -102,6 +103,67 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   not stitched in it; the slipped-pair check and the guide of *measurement order first* then cover that row only
   (code checked, synthetic rows). Left for a decision: the return move between rows is a pair of images measured far
   apart; a fix would pair each row's first image with the row before it, which changes what the stitching uses.
+  On a large folder that warning is one very long log line naming every other image; it reads like a failed
+  stitching, which it is not (the placement itself uses every overlap).
+
+Found in the review of the six steps of the row-wise raster (2026-12-05; D192 to D197). Nothing was fixed (user:
+fix nothing unless critical, keep a log, tell afterwards). Everything here was measured or checked on this PC with
+synthetic folders or with counts alone, nothing on the real data. Which of them to fix waits for the user (*Waiting
+for the user's decision*).
+
+- **Run file larger and slower to save (D193).** The run file now also holds every observation and, per contact,
+  which observations it merges, so that a change of the calibration redoes the calibration alone. Measured on counts
+  alone (6.0 million contacts, 8.1 million observations, random values): about 24 s more per save and 220 MiB more
+  per run file (five backups are kept); opening such a run takes about 3 s and 1.1 GiB of memory more. Wanted: the
+  member lists kept flat (values and lengths) in the result and in the calibration.
+- **The store (D193): what extracts again.** It keeps one extraction per image, that of the last settings: going
+  back to earlier contour settings extracts again. `design_search_nm`, `design_tolerance_nm`, `min_match_fraction`
+  and `realign` extract every image again too, because the design check runs with the detection. Horizontal L/S is
+  not stored. Files of images taken out of the folder are never removed. Stored images are read one after another
+  (about 1 ms each here; not known on a network share).
+- **A test run narrower than three images (D194 with D192).** A test run takes its stripes and its images measured
+  one after the other from the chosen images alone. On rows measured forward only (synthetic 4 × 5): a rectangle
+  one image wide becomes one vertical stripe, with the moving windows along y; two images wide, the stripes are
+  right but the last image of a row is paired with the first of the next; three wide is as in the whole folder.
+  Until fixed, draw the rectangle at least three images along the rows. Wanted: stripes and pairs from the whole
+  folder's image list.
+- **Test run, two smaller ones (D194).** A test run started with no folder open has no areas, and *Analyse the whole
+  folder* after it saves a run without the areas of the folder's saved run (that run is in `MaskReg_backups`).
+  After a test run that fails with an ordinary error the window shows the full run again, without the mark in the
+  title, yet F5 repeats the test run.
+- **The window cannot be as narrow as before (D195, D196).** The Calibration chooser stands in the Registration
+  tab's first control row. Measured offscreen with the Segoe UI 9 pt font on a synthetic scan: the narrowest window
+  was 1454 px before D195 and is 1650 px since (Registration tab 1450 → 1646 px; Stitching tab 1189 → 1342 px, and
+  1378 px with D196's two buttons); the real Windows style may add or take some tens of pixels. On a screen narrower
+  than that in Windows' own units (1920 px at 125 % is 1536) the right end of that row (*Copy image*, *Save image*)
+  is off the screen. Wanted: the chooser on the second control row. The user's screens are not known.
+- **Choosers and the other parameters (D195).** A choice in *Method* or *Calibration* restarts with every current
+  parameter, not only the chosen one: with another parameter changed in the Parameters window and its restart
+  declined, a choice of calibration runs the whole analysis again. After a choice whose run was cancelled or failed,
+  the chooser shows the run's value again but the chosen value stays the current parameter (F5 applies it). Both as
+  asked of the session that built it; told to the user.
+- **Alignment by hand (D196).** *This image and the rest of its stripe* gives every later image of the stripe the
+  same offset: on a stripe whose later images are in place it puts them off by that offset (checked: the next image
+  of the synthetic folder, really in place, ended a pitch off). A pin moves the image's contacts for the stitching,
+  not its field: the overlaps are still cut at the stage positions, which suits an offset of about a pitch, less so
+  several. A restart cancelled or failed after a pin change loses that change. The Align window lists every position
+  that pairs (35 on the synthetic array, the wrong and the right one both pairing every contact): where no pattern
+  edge or defect is in view, nothing in it can tell them apart (D191).
+- **Maps one above the other with *Mean per column* ticked (D197).** Six graphs then share the height, each with its
+  own title, tick labels and axis title. Measured offscreen in a window 900 px high (Segoe UI 9 pt, a synthetic
+  117 × 7.9 µm field): the Registration maps are 33 px high and the field is drawn 486 × 33 px in them, the three
+  Contact size maps 25 px; the tick labels of the means per column overlap and their axis titles are cut. The mean
+  per column is the profile along x, the one a row-wise measurement is read by. Wanted, the user to choose: a map
+  and its mean per column on one x axis; or the stacked figure scrolling, each map with a least height; or a choice
+  of the maps the Registration tab shows. Also: switching back to side by side leaves the Contact size tab at its
+  View All, not at the view it had after a map was ticked.
+- **Two tests that depend on the fonts (D197).** `tests/test_release_stacked.py`,
+  `test_side_by_side_the_maps_show_what_they_showed_before_the_switch` (wide and tall), pins map sizes in pixels and
+  x ranges that follow from them. They pass where Qt's offscreen platform finds no fonts, as on this PC; run here
+  with the Windows fonts made visible to it (`QT_QPA_FONTDIR`), both fail though nothing is wrong, and PySide6 and
+  pyqtgraph are not pinned to a version. A failure of these two on another PC says nothing about MaskReg. Checked
+  another way in the review: the same window run on the code before and after D197 gave identical view ranges and
+  pictures with the switch off. Wanted: pin what does not depend on fonts.
 
 ## Parked: not asked for, here so they are not invented twice
 
