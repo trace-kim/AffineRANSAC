@@ -24,6 +24,8 @@
   pre-analysed contour CSVs): the bounding box of the contacts each tile reports.
 - tile_stripes(), measurement_pairs(): the stripes of a serpentine scan and the pairs of images
   measured one after the other (stitch_tiles(only_pairs=...) stitches only those).
+- measured_stripes(), measured_pairs(), stripe_groups(): the same from the measurement order, whichever way the
+  stripes run (D192; MaskReg), and the groups of stripes lying side by side.
 
 Tile data is passed as plain arguments (paths, nm values), not as metadata records, so this
 module works with any metadata reader.
@@ -49,7 +51,7 @@ from affine_ransac.geometry.polygon import contact_sizes, polygon_centroid
 from affine_ransac.io.design import contact_outlines, load_layout, read_contacts, read_contacts_tone_reversed
 from affine_ransac.io.sem_image import load_sem_image
 from affine_ransac.matching import candidate_shifts, match_points_tree, match_with_shift
-from affine_ransac.overlap import match_overlap, overlapping_pairs, points_in_box
+from affine_ransac.overlap import match_overlap, overlap_box, overlapping_pairs, points_in_box
 from affine_ransac.overlap_fit import OverlapFit, fit_overlap
 from affine_ransac.step_log import StepLog, timed
 from affine_ransac.stitching import apply_correction, solve_tile_affines, solve_tile_rigid, solve_tile_shifts
@@ -960,22 +962,103 @@ def tile_stripes(centers: np.ndarray, image_centers: np.ndarray | None = None) -
     return stripe
 
 
-def stripe_ranges(centers: np.ndarray, fovs: np.ndarray, stripe: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(low, high), each (n_stripes,): the x range (nm) covered by the tiles (centres, sizes) of each stripe
-    (stripe: per tile, tile_stripes)."""
+TURN_DEGREES = 45.0  # measured_stripes: a step this far or further from a stripe's direction ends the stripe
+SCATTER = 0.1  # measured_stripes: a step's part along an axis below this fraction of the image size there is scatter
+
+
+def stripe_step(step: np.ndarray, size: np.ndarray) -> np.ndarray:
+    """(2,) the step between two image centres, nm, with its part along x or y set to 0 where it is below SCATTER of
+    the image size along that axis (the stage's scatter, not a move)."""
+    return np.where(np.abs(step) < SCATTER * size, 0.0, step)
+
+
+def measured_stripes(centers: np.ndarray, sizes: np.ndarray, order: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The stripes as measured (D192): (stripe of each tile (n_tiles,), numbered in the order measured; direction
+    of each stripe (n_stripes, 2), a unit vector with its larger component positive).
+    order: the measurement order of the tiles (the file numbers). Walking the tiles in that order, the next tile
+    continues the current stripe when its step (stripe_step) goes the same way as the stripe, less than
+    TURN_DEGREES from the stripe's direction, or is scatter only (0); otherwise it starts a new stripe. A stripe's
+    direction is set by its first step, which must go to a tile whose field overlaps the one before; later steps
+    need not (a missing image does not end a stripe). So a turn (the sideways step of a serpentine, a corner of a
+    frame) or a jump back (the return of a forward-only raster) ends a stripe. A stripe of one tile takes the
+    direction of the stripe measured before it, else of the next, else y."""
+    tiles = np.argsort(order, kind="stable")
+    stripe = np.zeros(len(centers), dtype=np.int64)
+    headings = [None]  # per stripe, its first step as measured (unit vector), None until it has one
+    turn = np.cos(np.radians(TURN_DEGREES))
+    for before, k in zip(tiles[:-1], tiles[1:]):
+        step = stripe_step(centers[k] - centers[before], sizes[before])
+        length = np.linalg.norm(step)
+        if length == 0:  # scatter only: the same place, the same stripe
+            pass
+        elif headings[-1] is None and overlap_box(centers[before], sizes[before], centers[k], sizes[k]) is not None:
+            headings[-1] = step / length  # the stripe's first step
+        elif headings[-1] is None or step @ headings[-1] <= turn * length:  # a turn or a jump: k starts a stripe
+            headings.append(None)
+        stripe[k] = len(headings) - 1
+    known = [k for k, h in enumerate(headings) if h is not None]
+    direction = np.tile([0.0, 1.0], (len(headings), 1))
+    for k in range(len(headings)):  # one tile: the stripe before it, else the next, else y
+        source = max((j for j in known if j <= k), default=min(known, default=None))
+        if source is not None:
+            direction[k] = headings[source]
+    largest = direction[np.arange(len(direction)), np.abs(direction).argmax(axis=1)]
+    return stripe, direction * np.where(largest < 0, -1.0, 1.0)[:, None] + 0.0  # + 0.0: no -0.0
+
+
+def measured_pairs(centers: np.ndarray, sizes: np.ndarray, order: np.ndarray) -> set:
+    """Tile pairs (i, j), i < j, measured one after the other (consecutive in `order`, the file numbers) whose fields
+    overlap (D192): for stitch_tiles(only_pairs=...) and the guide of measurement order first. On a complete
+    serpentine the same pairs as measurement_pairs."""
+    tiles = np.argsort(order, kind="stable")
+    return {(int(min(a, b)), int(max(a, b))) for a, b in zip(tiles[:-1], tiles[1:])
+            if overlap_box(centers[a], sizes[a], centers[b], sizes[b]) is not None}
+
+
+def stripe_groups(stripe: np.ndarray, direction: np.ndarray, overlaps) -> tuple[np.ndarray, np.ndarray]:
+    """The groups of stripes lying side by side (D192): stripes parallel (directions less than TURN_DEGREES apart)
+    whose images overlap, taken transitively. (group of each stripe (n_stripes,), numbered by their first stripe;
+    direction of each group (n_groups, 2): that of its stripe with the most tiles, the first of them on a tie).
+    stripe: per tile (measured_stripes); direction: per stripe; overlaps: the tile pairs (i, j) whose fields
+    overlap (tile_neighbours). A serpentine or a raster is one group; a cell frame a group per edge."""
+    n = len(direction)
+    linked = np.zeros((n, n), bool)  # stripes with overlapping images
+    for i, j in overlaps:
+        linked[stripe[i], stripe[j]] = linked[stripe[j], stripe[i]] = True
+    linked &= np.abs(direction @ direction.T) > np.cos(np.radians(TURN_DEGREES))  # and parallel
+    group = np.full(n, -1, dtype=np.int64)
+    for first in range(n):  # every stripe not yet in a group starts the next one, with all it links to
+        if group[first] < 0:
+            found, todo = group.max() + 1, [first]
+            while todo:
+                s = todo.pop()
+                if group[s] < 0:
+                    group[s] = found
+                    todo.extend(np.flatnonzero(linked[s] & (group < 0)))
+    tiles = np.bincount(stripe, minlength=n)
+    longest = [np.flatnonzero(group == g)[np.argmax(tiles[group == g])] for g in range(group.max() + 1)]
+    return group, direction[longest]
+
+
+def stripe_boxes(centers: np.ndarray, fovs: np.ndarray, stripe: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(low, high), each (n_stripes, 2): the box (x and y, nm) covered by the fields (centres, sizes) of each
+    stripe's tiles (stripe: per tile)."""
     stripes = range(stripe.max() + 1)
-    low = np.array([(centers[stripe == s, 0] - fovs[stripe == s, 0] / 2).min() for s in stripes])
-    high = np.array([(centers[stripe == s, 0] + fovs[stripe == s, 0] / 2).max() for s in stripes])
+    low = np.array([(centers[stripe == s] - fovs[stripe == s] / 2).min(axis=0) for s in stripes]).reshape(-1, 2)
+    high = np.array([(centers[stripe == s] + fovs[stripe == s] / 2).max(axis=0) for s in stripes]).reshape(-1, 2)
     return low, high
 
 
-def contact_stripes(x_nm: np.ndarray, centers: np.ndarray, fovs: np.ndarray, stripe: np.ndarray) -> np.ndarray:
-    """(N, n_stripes) bool: whether each contact (x, nm) lies in the x range of each stripe (stripe_ranges). A
-    contact in the overlap of two stripes is in both; one outside every stripe is put in the nearest."""
-    low, high = stripe_ranges(centers, fovs, stripe)
-    inside = (x_nm[:, None] >= low) & (x_nm[:, None] <= high)
+def contact_stripes(xy_nm: np.ndarray, centers: np.ndarray, fovs: np.ndarray, stripe: np.ndarray) -> np.ndarray:
+    """(N, n_stripes) bool: whether each contact (x, y, nm) lies in the box of each stripe (stripe_boxes). A
+    contact in the overlap of two stripes is in both; one outside every stripe is put in the nearest box."""
+    low, high = stripe_boxes(centers, fovs, stripe)
+    x, y = xy_nm[:, :1], xy_nm[:, 1:]
+    inside = (x >= low[:, 0]) & (x <= high[:, 0]) & (y >= low[:, 1]) & (y <= high[:, 1])
     outside = np.flatnonzero(~inside.any(axis=1))
-    inside[outside, np.argmin(np.abs(x_nm[outside, None] - (low + high) / 2), axis=1)] = True
+    if len(outside):  # few: their distance to every box
+        beyond = np.maximum(np.maximum(low - xy_nm[outside, None], xy_nm[outside, None] - high), 0.0)
+        inside[outside, np.argmin(np.linalg.norm(beyond, axis=2), axis=1)] = True
     return inside
 
 

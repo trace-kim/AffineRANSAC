@@ -61,7 +61,7 @@ from affine_ransac.analysis import BY_IMAGE, ContactSizes, better_text
 from affine_ransac.geometry.affine import apply_affine, recentre
 from affine_ransac.overlap import points_in_box
 from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, StitchResult, contact_spacing,
-                                    contact_stripes, pair_kind, stripe_ranges)
+                                    contact_stripes, pair_kind, stripe_boxes)
 from affine_ransac.registration import band_means, error_summary, grid_means, largest_ramp, noise_sigma, row_means
 from affine_ransac.release import horizontal_ls, style
 from affine_ransac.release.analysis import ReleaseResult, tile_affines
@@ -1189,14 +1189,33 @@ def spectrum_icon() -> QtGui.QIcon:
     return QtGui.QIcon(pixmap)
 
 
+def windows_along(m) -> str:
+    """The directions the moving windows slide along (MovingWindowResult.direction, D192), in words: 'y' (also every
+    run saved before), 'x', 'x and y', or a unit vector such as '(0.71, 0.71)'."""
+    if not len(m.direction):
+        return "y"
+    names = {"x" if abs(d[1]) < 1e-12 else "y" if abs(d[0]) < 1e-12 else f"({d[0]:.2f}, {d[1]:.2f})"
+             for d in m.direction}
+    return " and ".join(sorted(names))
+
+
+def stripe_axes(r: ReleaseResult) -> np.ndarray:
+    """(n_stripes,) the axis each stripe runs along: 0 (x) or 1 (y; every stripe of a run saved before D192)."""
+    if not len(r.stripe_direction):
+        return np.ones(r.stripe.max() + 1, dtype=int)
+    return (np.abs(r.stripe_direction[:, 1]) >= np.abs(r.stripe_direction[:, 0])).astype(int)
+
+
 def image_step(r: ReleaseResult, axis: int) -> float | None:
-    """The tiles' step (nm) along x (between the stripes) or y (within a stripe): the median distance between
-    neighbouring tile centres; None if there is none (one stripe, along x)."""
+    """The tiles' step (nm) along x or y, whichever way the stripes run (D192): within the stripes that run along that
+    axis, else between the stripes (their mean centres): the median distance between neighbouring tile centres; None
+    if there is none (one stripe, across)."""
     stripes = np.unique(r.stripe)
-    if axis == 0:
-        groups = [np.array([r.centers[r.stripe == s, 0].mean() for s in stripes])]
+    along = [s for s in stripes if stripe_axes(r)[s] == axis]
+    if along:
+        groups = [r.centers[r.stripe == s, axis] for s in along]
     else:
-        groups = [r.centers[r.stripe == s, 1] for s in stripes]
+        groups = [np.array([r.centers[r.stripe == s, axis].mean() for s in stripes])]
     steps = np.concatenate([np.diff(np.sort(group)) for group in groups])
     steps = steps[steps > 1.0]
     return float(np.median(steps)) if len(steps) else None
@@ -1336,7 +1355,8 @@ class RegistrationView(QtWidgets.QWidget):
         distance, _ = cKDTree(r.design_nm).query(r.design_nm, k=2)
         self.pitch_nm = float(np.median(distance[:, 1]))
         self.dot_um = 0.4 * self.pitch_nm / 1000  # a disk of ~0.4 x the pitch when zoomed in
-        self.in_stripe = contact_stripes(r.design_nm[:, 0], r.centers, r.sizes, r.stripe)
+        self.in_stripe = contact_stripes(r.design_nm, r.centers, r.sizes, r.stripe)
+        self.corrected = np.isfinite(r.moving.residuals[:, 1])  # D192: a contact with no window of 3 has no error
         self.in_area = in_areas(r.design_nm, r.areas)
 
         # One figure: the arrow map (arrows coloured by their length dr, profiles of dr, its own colour bar), then
@@ -1401,9 +1421,10 @@ class RegistrationView(QtWidgets.QWidget):
         self.grid_lines.setToolTip("Grid lines on the maps")
         self.grid_lines.setChecked(True)
         self.grid_lines.toggled.connect(self.show_grid_lines)
-        low, high = stripe_ranges(r.centers, r.sizes, r.stripe)
-        self.stripes = StripeSelector([f"Stripe {k + 1}  (x {a / 1000:.1f} to {b / 1000:.1f} µm)"
-                                       for k, (a, b) in enumerate(zip(low, high))], self.select_stripes)
+        low, high = stripe_boxes(r.centers, r.sizes, r.stripe)
+        across = 1 - stripe_axes(r)  # each stripe named by its range across it (D192)
+        self.stripes = StripeSelector([f"Stripe {k + 1}  ({'xy'[a]} {low[k, a] / 1000:.1f} to {high[k, a] / 1000:.1f} µm)"
+                                       for k, a in enumerate(across)], self.select_stripes)
         # The areas the user drew (D190): none ticked at start (every contact); ticked, only their contacts
         self.areas = StripeSelector([area.name for area in r.areas], self.select_stripes, "Areas", keep_one=False,
                                     tip="The areas whose contacts the maps and profiles show (a contact in two areas "
@@ -1521,6 +1542,13 @@ class RegistrationView(QtWidgets.QWidget):
         selected = self.stripes.selected()
         shown = self.in_stripe[:, selected].any(axis=1)
         note = ""
+        if not (shown & self.corrected).any():  # as the last ticked stripe, a choice that leaves nothing is not taken
+            note = "No contact of the ticked stripes is corrected: every stripe shown. "
+            selected = list(range(self.in_stripe.shape[1]))
+            self.stripes.set_selected(selected, notify=False)
+            shown = self.in_stripe.any(axis=1)
+        uncorrected = int((shown & ~self.corrected).sum())
+        shown &= self.corrected  # D192: a contact without a window of 3 contacts has no error to show
         areas = self.areas.selected()
         if areas:  # D190: only the contacts of the ticked areas
             inside = shown & self.in_area[:, areas].any(axis=1)
@@ -1554,9 +1582,12 @@ class RegistrationView(QtWidgets.QWidget):
         self.color_bar.setLevels((-limit, limit))
         self.dr_bar.setLevels((0.0, float(np.percentile(length, 99)) or 1.0))
 
-        window = f"moving-window affine: window {s.moving_window_um:g} µm, step {s.moving_step_um:g} µm"
+        along = windows_along(r.moving)
+        window = f"moving-window affine: window {s.moving_window_um:g} µm, step {s.moving_step_um:g} µm" + \
+            (f", along {along}" if along != "y" else "")
         fitted = "fitted per stripe, every image by its own stripe's windows" if s.moving_window_per_stripe else \
-            "fitted on every contact"
+            "fitted per group of stripes side by side, every image by its own group's windows" if len(r.moving.group) \
+            else "fitted on every contact"
         measured = "measured (SEM, in-image distortion removed)" if r.intrafield is not None else "measured (SEM)"
         total = self.in_stripe.shape[1]
         stripes = f"all {total} stripes" if len(selected) == total else \
@@ -1573,6 +1604,9 @@ class RegistrationView(QtWidgets.QWidget):
                        "X is unmeasured")
         else:
             summary = summary_text(self.error_nm)
+        if uncorrected:
+            summary += (f". {uncorrected} {self.features} of these stripes are not corrected (no window of 3 contacts "
+                        f"in their stripes) and not shown")
         self.summary.setText(f"{note}<b>{len(self.error_nm)} {self.features}</b> of {stripes}, {len(self.contact_rows[0])} rows, "
                              f"{len(self.contact_columns[0])} columns. Error = {measured} − design after the "
                              f"{window}, {fitted}: {summary}.")
@@ -1774,8 +1808,8 @@ class RegistrationView(QtWidgets.QWidget):
         positions_um = self.result.design_nm / 1000
         errors_nm = self.result.moving.residuals
         unmeasured_x = self.result.horizontal_ls
-        writer.writerows((x, y, None if unmeasured_x else dx, dy)
-                         for (x, y), (dx, dy) in zip(positions_um, errors_nm, strict=True))
+        writer.writerows((x, y, None if unmeasured_x or np.isnan(dx) else dx, None if np.isnan(dy) else dy)
+                         for (x, y), (dx, dy) in zip(positions_um, errors_nm, strict=True))  # blank: not corrected
 
     def copy_map_data(self, delimiter: str):
         out = io.StringIO()

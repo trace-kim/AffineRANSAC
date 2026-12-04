@@ -80,11 +80,13 @@ class Settings:
     ransac_seed: int = setting(0, "RANSAC random samples are reproducible for a given seed")
     ransac_delay_ms: int = setting(300, "RANSAC monitor: pause between steps")
     row_gap_nm: float = setting(10.0, "Rows: a new row starts where the sorted design y jumps by more than this")
-    moving_window_um: float = setting(40.0, "Moving-window affine: window height along y")
-    moving_step_um: float = setting(5.0, "Moving-window affine: the window moves up this much each step")
+    moving_window_um: float = setting(40.0, "Moving-window affine: window length along y (MaskReg: along the "
+                                            "direction the stripes were measured in)")
+    moving_step_um: float = setting(5.0, "Moving-window affine: the window moves on this much each step")
     moving_window_per_stripe: bool = setting(False, "Moving-window affine fitted per stripe: every image corrected by "
                                                     "the windows of its own stripe (stripes are measured at different "
-                                                    "times and drift differently); off: every window spans all stripes")
+                                                    "times and drift differently); off: every window spans the stripes "
+                                                    "lying side by side (a cell frame: each edge on its own)")
     in_image_correction: bool = setting(False, "Remove the distortion shared by all SEM images (the same at the same "
                                                "place in every image, e.g. of the scan) from the measured centres "
                                                "before stitching: one smooth formula over the image, every power of x "

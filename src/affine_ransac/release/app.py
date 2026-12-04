@@ -651,7 +651,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.about(self, "About MaskReg", f"<b>MaskReg {__version__}</b> - mask registration "
                                     f"analyzer<br><br>Stitches the SEM tiles of a folder, compares every contact with "
                                     f"the design and reports the registration error, measured − design, after a "
-                                    f"moving-window affine along y.<br><br>Saved analyses: file format {FORMAT}, "
+                                    f"moving-window affine along the stripes.<br><br>Saved analyses: file format {FORMAT}, "
                                     f"analysis {ANALYSIS}.")
 
     # --- showing a result -------------------------------------------------------------------------

@@ -29,7 +29,8 @@ from affine_ransac.release.app import MaskRegWindow
 from affine_ransac.release.cache import BACKUPS, CACHE_NAME, cache_paths, load_cache, save_cache
 from affine_ransac.release.views import (NEEDS_TILES, NOT_IMAGES, ContactSizeTab, ContactSizeView, RegistrationView,
                                          StitchingView)
-from test_analysis import IMAGE_SETTINGS, PITCH, STAGE, write_contour_folder, write_image_folder
+from affine_ransac.stitching import placement_corrections
+from test_analysis import FOV, IMAGE_SETTINGS, PITCH, STAGE, write_contour_folder, write_image_folder
 
 
 def test_contour_folder_gives_the_stitching_and_the_moving_window_error(tmp_path):
@@ -1211,27 +1212,44 @@ def test_release_defaults(tmp_path):
     assert "layer" not in PARAMETERS["images"] and "datatype" not in PARAMETERS["images"]  # detected
 
 
-def test_the_scan_direction_comes_from_the_file_numbers():
-    from affine_ransac.pipeline import tile_stripes
-    from affine_ransac.release.analysis import file_numbers, scan_direction
+def test_the_scan_comes_from_the_file_numbers():
+    """D79, D192: the file numbers give the stripes as measured and which way each ran, logged as found; a
+    forward-only raster is a scan like any other. Without distinct numbers: the stripes by centre x, with !!."""
+    from affine_ransac.pipeline import measurement_pairs, tile_stripes
+    from affine_ransac.release.analysis import file_numbers, measured_scan
+    sizes = np.full((6, 2), 2880.0)
     # 2 stripes x 3 images, serpentine: stripe 1 measured downward (CD1 at the top), stripe 2 upward.
     centers = np.array([(0, 2), (0, 1), (0, 0), (1, 0), (1, 1), (1, 2)], dtype=float) * 2600
     names = [f"CD{k:06d}" for k in range(1, 7)]
     lines = []
-    assert scan_direction(names, centers, tile_stripes(centers), True, lines.append) is False
-    assert lines == ["Scan: first stripe measured downward (file numbers)"]
+    scan = measured_scan(names, centers, sizes, tile_stripes(centers), Settings(), lines.append)
+    assert scan.first_upward is False and scan.stripe.tolist() == [0, 0, 0, 1, 1, 1]
+    assert lines == ["Scan (file numbers): 2 stripes along y, serpentine, the first downward"]
 
-    lines = []  # every stripe upward: a raster, not a serpentine
+    lines = []  # every stripe upward: a raster, not a serpentine, and no !!
     raster = np.array([(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)], dtype=float) * 2600
-    assert scan_direction(names, raster, tile_stripes(raster), False, lines.append) is True
-    assert lines[1].startswith("!! Stripe(s) [2] do not alternate")
+    scan = measured_scan(names, raster, sizes, tile_stripes(raster), Settings(first_stripe_upward=False), lines.append)
+    assert scan.first_upward is True and lines == ["Scan (file numbers): 2 stripes along y, each measured upward"]
+    lines = []  # rows along x, each from the left: the stripes are the rows
+    rows = raster[:, ::-1] * [1, -1]
+    scan = measured_scan(names, rows, sizes, tile_stripes(rows), Settings(first_stripe_upward=False), lines.append)
+    assert lines == ["Scan (file numbers): 2 stripes along x, each measured left to right"]
+    assert scan.first_upward is False and scan.direction.tolist() == [[1.0, 0.0], [1.0, 0.0]]  # kept: not along y
+
+    lines = []  # horizontal L/S (D170): as before D192, the stripes by centre x, the pairs from the detected direction
+    scan = measured_scan(names, raster, sizes, tile_stripes(raster), Settings(first_stripe_upward=False), lines.append,
+                         by_x_only=True)
+    assert lines[:2] == ["2 stripe(s)", "Scan: first stripe measured upward (file numbers)"]
+    assert lines[2].startswith("!! Stripe(s) [2] do not alternate")
+    assert scan.first_upward is True and scan.pairs == measurement_pairs(raster, tile_stripes(raster), True)
 
     assert file_numbers(["CD7", "CD10"]).tolist() == [7, 10]
     assert file_numbers(["CD7", "tile"]) is None and file_numbers(["A1", "B1"]) is None
     lines = []
-    assert scan_direction(["a", "b", "c", "d", "e", "f"], centers, tile_stripes(centers), True,
-                          lines.append) is True  # fallback
-    assert lines[0].startswith("!! Scan direction not known")
+    scan = measured_scan(["a", "b", "c", "d", "e", "f"], rows, sizes, tile_stripes(rows), Settings(), lines.append)
+    assert scan.first_upward is True and scan.stripe.tolist() == tile_stripes(rows).tolist()  # fallback
+    assert scan.pairs == measurement_pairs(rows, tile_stripes(rows), True)
+    assert lines[0].startswith("!! The file names carry no distinct numbers") and "3 stripe(s) taken by centre x" in lines[0]
 
 
 def test_a_run_stores_the_detected_direction(tmp_path):
@@ -1240,8 +1258,264 @@ def test_a_run_stores_the_detected_direction(tmp_path):
     with pytest.warns(UserWarning):
         result = analyse_folder(tmp_path, "contour CSV", Settings(first_stripe_upward=False), log=lines.append)
     assert result.settings.first_stripe_upward is True
-    assert "Scan: first stripe measured upward (file numbers)" in lines
+    assert "Scan (file numbers): 2 stripes along y, each measured upward" in lines
     assert "first_stripe_upward" not in PARAMETERS["images"] + PARAMETERS["contour CSV"]
+
+
+SCAN_STEP = 2600.0  # the scan folders' image step (D192), nm; FOV and PITCH those of the contour test folder
+SHORT = Settings(moving_window_um=3.0, moving_step_um=1.0)  # several windows over the synthetic fields
+
+
+def write_scan_folder(folder, steps, sem_error=None, seed=0) -> np.ndarray:
+    """One contour CSV per image of a scan, named CD000000... in measurement order, at the positions `steps` (in image
+    steps): the contacts of a PITCH lattice inside each field, each image off by a stage error of its own (seeded) and
+    0.1 nm noise; sem_error(k, local_nm, mask_nm) as write_contour_folder's. Returns the image centres, nm."""
+    folder.mkdir(exist_ok=True)
+    rng = np.random.default_rng(seed)
+    centres = np.array(steps, dtype=float) * SCAN_STEP
+    low, high = centres.min(axis=0) - FOV, centres.max(axis=0) + FOV
+    lattice = np.array([(x, y) for x in np.arange(low[0], high[0], PITCH) for y in np.arange(low[1], high[1], PITCH)])
+    for k, centre in enumerate(centres):
+        contacts = lattice[np.all(np.abs(lattice - centre) < FOV / 2 - 30, axis=1)]
+        sem = contacts - rng.normal(0, 2.0, 2) + rng.normal(0, 0.1, contacts.shape)
+        if sem_error is not None:
+            sem += sem_error(k, contacts - centre, contacts)
+        rows = [",".join(f"{float(v)!r}" for v in (*(d - centre), *d, *m)) for d, m in zip(contacts, sem)]
+        (folder / f"CD{k:06d}.csv").write_text("\n".join(["DesignX,DesignY,DesignX_Add,DesignY_Add,SEMX_Add,SEMY_Add"]
+                                                         + rows) + "\n", encoding="utf-8")
+    return centres
+
+
+def analysed_scan(folder, steps, settings=SHORT, sem_error=None, lines=None):
+    write_scan_folder(folder, steps, sem_error)
+    return analyse_folder(folder, "contour CSV", settings, log=(lambda line: None) if lines is None else lines.append)
+
+
+def row_steps(rows=3, columns=6):
+    """Rows along x, the next row lower, each measured from the left (the user's raster, D192)."""
+    return [(x, -y) for y in range(rows) for x in range(columns)]
+
+
+def bow_along_x(k, local, mask):
+    """A slow change along x, as stage drift during a row: up to 5 nm in x, 2.5 nm in y."""
+    bow = 5.0 * ((mask[:, 0] - 6500.0) / 6500.0) ** 2
+    return np.column_stack([bow, -0.5 * bow])
+
+
+@pytest.mark.parametrize("first_upward", [True, False])
+def test_a_vertical_serpentine_keeps_its_stripes_and_its_moving_window_residuals(tmp_path, monkeypatch, first_upward):
+    """D192: a vertical serpentine measured from its left stripe gets the stripes of tile_stripes and, its stripes
+    side by side being one group along y, exactly the residuals of the old computation (moving_window_affine on the
+    merged contacts along y); per stripe (D123) exactly those of moving_window_per_stripe along y."""
+    from affine_ransac.fitting import moving_window
+    from affine_ransac.pipeline import tile_stripes
+    from test_pipeline import serpentine_steps
+    steps = serpentine_steps(3, 4, first_upward)
+    lines = []
+    result = analysed_scan(tmp_path / "serpentine", steps, sem_error=bow_along_x, lines=lines)
+    centres = np.array(steps, dtype=float) * SCAN_STEP
+    np.testing.assert_array_equal(result.stripe, tile_stripes(centres))
+    assert result.stripe_direction.tolist() == [[0.0, 1.0]] * 3 and result.group.tolist() == [0] * 12
+    assert f"Scan (file numbers): 3 stripes along y, serpentine, the first {'up' if first_upward else 'down'}ward" in lines
+    old = moving_window.moving_window_affine(result.sem_nm, result.design_nm, 3000.0, 1000.0)
+    assert len(old.centres_nm) > 3
+    np.testing.assert_array_equal(result.moving.residuals, old.residuals)
+    np.testing.assert_array_equal(result.moving.centres_nm, old.centres_nm)
+    assert result.moving.direction.tolist() == [[0.0, 1.0]] * len(old.centres_nm)
+
+    calls = []
+    original = moving_window.moving_window_per_stripe
+
+    def both(sem, design, stripe, members, window, step, **options):  # the new call and the old one, same inputs
+        calls.append((original(sem, design, stripe, members, window, step, **options),
+                      original(sem, design, stripe, members, window, step)))
+        return calls[-1][0]
+    monkeypatch.setattr("affine_ransac.release.analysis.moving_window_per_stripe", both)
+    per_stripe = analysed_scan(tmp_path / "per stripe", steps, replace(SHORT, moving_window_per_stripe=True),
+                               bow_along_x)
+    (new, before), = calls
+    np.testing.assert_array_equal(per_stripe.moving.residuals, before.residuals)
+    np.testing.assert_array_equal(new.centres_nm, before.centres_nm)
+
+
+def test_rows_measured_forward_only_get_their_rows_as_stripes_and_windows_along_x(tmp_path):
+    """The user's raster (D192): rows along x, the next row lower, x back to its start. The rows are the stripes, the
+    log says so without !!, and the windows slide along x: they follow a change along the rows, which windows along y
+    (each over the whole width) cannot. Only the images within a row are measured one after the other, so the stitching
+    in measurement order places one row (known, docs/OPEN.md) and says so."""
+    lines = []
+    with pytest.warns(UserWarning, match=r"SEM, measurement order stitching incomplete: 12 tile\(s\)"):
+        result = analysed_scan(tmp_path, row_steps(), sem_error=bow_along_x, lines=lines)
+    assert result.stripe.tolist() == np.repeat([0, 1, 2], 6).tolist() and result.group.tolist() == [0] * 18
+    assert result.stripe_direction.tolist() == [[1.0, 0.0]] * 3
+    assert "Scan (file numbers): 3 stripes along x, each measured left to right" in lines
+    assert not [line for line in lines if line.startswith("!!")]
+    m = result.moving
+    assert len(m.centres_nm) > 5 and m.direction.tolist() == [[1.0, 0.0]] * len(m.centres_nm)
+    assert np.abs(m.residuals).max() < 1.0  # the 5 nm bow along x followed
+    along_y = moving_window_affine_of(result)
+    assert np.abs(along_y.residuals).max() > 2.0
+
+    # Stitched + affine (D142): each tile by the window nearest its centre along x
+    design_shift = placement_corrections(result.stitch.corrections, result.design_stitch.corrections)["mean"][1]
+    x = result.centers[:, 0] + design_shift[:, 0]
+    nearest = [int(np.argmin(np.abs(m.centres_nm - x_k))) for x_k in x]
+    np.testing.assert_array_equal(tile_affines(result), [window_affine(m, w) for w in nearest])
+
+
+def moving_window_affine_of(result):
+    """The windows along y over the merged contacts, as every run before D192."""
+    from affine_ransac.fitting.moving_window import moving_window_affine
+    return moving_window_affine(result.sem_nm, result.design_nm, 3000.0, 1000.0)
+
+
+def test_a_cell_frame_gets_the_windows_of_each_edge_along_it(tmp_path):
+    """D192: the edges of a cell frame are groups of their own, each fitted on its images' observations along its
+    own direction; every tile takes the windows of its own group (Stitched + affine too)."""
+    from test_pipeline import frame_steps
+    edges, _ = frame_steps(last=4)
+    lines = []
+    result = analysed_scan(tmp_path, edges, sem_error=lambda k, local, mask: 2e-4 * mask, lines=lines)
+    assert "Scan (file numbers): 4 stripes, 2 along x and 2 along y" in lines
+    assert result.group.tolist() == np.repeat([0, 1, 2, 3], [5, 4, 4, 3]).tolist()
+    m = result.moving
+    assert m.stripe.size == 0 and set(m.group.tolist()) == {0, 1, 2, 3}
+    np.testing.assert_array_equal(m.direction, result.stripe_direction[m.group])
+    assert any(line.startswith(f"Moving-window affine per group of stripes side by side: {len(m.centres_nm)} "
+                               f"windows in 4 groups") for line in lines)
+    assert np.abs(m.residuals).max() < 1.0  # a scale of 2e-4 (up to 2 nm) removed in every edge
+    windows = [window_affine(m, w) for w in range(len(m.centres_nm))]
+    chosen = [next(w for w, a in enumerate(windows) if np.array_equal(a, t)) for t in tile_affines(result)]
+    assert [int(m.group[w]) for w in chosen] == result.group.tolist()
+    pg.mkQApp()
+    view = RegistrationView(result, use_opengl=False)
+    assert "fitted per group of stripes side by side, every image by its own group's windows" in view.summary.text()
+    assert "window 3 µm, step 1 µm, along x and y" in view.summary.text()
+    view.close()
+
+
+ONE_ROW_IN_ORDER = pytest.mark.filterwarnings("ignore:SEM, measurement order stitching incomplete:UserWarning")
+
+
+@ONE_ROW_IN_ORDER
+def test_a_window_of_fewer_than_3_contacts_is_skipped_and_said(tmp_path):
+    """D192: in MaskReg a window of fewer than 3 contacts no longer stops the run: it is skipped with one !! line, its
+    contacts corrected by the nearest window fitted. (Windows of 50 nm along x between the columns of contacts.)"""
+    lines = []
+    result = analysed_scan(tmp_path, row_steps(2, 3), replace(SHORT, moving_window_um=0.05, moving_step_um=0.05),
+                           lines=lines)
+    skipped = [line for line in lines if "moving window(s) of fewer than 3 contacts skipped" in line]
+    assert len(skipped) == 1 and skipped[0] == (f"!! {len(result.moving.skipped)} moving window(s) of fewer than 3 "
+                                                f"contacts skipped: their contacts are corrected by the nearest window")
+    assert len(result.moving.skipped) > 10 and np.isfinite(result.moving.residuals).all()
+
+
+def test_a_stripe_without_a_window_of_3_contacts_is_said_and_left_uncorrected():
+    """D192, per stripe: a stripe whose windows all hold fewer than 3 contacts gets no correction (NaN), counted in
+    the !! line, which names the stripe."""
+    from types import SimpleNamespace
+    from affine_ransac.release.analysis import fitted_moving_window
+    design = np.array([(x, y) for x in np.arange(0, 5000, 200.0) for y in np.arange(0, 5000, 200.0)])
+    design = np.vstack([design, [[9000.0, 0.0], [9000.0, 4800.0]]])  # tile 1, stripe 1: two contacts of its own
+    sem = design + np.random.default_rng(8).normal(0, 0.1, design.shape)
+    observations = SimpleNamespace(sem_nm=sem, design_nm=design, tile=np.r_[np.zeros(len(design) - 2, int), 1, 1])
+    contacts = SimpleNamespace(sem_nm=sem, design_nm=design, members=[np.array([k]) for k in range(len(design))])
+    lines = []
+    moving = fitted_moving_window(observations, contacts, np.array([0, 1]), np.array([[0.0, 1.0], [0.0, 1.0]]),
+                                  np.array([0, 1]), np.array([[0.0, 1.0], [0.0, 1.0]]),
+                                  replace(SHORT, moving_window_per_stripe=True), lines.append)
+    assert np.isnan(moving.residuals[-2:]).all() and np.isfinite(moving.residuals[:-2]).all()
+    assert lines[-1] == (f"!! {len(moving.skipped)} moving window(s) of fewer than 3 contacts skipped in stripe(s) 2: "
+                         f"their contacts are corrected by the nearest window of their own stripe; 2 contact(s) with no "
+                         f"such window are not corrected (no error, not shown)")
+
+
+@ONE_ROW_IN_ORDER
+def test_the_tabs_the_exports_and_the_run_file_take_contacts_without_a_correction(tmp_path):
+    """D192: a contact of a stripe without a window of 3 contacts has no error (NaN): the Registration tab leaves it
+    out and says how many, a stripe of such contacts alone shows every stripe; Map data leaves its dx, dy blank;
+    Stitched + affine, the run file and the review take it."""
+    from affine_ransac.release.agent import review
+    style.setup()
+    pg.mkQApp()
+    result = analysed_scan(tmp_path, row_steps(), sem_error=bow_along_x)
+    alone = contact_stripes_of(result)[:, 2]  # the last row's contacts, as if it had no window of 3 contacts
+    result.moving.residuals[alone] = np.nan
+    view = RegistrationView(result, use_opengl=False)
+    assert len(view.error_nm) == (~alone).sum() and np.isfinite(view.error_nm).all()
+    assert f"{alone.sum()} contacts of these stripes are not corrected" in view.summary.text()
+    view.stripes.set_selected([2])
+    assert view.stripes.selected() == [0, 1, 2] and "No contact of the ticked stripes is corrected" in view.summary.text()
+    view.copy_map_data(",")
+    _, *rows = csv.reader(QtWidgets.QApplication.clipboard().text().splitlines())
+    assert all(row[2:] == ["", ""] for row, blank in zip(rows, alone) if blank)
+    assert all("" not in row for row, blank in zip(rows, alone) if not blank)
+    view.close()
+
+    stitching = StitchingView(result, use_opengl=False)
+    stitching.placement.setCurrentIndex(2)  # Stitched + affine
+    stitching.boxes["SEM–design pairs"].setChecked(True)
+    assert len(stitching.layers["SEM–design pairs"][0].getData()[0]) == 6 * (~alone).sum()
+    stitching.close()
+    save_cache(result, tmp_path / "user")
+    loaded, _ = load_cache(tmp_path, tmp_path / "user")
+    np.testing.assert_array_equal(np.isnan(loaded.moving.residuals[:, 1]), alone)
+    found = review(loaded)
+    assert found["registration_error_after_moving_window_nm"]["count"] == (~alone).sum()
+    assert np.isfinite(list(found["registration_error_after_moving_window_nm"].values())).all()
+
+
+def contact_stripes_of(result):
+    from affine_ransac.pipeline import contact_stripes
+    return contact_stripes(result.design_nm, result.centers, result.sizes, result.stripe)
+
+
+@ONE_ROW_IN_ORDER
+def test_the_tabs_of_a_rows_raster_follow_its_rows(tmp_path):
+    """D192, offscreen, on rows of 4 images (the inner ones with 8 neighbours): the Stripes chooser names each row by
+    its y range, a ticked row shows only its contacts, the status names the windows' direction, Stitched + affine
+    moves every image by its tile's window; the tile details and the spectrum's image step follow the rows. A run
+    saved before D192 (no directions, no groups) still shows, its stripes named by their x range."""
+    from affine_ransac.pipeline import stripe_boxes
+    from affine_ransac.release.views import image_step, tile_details
+    style.setup()
+    pg.mkQApp()
+    result = analysed_scan(tmp_path, row_steps(3, 4))
+    view = RegistrationView(result, use_opengl=False)
+    view.resize(1400, 900)
+    view.show()
+    settle()
+    labels = [view.stripes.list.item(k).text() for k in range(view.stripes.list.count())]
+    assert len(labels) == 3 and all(label.startswith(f"Stripe {k + 1}  (y ") for k, label in enumerate(labels))
+    low, high = stripe_boxes(result.centers, result.sizes, result.stripe)  # the rows' boxes: their y ranges
+    assert labels[0] == f"Stripe 1  (y {low[0, 1] / 1000:.1f} to {high[0, 1] / 1000:.1f} µm)"
+    assert high[0, 1] - low[0, 1] < FOV < high[0, 0] - low[0, 0]
+    assert "window 3 µm, step 1 µm, along x, fitted on every contact" in view.summary.text()
+    view.stripes.set_selected([1])
+    in_row = contact_stripes_of(result)[:, 1]
+    np.testing.assert_array_equal(view.design_nm, result.design_nm[in_row])
+    assert np.ptp(view.design_nm[:, 1]) < FOV and np.ptp(view.design_nm[:, 0]) > 3 * SCAN_STEP
+    view.close()
+
+    stitching = StitchingView(result, use_opengl=False)
+    stitching.placement.setCurrentIndex(2)
+    affines, shift = tile_affines(result), stitching.shifts["stitched"][0]
+    expected = np.concatenate([apply_affine(affines[k], p + shift[k]) for k, p in enumerate(result.sem_points)])
+    np.testing.assert_allclose(np.column_stack(stitching.layers["Measured centres"].getData()) + stitching.origin,
+                               expected, atol=1e-6)
+    stitching.close()
+    assert "stripe 2," in tile_details(result, 5)  # the second row
+    assert image_step(result, 0) == pytest.approx(SCAN_STEP, abs=30)  # within the rows
+    assert image_step(result, 1) == pytest.approx(SCAN_STEP, abs=30)  # between the rows
+
+    old = replace(result, stripe_direction=np.zeros((0, 2)), group=np.zeros(0, dtype=np.int64), analysis=10,
+                  moving=replace(result.moving, direction=np.zeros((0, 2))))
+    view = RegistrationView(old, use_opengl=False)
+    assert view.stripes.list.item(0).text().startswith("Stripe 1  (x ") and ", along" not in view.summary.text()
+    view.close()
+    stitching = StitchingView(old, use_opengl=False)
+    stitching.placement.setCurrentIndex(2)
+    stitching.close()
 
 
 def test_grid_means_average_the_points_of_each_cell():
@@ -1466,13 +1740,19 @@ def test_the_means_per_column_are_hidden_unless_ticked(tmp_path):
     view.close()
 
 
-def test_contacts_belong_to_the_stripes_whose_x_range_holds_them():
+def test_contacts_belong_to_the_stripes_whose_box_holds_them():
     from affine_ransac.pipeline import contact_stripes
     centers = np.array([[0.0, 0.0], [0.0, 100.0], [90.0, 0.0], [90.0, 100.0]])  # two stripes, 10 nm overlap
     sizes = np.full((4, 2), 100.0)
     x = np.array([-40.0, 42.0, 45.0, 100.0, 200.0])  # stripe 0, overlap, overlap, stripe 1, outside (nearest: 1)
-    assert contact_stripes(x, centers, sizes, np.array([0, 0, 1, 1])).tolist() == [[True, False], [True, True], [True, True],
-                                                           [False, True], [False, True]]
+    xy = np.column_stack([x, np.full(5, 50.0)])
+    assert contact_stripes(xy, centers, sizes, np.array([0, 0, 1, 1])).tolist() == [[True, False], [True, True],
+                                                                                    [True, True], [False, True],
+                                                                                    [False, True]]
+    # D192: rows along x, the same tiles: a contact belongs to the row whose box (y) holds it
+    xy = np.array([[45.0, -40.0], [45.0, 50.0], [45.0, 140.0], [45.0, 400.0]])  # row 0, both edges, row 1, beyond 1
+    assert contact_stripes(xy, centers, sizes, np.array([0, 1, 0, 1])).tolist() == [[True, False], [True, True],
+                                                                                   [False, True], [False, True]]
 
 
 def test_the_registration_tab_shows_the_stripes_ticked(tmp_path):
@@ -1483,7 +1763,7 @@ def test_the_registration_tab_shows_the_stripes_ticked(tmp_path):
     with pytest.warns(UserWarning):
         result = analyse_folder(tmp_path, "contour CSV", Settings(), log=lambda line: None)
     view = RegistrationView(result, use_opengl=False)
-    stripes = contact_stripes(result.design_nm[:, 0], result.centers, result.sizes, result.stripe)
+    stripes = contact_stripes(result.design_nm, result.centers, result.sizes, result.stripe)
     assert stripes.shape[1] == 2 and result.stripe.tolist() == [0, 0, 0, 1, 1, 1] and view.stripes.text() == "Stripes: all 2"
     assert len(view.error_nm) == len(result.design_nm)
 

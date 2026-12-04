@@ -107,6 +107,10 @@ RESULTS = {
 
 # 10 (D171) changes horizontal L/S only. The contact folders retain their analysis 9 reference results.
 RESULTS[10] = RESULTS[9]
+# 11 (D192): stripes from the measurement order, windows along the direction of travel per group of stripes side by
+# side, sparse windows skipped. These folders are vertical stripes in one group, measured each upward (contours) and
+# each downward (images): their stripes and windows are those of 10, and so are their numbers.
+RESULTS[11] = RESULTS[10]
 
 # Per FORMAT: the arrays (without the optional contact_sizes/* and intrafield/*, D141) and the info keys of a run file.
 STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia/lengths", "pairs/ib/data",
@@ -114,10 +118,12 @@ STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia
           "pairs/residuals/lengths", "pairs/rotation", "pairs/shift", "rejected/box", "rejected/counts",
           "rejected/failed", "rejected/ij"]
 LAYOUT = {
-    3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "info",
-                          "moving/centres_nm", "moving/counts", "moving/models", "moving/references", "moving/residuals",
+    # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped
+    3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "group", "info",
+                          "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/models",
+                          "moving/references", "moving/residuals", "moving/skipped",
                           "moving/stripe", "moving/window", "oas_centers", "sem_nm", "sem_points/data", "sem_points/lengths", "sizes",
-                          "slipped", "stripe"] + [f"stitch/{name}" for name in STITCH] + [f"design_stitch/{name}" for name in STITCH]),
+                          "slipped", "stripe", "stripe_direction"] + [f"stitch/{name}" for name in STITCH] + [f"design_stitch/{name}" for name in STITCH]),
         "info": ["analysis", "areas", "folder", "format", "image_paths", "kind", "log", "oas_paths", "saved",
                  "settings", "tile_ids", "version"]},
 }
@@ -234,17 +240,27 @@ def test_a_run_saved_before_a_setting_existed_says_what_it_did(tmp_path):
 
 
 def test_a_run_file_without_an_optional_array_added_since_still_opens(tmp_path):
-    # moving/stripe (D123) was added to format 3: a file saved before has none and opens with an empty one.
+    # moving/stripe (D123) was added to format 3: a file saved before has none and opens with an empty one. So do
+    # the stripes' directions, the tiles' groups and the windows' directions, groups and skips (D192): along y.
     data, user = tmp_path / "data", tmp_path / "user"
     data.mkdir()
-    path = save_cache(analyse_contours(data), user)
+    saved = analyse_contours(data)
+    path = save_cache(saved, user)
+    run, _ = load_cache(data, user)  # with them: as saved
+    np.testing.assert_array_equal(run.stripe_direction, saved.stripe_direction)
+    np.testing.assert_array_equal(run.group, saved.group)
+    np.testing.assert_array_equal(run.moving.direction, saved.moving.direction)
+    assert run.stripe_direction.tolist() == [[0.0, 1.0]] * 2 and run.group.tolist() == [0] * 6
+    added = ("moving/stripe", "stripe_direction", "group", "moving/direction", "moving/group", "moving/skipped")
     with np.load(path) as arrays:
-        content = {name: arrays[name] for name in arrays.files if name != "moving/stripe"}
+        content = {name: arrays[name] for name in arrays.files if name not in added}
     with open(path, "wb") as f:
         np.savez_compressed(f, **content)
 
     run, _ = load_cache(data, user)
     assert run.moving.stripe.size == 0 and len(run.moving.residuals) == len(run.design_nm)
+    assert run.stripe_direction.shape == (0, 2) and run.group.size == 0
+    assert run.moving.direction.shape == (0, 2) and run.moving.group.size == 0 and run.moving.skipped.size == 0
 
 
 def test_an_outdated_run_is_shown_flagged_and_analysed_again_if_the_user_agrees(tmp_path, monkeypatch):

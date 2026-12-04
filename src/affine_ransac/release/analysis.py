@@ -1,12 +1,14 @@
 """The release's analysis of one folder (docs/SPEC.md D77): only what the Stitching and the Registration,
 moving window tabs show. No drift corrections, no RANSAC; the in-image map only on request (D141).
 
-Steps: load the tiles (images: detection + design; contour CSVs: the paired centres), with settings.in_image_correction
+Steps: load the tiles (images: detection + design; contour CSVs: the paired centres), the stripes as measured
+(measured_scan, D192: from the file numbers, whichever way they run), with settings.in_image_correction
 remove the distortion shared by all images from the SEM centres (D53), stitch the SEM and the
 design (translation per tile; settings.stitch_method), the error of every contact (measured SEM − design)
 at the stitched placement (images: paired where the stitching put them, D143), merged over the overlaps, then the
-moving-window affine (settings.moving_window_per_stripe: each stripe on its own, every image corrected by its own
-stripe's windows).
+moving-window affine along the stripes' direction of travel (fitted_moving_window, D192): per group of stripes lying
+side by side, or with settings.moving_window_per_stripe each stripe on its own, every image corrected by its own
+stripe's windows (D123).
 progress(fraction, stage) reports how far the run is, 0..1, for the status bar.
 
 For the Stitching tab's placement Stitched + affine (D142): each tile's moving-window affine (tile_affines).
@@ -43,17 +45,18 @@ from affine_ransac.analysis import (BY_IMAGE, CONTOUR_SETTINGS, HORIZONTAL_LS, C
                                    merged_contact_sizes, placement_guide, placement_text, report_stitching)
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
 from affine_ransac.contour_memory import bounded_results, contour_workers
-from affine_ransac.fitting.moving_window import MovingWindowResult, moving_window_affine, moving_window_per_stripe
+from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
+                                                 moving_window_per_stripe)
 from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.intrafield import IntrafieldMap, correct_points
 from affine_ransac.io.design import contact_outlines, list_layers, load_layout
 from affine_ransac.io.contour_csv import read_contour_folder
 from affine_ransac.io.sem_image import load_sem_image
-from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, find_contours, measurement_pairs,
-                                    outlines_inside_frame, process_tile,
+from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, find_contours, measured_pairs,
+                                    measured_stripes, measurement_pairs, outlines_inside_frame, process_tile,
                                     stitch_design, stitch_image_by_image, stitch_tiles, stripe_directions,
-                                    tile_boxes_from_points, tile_neighbours, tile_stripes)
+                                    stripe_groups, tile_boxes_from_points, tile_neighbours, tile_stripes)
 from affine_ransac.registration import (DesignErrors, MergedErrors, design_errors, design_errors_after_stitching,
                                         merge_observations, offset_steps, paired_errors)
 from affine_ransac.release import horizontal_ls
@@ -64,11 +67,13 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 10  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 11  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
-              # always the formula, the node map removed (D146); 10: ten x slices per horizontal L/S band (D171)
+              # always the formula, the node map removed (D146); 10: ten x slices per horizontal L/S band (D171);
+              # 11: stripes from the measurement order, windows along the direction of travel, per group of stripes
+              # side by side, a window of fewer than 3 contacts skipped (D192)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -100,7 +105,8 @@ class ReleaseResult:
     tile_ids: list[str]
     centers: np.ndarray               # (n_tiles, 2) tile centres, mask nm
     sizes: np.ndarray                 # (n_tiles, 2) tile sizes (images: FOV), nm
-    stripe: np.ndarray                # (n_tiles,) stripe of each tile, 0 = smallest x (pipeline.tile_stripes)
+    stripe: np.ndarray                # (n_tiles,) stripe of each tile, numbered in the order measured (measured_scan,
+                                      # D192; runs before: 0 = smallest x, pipeline.tile_stripes)
     sem_points: list[np.ndarray]      # per tile, SEM centres at the nominal placement, mask nm (the in-image map
                                       # removed, if intrafield): what was stitched
     design_points: list[np.ndarray]   # per tile, design centres at the nominal placement, mask nm
@@ -129,6 +135,12 @@ class ReleaseResult:
     line_space_cd: horizontal_ls.LineSpaceCD | None = None
     # the areas the user drew (D190): what the Registration tab can show apart; saved, kept by a restarted analysis
     areas: list[Area] = field(default_factory=list)
+    # (n_stripes, 2) unit vector along each stripe, its larger component positive (D192); empty: every stripe along y
+    # (runs saved before)
+    stripe_direction: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
+    # (n_tiles,) the group of stripes lying side by side of each tile (pipeline.stripe_groups, D192), whose windows
+    # correct it unless fitted per stripe; empty: not known (horizontal L/S, runs saved before)
+    group: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
     @property
     def horizontal_ls(self) -> bool:
@@ -195,7 +207,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         centers = np.array([(r.center_x_nm, r.center_y_nm) for r in records], dtype=float)
         image_centers = oas_centers = centers
         sizes = np.array([(r.fov_x_nm, r.fov_y_nm) for r in records], dtype=float)
-        stripe, neighbours = tile_stripes(centers), tile_neighbours(centers, sizes)
+        by_x, neighbours = tile_stripes(centers), tile_neighbours(centers, sizes)
         oas_paths = [str(r.oas_path) if r.oas_path is not None else "" for r in records]
         sem_points, design_points, sem_slopes, design_slopes, sem_cds, design_cds = horizontal_ls.load_centers(
             records, centers, sizes, s, record,
@@ -212,7 +224,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
             detailed=detailed_log, pool=pool)
         centers = image_centers = np.array([t.center_nm for t in tiles])
         sizes = np.array([t.fov_nm for t in tiles])
-        stripe = tile_stripes(centers)
+        by_x = tile_stripes(centers)
         sem_points = [t.sem_points_nm() for t in tiles]
         design_points = [t.design_points_nm() for t in tiles]
         design_ok = [t.design.ok for t in tiles]
@@ -243,7 +255,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         design_points = [t.design_nm for t in tiles]
         centers, sizes = tile_boxes_from_points(design_points, s.tile_margin_nm)
         image_centers = np.array([t.center_nm for t in tiles])  # NaN without the DesignX, DesignY columns
-        stripe = tile_stripes(centers, image_centers)
+        by_x, neighbours = tile_stripes(centers, image_centers), tile_neighbours(centers, sizes)
         design_stitch = stitch_tiles(design_points, centers, sizes, s.design_max_match_nm, s.outlier_factor,
                                      s.min_matched, label="design")
         image_paths, oas_paths, oas_centers = [], [], np.empty((0, 2))
@@ -256,8 +268,13 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
             return errors(points, zero, zero)
 
     names = [Path(r.image_path).stem for r in records] if kind == "images" else tile_ids
-    record(f"{stripe.max() + 1} stripe(s)")
-    s = replace(s, first_stripe_upward=scan_direction(names, centers, stripe, s.first_stripe_upward, record))
+    scan = measured_scan(names, centers, sizes, by_x, s, record, by_x_only=horizontal)
+    stripe = scan.stripe
+    s = replace(s, first_stripe_upward=scan.first_upward)
+    group, group_direction = np.zeros(0, dtype=np.int64), np.zeros((0, 2))
+    if not horizontal:  # the stripes lying side by side share their moving windows (D192)
+        of_stripe, group_direction = stripe_groups(stripe, scan.direction, neighbours)
+        group = of_stripe[stripe]
     intrafield = None
     if s.in_image_correction:  # from the contacts paired at the nominal placement, before the stitching (D53)
         progress(LOAD_SHARE, "In-image distortion map")
@@ -268,7 +285,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         slipped = []
         report_stitching(record, "SEM", stitch, tile_ids)
     else:
-        stitch, slipped = stitch_sem(sem_points, centers, sizes, stripe, s, record, tile_ids)
+        stitch, slipped = stitch_sem(sem_points, centers, sizes, scan.pairs, s, record, tile_ids)
     report_stitching(record, "Design", design_stitch, tile_ids)
 
     progress(LOAD_SHARE + 0.1, "Comparing with the design")
@@ -290,7 +307,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         return ReleaseResult(str(folder), kind, s, list(tile_ids), np.asarray(centers), np.asarray(sizes), stripe,
                              sem_points, design_points, stitch, design_stitch, contacts.sem_nm, contacts.design_nm,
                              moving, image_paths, lines, oas_paths, oas_centers, tiles=kept, slipped=slipped,
-                             intrafield=intrafield, line_space_cd=line_space_cd)
+                             intrafield=intrafield, line_space_cd=line_space_cd, stripe_direction=scan.direction,
+                             group=group)
     if len(contacts.count) < 3:
         unit = "L/S centre(s)" if horizontal else "contact(s)"
         raise AnalysisFailed(f"Only {len(contacts.count)} measured {unit}. The Stitching tab shows the tiles, "
@@ -298,17 +316,25 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
                              result(None), observations.skipped)
 
     progress(LOAD_SHARE + 0.15, "Moving-window affine")
-    # Ignore sub-slice x scatter and heights indistinguishable within the design matching tolerance.
-    span = (sizes[:, 0].min() / (2 * horizontal_ls.SLICES), s.design_tolerance_nm) if horizontal else (0., 0.)
-    if s.moving_window_per_stripe:  # every image by its own stripe's windows, on the observations (D123)
-        moving = moving_window_per_stripe(observations.sem_nm, observations.design_nm, stripe[observations.tile],
-                                          contacts.members, s.moving_window_um * 1000, s.moving_step_um * 1000,
-                                          y_only=horizontal, min_span_nm=span)
-        record(f"Moving-window affine per stripe: {len(moving.centres_nm)} windows in {len(set(moving.stripe))} "
-               f"stripe(s)")
+    if horizontal:  # as before (D170): along y over the stripes by x, a y-only fit; a sparse window stops the run
+        # Ignore sub-slice x scatter and heights indistinguishable within the design matching tolerance.
+        span = (sizes[:, 0].min() / (2 * horizontal_ls.SLICES), s.design_tolerance_nm)
+        if s.moving_window_per_stripe:  # every image by its own stripe's windows, on the observations (D123)
+            moving = moving_window_per_stripe(observations.sem_nm, observations.design_nm, stripe[observations.tile],
+                                              contacts.members, s.moving_window_um * 1000, s.moving_step_um * 1000,
+                                              y_only=True, min_span_nm=span)
+            record(f"Moving-window affine per stripe: {len(moving.centres_nm)} windows in {len(set(moving.stripe))} "
+                   f"stripe(s)")
+        else:
+            moving = moving_window_affine(contacts.sem_nm, contacts.design_nm, s.moving_window_um * 1000,
+                                          s.moving_step_um * 1000, y_only=True, min_span_nm=span)
     else:
-        moving = moving_window_affine(contacts.sem_nm, contacts.design_nm, s.moving_window_um * 1000,
-                                      s.moving_step_um * 1000, y_only=horizontal, min_span_nm=span)
+        moving = fitted_moving_window(observations, contacts, stripe, scan.direction, group, group_direction, s,
+                                      record)
+        if np.isnan(moving.residuals[:, 1]).all():
+            raise AnalysisFailed("No moving window holds 3 contacts, so no contact could be corrected. The Stitching "
+                                 "tab shows the tiles, their SEM images and design", result(None),
+                                 observations.skipped)
     line_space_cd = None
     if horizontal:  # every band's CD, from the outlines found while loading (D182)
         line_space_cd = horizontal_ls.merged_cds(contacts, observations, sem_cds, design_cds)
@@ -356,6 +382,7 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     centers = np.array([[r.center_x_nm, r.center_y_nm] for r in records], dtype=float)
     sizes = np.array([[r.fov_x_nm, r.fov_y_nm] for r in records], dtype=float)
     record("Pattern contours: the images are stitched by their contours; not compared with the design yet")
+    scan = measured_scan([Path(r.image_path).stem for r in records], centers, sizes, tile_stripes(centers), s, record)
     edges, pixels, closed, opened = [], [], 0, 0
     extraction_started, extraction_work, tv_rounds = time.perf_counter(), StepLog(), []
     workers = contour_workers([r.image_path for r in records], s.upscale, record, pool=pool)
@@ -403,9 +430,10 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     record(f"Contour stitching slowest step: {longest} ({timing.seconds[longest]:.3f} s)")
     progress(1.0, "Done")
     none = [np.empty((0, 2)) for _ in range(n)]
-    result = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, tile_stripes(centers), none,
-                           list(none), StitchResult([], [], corrections), StitchResult([], [], np.zeros((n, 2))),
-                           np.empty((0, 2)), np.empty((0, 2)), None, [str(r.image_path) for r in records], lines)
+    result = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, scan.stripe, none, list(none),
+                           StitchResult([], [], corrections),
+                           StitchResult([], [], np.zeros((n, 2))), np.empty((0, 2)), np.empty((0, 2)), None,
+                           [str(r.image_path) for r in records], lines, stripe_direction=scan.direction)
     return AnalysisFailed("The images are stitched by their contours (Stitching tab). Comparing contours with the "
                           "design is not built yet.", result, {}, stitched_only=True)
 
@@ -466,11 +494,78 @@ def file_numbers(names: list[str]) -> np.ndarray | None:
     return numbers if len(set(numbers.tolist())) == len(numbers) else None
 
 
+@dataclass
+class Scan:
+    """How the images were measured (measured_scan, D192)."""
+    stripe: np.ndarray     # (n_tiles,) stripe of each image, numbered in the order measured
+    direction: np.ndarray  # (n_stripes, 2) unit vector along each stripe, its larger component positive
+    pairs: set             # (i, j), i < j: the images measured one after the other whose fields overlap
+    first_upward: bool     # the first stripe measured upward (settings.first_stripe_upward)
+
+
+def measured_scan(names: list[str], centers, sizes, by_x: np.ndarray, s: Settings, log,
+                  by_x_only: bool = False) -> Scan:
+    """The stripes as measured, from the file numbers (measurement order, user): pipeline.measured_stripes and
+    measured_pairs (D192), whichever way the stripes run; what was found logged (scan_text). Without distinct
+    numbers, the stripes by centre x (by_x: pipeline.tile_stripes) as a vertical serpentine whose first stripe was
+    measured as s.first_stripe_upward says (measurement_pairs), with a !! line. by_x_only (horizontal L/S, D170):
+    as before D192, the stripes by centre x as a serpentine whose first stripe's direction comes from the file
+    numbers (scan_direction). first_upward: whether the first stripe, if along y and of two images or more, was
+    measured upward; else s.first_stripe_upward."""
+    by_y = np.tile([0.0, 1.0], (by_x.max() + 1, 1))
+    if by_x_only:
+        log(f"{by_x.max() + 1} stripe(s)")
+        upward = scan_direction(names, centers, by_x, s.first_stripe_upward, log)
+        return Scan(by_x, by_y, measurement_pairs(centers, by_x, upward), upward)
+    numbers = file_numbers(names)
+    if numbers is None:
+        stripe, direction, pairs = by_x, by_y, measurement_pairs(centers, by_x, s.first_stripe_upward)
+    else:
+        stripe, direction = measured_stripes(centers, sizes, numbers)
+        pairs = measured_pairs(centers, sizes, numbers)
+    if numbers is None:
+        log(f"!! The file names carry no distinct numbers, so the measurement order is not known: "
+            f"{stripe.max() + 1} stripe(s) taken by centre x, as a serpentine whose first stripe was measured "
+            f"{'upward' if s.first_stripe_upward else 'downward'}")
+        return Scan(stripe, direction, pairs, s.first_stripe_upward)
+    log(scan_text(centers, stripe, direction, numbers))
+    upward = stripe_directions(centers, stripe, numbers)[0]
+    along_y = abs(direction[0, 1]) > abs(direction[0, 0])
+    return Scan(stripe, direction, pairs, upward if upward is not None and along_y else s.first_stripe_upward)
+
+
+SENSES = {("x", True): "left to right", ("x", False): "right to left", ("y", True): "upward", ("y", False): "downward"}
+
+
+def scan_text(centers, stripe, direction, order) -> str:
+    """The stripes found, for the log: how many, along which axis, and which way each was measured (order: the
+    file numbers), e.g. 'Scan (file numbers): 4 stripes along x, each measured left to right'."""
+    axes = ["x" if abs(d[0]) > abs(d[1]) else "y" for d in direction]
+    n = len(direction)
+    if len(set(axes)) > 1:  # a cell frame
+        return f"Scan (file numbers): {n} stripes, {axes.count('x')} along x and {axes.count('y')} along y"
+    senses = []  # per stripe of two images or more: measured towards +direction
+    for k, d in enumerate(direction):
+        tiles = np.flatnonzero(stripe == k)
+        travel = (centers[tiles[np.argmax(order[tiles])]] - centers[tiles[np.argmin(order[tiles])]]) @ d
+        if len(tiles) > 1 and travel != 0:
+            senses.append(bool(travel > 0))
+    text = f"Scan (file numbers): {n} stripe{'s' if n > 1 else ''} along {axes[0]}"
+    if not senses:
+        return text
+    if len(set(senses)) == 1:
+        return f"{text}, {'each ' if n > 1 else ''}measured {SENSES[axes[0], senses[0]]}"
+    if all(a != b for a, b in zip(senses[:-1], senses[1:])):
+        return f"{text}, serpentine, the first {SENSES[axes[0], senses[0]]}"
+    return (f"{text}, {senses.count(True)} measured {SENSES[axes[0], True]} and {senses.count(False)} "
+            f"{SENSES[axes[0], False]}")
+
+
 def scan_direction(names: list[str], centers, stripe, fallback: bool, log) -> bool:
-    """Whether the first stripe was measured upward, from the file numbers (measurement order); logged. If the
-    names have no distinct numbers, or the first stripe has one image, `fallback`. Stripes that do not alternate
-    (not a serpentine) are logged with !!: the pairs between stripes in measurement order are then wrong.
-    stripe: per tile, tile_stripes."""
+    """Horizontal L/S only (D170, unchanged by D192; D79): whether the first stripe was measured upward, from the
+    file numbers (measurement order); logged. If the names have no distinct numbers, or the first stripe has one
+    image, `fallback`. Stripes that do not alternate (not a serpentine) are logged with !!: the pairs between stripes
+    in measurement order are then wrong. stripe: per tile, tile_stripes."""
     numbers = file_numbers(names)
     directions = stripe_directions(centers, stripe, numbers) if numbers is not None else [None]
     if directions[0] is None:
@@ -487,13 +582,53 @@ def scan_direction(names: list[str], centers, stripe, fallback: bool, log) -> bo
     return upward
 
 
-def stitch_sem(sem_points, centers, sizes, stripe, s: Settings, log,
+def fitted_moving_window(observations: DesignErrors, contacts: MergedErrors, stripe: np.ndarray,
+                         direction: np.ndarray, group: np.ndarray, group_direction: np.ndarray, s: Settings,
+                         log) -> MovingWindowResult:
+    """The moving-window affine along the direction of travel (D192). With s.moving_window_per_stripe each stripe's
+    observations on their own, along the stripe's direction (D123); else per group of stripes lying side by side:
+    one group (any serpentine or raster) on the merged contacts along its direction, several (a cell frame) each on
+    its own images' observations, a contact seen by two groups the mean of both corrections. stripe, group: per tile;
+    direction: per stripe; group_direction: per group. A window of fewer than 3 contacts is skipped, its contacts
+    corrected by the nearest window of their own stripe or group; one with none at all gets NaN; logged with !!."""
+    window, step = s.moving_window_um * 1000, s.moving_step_um * 1000
+    if s.moving_window_per_stripe:  # every image by its own stripe's windows, on the observations (D123)
+        moving = moving_window_per_stripe(observations.sem_nm, observations.design_nm, stripe[observations.tile],
+                                          contacts.members, window, step, directions=direction, skip_sparse=True)
+        log(f"Moving-window affine per stripe: {len(moving.centres_nm)} windows in {len(set(moving.stripe))} "
+            f"stripe(s)")
+        skipped_in = np.unique(moving.skipped)
+    elif len(group_direction) == 1:
+        moving = moving_window_affine(contacts.sem_nm, contacts.design_nm, window, step, direction=group_direction[0],
+                                      skip_sparse=True)
+        skipped_in = np.zeros(0, dtype=np.int64)
+    else:
+        moving = moving_window_per_group(observations.sem_nm, observations.design_nm, group[observations.tile],
+                                         contacts.members, window, step, group_direction, skip_sparse=True)
+        log(f"Moving-window affine per group of stripes side by side: {len(moving.centres_nm)} windows in "
+            f"{len(group_direction)} groups, each along its own stripes")
+        skipped_in = np.unique(stripe[np.isin(group, moving.skipped)])
+    if len(moving.skipped):
+        where = f" in stripe(s) {', '.join(str(k + 1) for k in skipped_in)}" if len(skipped_in) else ""
+        own = " of their own stripe" if s.moving_window_per_stripe else \
+            " of their own stripes side by side" if len(group_direction) > 1 else ""
+        text = (f"!! {len(moving.skipped)} moving window(s) of fewer than 3 contacts skipped{where}: their contacts "
+                f"are corrected by the nearest window{own}")
+        uncorrected = int(np.isnan(moving.residuals[:, 1]).sum())
+        if uncorrected:
+            text += f"; {uncorrected} contact(s) with no such window are not corrected (no error, not shown)"
+        log(text)
+    return moving
+
+
+def stitch_sem(sem_points, centers, sizes, pairs: set, s: Settings, log,
                tile_ids) -> tuple[StitchResult, list[tuple[int, int]]]:
     """The SEM stitching over all overlaps, per s.stitch_method: paired at the nominal placement, guided by the
-    stitching in measurement order (stripe: per tile, tile_stripes), or image by image after its placement
-    (stitch_image_by_image, D133, D139; fingerprint: placed by the residuals, D144); and the overlaps it got wrong
-    (checked_overlaps; logged): fitted away from the shift the measurement order predicts by more than max_match_nm
-    (one row off?), or, image by image, not lining up where the stitching placed their images (D137)."""
+    stitching in measurement order (pairs: the images measured one after the other, Scan.pairs), or image by image
+    after its placement (stitch_image_by_image, D133, D139; fingerprint: placed by the residuals, D144); and the
+    overlaps it got wrong (checked_overlaps; logged): fitted away from the shift the measurement order predicts by
+    more than max_match_nm (one row off?), or, image by image, not lining up where the stitching placed their images
+    (D137)."""
     if s.stitch_method in BY_IMAGE:
         reference = placement_guide(sem_points, centers, sizes, s, log, "SEM")
         stitch = stitch_image_by_image(sem_points, centers, sizes, reference, s.outlier_factor, s.min_matched,
@@ -501,8 +636,7 @@ def stitch_sem(sem_points, centers, sizes, stripe, s: Settings, log,
         method = f"{s.stitch_method} ({placement_text(reference)})"
     else:
         reference = stitch_tiles(sem_points, centers, sizes, s.max_match_nm, s.outlier_factor, s.min_matched,
-                                 label="SEM, measurement order",
-                                 only_pairs=measurement_pairs(centers, stripe, s.first_stripe_upward)).corrections
+                                 label="SEM, measurement order", only_pairs=pairs).corrections
         guide = reference if s.stitch_method == "measurement order first" else None
         stitch = stitch_tiles(sem_points, centers, sizes, s.max_match_nm, s.outlier_factor, s.min_matched,
                               label="SEM, all overlaps", guide=guide)
@@ -545,21 +679,29 @@ def window_affine(moving: MovingWindowResult, window: int) -> np.ndarray:
 def tile_affines(r: ReleaseResult) -> np.ndarray:
     """(n_tiles, 3, 3) per tile the moving-window affine that corrects its image as a whole (window_affine), mask nm,
     for the Stitching tab's placement Stitched + affine (D142): the window whose centre is nearest the tile's stitched
-    design centre in y, of the tile's own stripe if the windows were fitted per stripe (D123). Each contact's error
-    uses the window nearest its own design y, so a contact near a step between two windows may have been corrected
-    by the other one."""
+    design centre along the windows' direction (D192; y in runs before), among the windows of the tile's own stripe if
+    they were fitted per stripe (D123), of its own group of stripes side by side if the groups were fitted apart.
+    Each contact's error uses the window nearest its own design position, so a contact near a step between two
+    windows may have been corrected by the other one. No window of its own (a stripe or group without a window of 3
+    contacts, D192): no correction."""
     m = r.moving
     design_shift = np.nan_to_num(placement_corrections(r.stitch.corrections, r.design_stitch.corrections)["mean"][1])
-    y = r.centers[:, 1] + design_shift[:, 1]
+    centre = r.centers + design_shift
+    windows_of, tile_part = (m.stripe, r.stripe) if len(m.stripe) else (m.group, r.group)
     affines = []
     for k in range(len(r.centers)):
         windows = np.arange(len(m.centres_nm))
-        if len(m.stripe) and (m.stripe == r.stripe[k]).any():
-            windows = windows[m.stripe == r.stripe[k]]
-        elif len(m.stripe) and r.horizontal_ls and r.analysis >= 10:
-            affines.append(np.eye(3))  # this stripe has no measured rows to calibrate its images
+        if len(windows_of) and (windows_of == tile_part[k]).any():
+            windows = windows[windows_of == tile_part[k]]
+        elif len(windows_of) and (r.analysis >= 11 or r.horizontal_ls and r.analysis >= 10):
+            windows = windows[:0]  # its stripe or group has no window: no correction
+        if not len(windows):
+            affines.append(np.eye(3))
             continue
-        affines.append(window_affine(m, windows[np.argmin(np.abs(m.centres_nm[windows] - y[k]))]))
+        # its centre along each window's direction, as the windows' positions are (moving_window.position_along)
+        along = centre[k, 1] if not len(m.direction) else \
+            centre[k, 0] * m.direction[windows, 0] + centre[k, 1] * m.direction[windows, 1]
+        affines.append(window_affine(m, windows[np.argmin(np.abs(m.centres_nm[windows] - along))]))
     return np.array(affines)
 
 

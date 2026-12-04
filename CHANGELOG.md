@@ -29,6 +29,14 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   *Stripes* to show only their contacts on the maps, the means and the summary; the errors are the run's own. The
   areas are saved with the run and can be saved to a file for the next dataset of the same layout (D190). Runs saved
   before open with none.
+- **Analysis 11.** The **stripes come from the measurement order** (the file numbers), whichever way they run: rows
+  measured along x, each from the left, are now one stripe per row, not one per column. The log names them
+  (*Scan (file numbers): 4 stripes along x, each measured left to right*). The **moving window slides along the
+  direction the stripes were measured in**, over the stripes lying side by side together; the edges of a cell frame
+  each get windows of their own. A window of fewer than 3 contacts no longer stops the run: it is skipped with a `!!`
+  line, its contacts corrected by the nearest window. A serpentine measured from its left stripe keeps its stripes and
+  its results; one measured from its right now numbers its stripes as measured, the rightmost first. Horizontal L/S
+  is unchanged. Runs saved before open flagged as outdated (D192).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

@@ -697,6 +697,134 @@ def test_measurement_pairs_follow_the_serpentine():
     assert measurement_pairs(centers, stripe, first_upward=False) == within | {(0, 4), (7, 11)}
 
 
+STEP, SIDE = 2600.0, 2880.0  # measured scans (D192): image step and field of view, nm
+
+
+def measured(steps, scatter_nm=0.0):
+    """Centres (nm) of images measured in this order, from their positions in image steps, with a seeded stage
+    scatter; and their fields."""
+    centers = np.array(steps, dtype=float) * STEP
+    centers += np.random.default_rng(5).normal(0, scatter_nm, centers.shape)
+    return centers, np.full(centers.shape, SIDE)
+
+
+def serpentine_steps(stripes, per_stripe, first_upward=True, from_left=True):
+    """A vertical serpentine in measurement order: stripe after stripe in x, alternately upward and downward."""
+    columns = range(stripes) if from_left else reversed(range(stripes))
+    return [(x, y if (k % 2 == 0) == first_upward else per_stripe - 1 - y)
+            for k, x in enumerate(columns) for y in range(per_stripe)]
+
+
+@pytest.mark.parametrize("per_stripe", [2, 3, 5, 8])
+@pytest.mark.parametrize("first_upward", [True, False])
+def test_a_vertical_serpentine_from_its_left_stripe_keeps_its_stripes_and_pairs(per_stripe, first_upward):
+    """D192: on a vertical serpentine measured from its left stripe the stripes from the measurement order are
+    tile_stripes' (same members, same numbers), each along y (exactly, through the stage scatter), one group; the pairs
+    measured one after the other are measurement_pairs'."""
+    from affine_ransac.pipeline import measured_pairs, measured_stripes, stripe_groups, tile_neighbours
+    centers, sizes = measured(serpentine_steps(4, per_stripe, first_upward), scatter_nm=3.0)
+    order = np.arange(len(centers))
+    stripe, direction = measured_stripes(centers, sizes, order)
+    np.testing.assert_array_equal(stripe, tile_stripes(centers))
+    assert direction.tolist() == [[0.0, 1.0]] * 4
+    assert measured_pairs(centers, sizes, order) == measurement_pairs(centers, stripe, first_upward)
+    group, group_direction = stripe_groups(stripe, direction, tile_neighbours(centers, sizes))
+    assert group.tolist() == [0] * 4 and group_direction.tolist() == [[0.0, 1.0]]
+
+
+def test_the_2x2_test_folder_keeps_its_stripes():
+    from affine_ransac.pipeline import measured_stripes
+    stripe, direction = measured_stripes(NOMINAL, np.full((4, 2), FOV), np.arange(4))  # both stripes downward
+    np.testing.assert_array_equal(stripe, tile_stripes(NOMINAL))
+    assert direction.tolist() == [[0.0, 1.0]] * 2
+
+
+def test_a_serpentine_measured_from_the_right_numbers_its_stripes_as_measured():
+    from affine_ransac.pipeline import measured_pairs, measured_stripes
+    centers, sizes = measured(serpentine_steps(3, 4, from_left=False))
+    stripe, _ = measured_stripes(centers, sizes, np.arange(12))
+    np.testing.assert_array_equal(stripe, 2 - tile_stripes(centers))  # the rightmost first
+    assert measured_pairs(centers, sizes, np.arange(12)) == {(k, k + 1) for k in range(11)}  # every turn overlaps
+
+
+def test_rows_measured_forward_only_are_stripes_along_x():
+    """The user's raster (D192): rows along x, the next row lower, x back to its start. R rows x C columns: R stripes
+    of C images along x, in one group; the pairs measured one after the other are the neighbours in a row (the
+    return to the row's start is no neighbour). tile_stripes made a stripe of every column."""
+    from affine_ransac.pipeline import measured_pairs, measured_stripes, stripe_groups, tile_neighbours
+    rows, columns = 4, 60
+    centers, sizes = measured([(x, -y) for y in range(rows) for x in range(columns)], scatter_nm=3.0)
+    order = 1000 + 2 * np.arange(len(centers))  # file numbers need not be consecutive
+    stripe, direction = measured_stripes(centers, sizes, order)
+    np.testing.assert_array_equal(stripe, np.repeat(np.arange(rows), columns))
+    assert direction.tolist() == [[1.0, 0.0]] * rows
+    assert measured_pairs(centers, sizes, order) == {(k, k + 1) for k in range(len(centers) - 1) if (k + 1) % columns}
+    assert stripe_groups(stripe, direction, tile_neighbours(centers, sizes))[0].tolist() == [0] * rows
+    assert tile_stripes(centers).max() + 1 == columns
+
+
+def test_a_horizontal_serpentine_is_stripes_along_x():
+    from affine_ransac.pipeline import measured_pairs, measured_stripes
+    steps = [(x if y % 2 == 0 else 4 - x, y) for y in range(3) for x in range(5)]
+    centers, sizes = measured(steps)
+    stripe, direction = measured_stripes(centers, sizes, np.arange(15))
+    np.testing.assert_array_equal(stripe, np.repeat([0, 1, 2], 5))
+    assert direction.tolist() == [[1.0, 0.0]] * 3  # right to left too
+    assert measured_pairs(centers, sizes, np.arange(15)) == {(k, k + 1) for k in range(14)}
+
+
+def frame_steps(last=6):
+    """A square cell measured along its edges, one stripe each, then a cross through its centre: the top edge left
+    to right, the right edge down, the bottom edge right to left, the left edge up; a horizontal bar left to right,
+    a vertical bar upward without the centre image (measured with the horizontal bar)."""
+    top = [(x, last) for x in range(last + 1)]
+    right = [(last, y) for y in range(last - 1, -1, -1)]
+    bottom = [(x, 0) for x in range(last - 1, -1, -1)]
+    left = [(0, y) for y in range(1, last)]
+    middle = last // 2
+    across = [(x, middle) for x in range(1, last)]
+    up = [(middle, y) for y in range(1, last) if y != middle]
+    return top + right + bottom + left, across + up
+
+
+def test_a_cell_frame_and_its_centre_cross_get_a_group_per_edge_and_bar():
+    from affine_ransac.pipeline import measured_stripes, stripe_groups, tile_neighbours
+    edges, cross = frame_steps()
+    centers, sizes = measured(edges + cross, scatter_nm=3.0)
+    stripe, direction = measured_stripes(centers, sizes, np.arange(len(centers)))
+    assert np.bincount(stripe).tolist() == [7, 6, 6, 5, 5, 4]  # four edges, the bars (one image missing: no break)
+    assert direction.tolist() == [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]
+    group, group_direction = stripe_groups(stripe, direction, tile_neighbours(centers, sizes))
+    assert group.tolist() == [0, 1, 2, 3, 4, 5]  # parallel edges lie apart; touching ones are not parallel
+    np.testing.assert_array_equal(group_direction, direction)
+
+
+def test_a_cell_frame_of_two_stripes_per_edge_gets_a_group_per_edge():
+    from affine_ransac.pipeline import measured_stripes, stripe_groups, tile_neighbours
+    top = [(x, y) for y in (5, 4) for x in range(6)]  # each edge two rows or columns, forward only
+    right = [(x, y) for x in (5, 4) for y in range(3, -1, -1)]
+    bottom = [(x, y) for y in (1, 0) for x in range(3, -1, -1)]
+    left = [(x, y) for x in (0, 1) for y in (2, 3)]
+    centers, sizes = measured(top + right + bottom + left)
+    stripe, direction = measured_stripes(centers, sizes, np.arange(len(centers)))
+    assert np.bincount(stripe).tolist() == [6, 6, 4, 4, 4, 4, 2, 2]
+    group, group_direction = stripe_groups(stripe, direction, tile_neighbours(centers, sizes))
+    assert group.tolist() == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert group_direction.tolist() == [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]
+
+
+def test_a_missing_image_does_not_end_a_stripe_and_a_lone_image_takes_a_neighbours_direction():
+    from affine_ransac.pipeline import measured_stripes
+    steps = [(x, 0) for x in (0, 1, 3, 4)] + [(9, 9)] + [(x, -1) for x in range(5)]  # a gap, a lone image far off
+    centers, sizes = measured(steps)
+    stripe, direction = measured_stripes(centers, sizes, np.arange(len(steps)))
+    assert stripe.tolist() == [0, 0, 0, 0, 1, 2, 2, 2, 2, 2]
+    assert direction.tolist() == [[1.0, 0.0]] * 3  # the lone image: the stripe before it
+    stripe, direction = measured_stripes(centers[4:], sizes[4:], np.arange(6))
+    assert stripe.tolist() == [0, 1, 1, 1, 1, 1] and direction.tolist() == [[1.0, 0.0]] * 2  # first: the next one
+    assert measured_stripes(centers[:1], sizes[:1], np.zeros(1))[1].tolist() == [[0.0, 1.0]]  # alone: y
+
+
 def test_rigid_stitching_removes_tile_rotations_that_shifts_cannot():
     # Each tile measures with its own small rotation (~1 nm at the tile edge) and stage error.
     rng = np.random.default_rng(5)

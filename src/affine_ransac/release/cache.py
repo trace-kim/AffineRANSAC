@@ -6,7 +6,9 @@ The contact sizes, once measured (Contact size tab), are optional arrays: a file
 are the SEM overlaps the stitching got wrong (`slipped`: paired one row off, D109, or not lining up, D137): a file
 saved before loads with None (not known); and the in-image map of a run that removed it (D141): a file without it
 loads with None (not removed); and the CDs of a horizontal L/S run (D182): a file without them loads with None;
-and the areas the user drew (D190), in the info: a file without them loads with none.
+and the areas the user drew (D190), in the info: a file without them loads with none; and the stripes' directions
+and every tile's group of stripes side by side (D192), with the moving windows' directions, groups and skipped
+windows: a file without them loads with none (every stripe and window along y).
 The tiles kept to measure them are not saved (the images are large).
 
 Where: CACHE_NAME in the data folder; if that cannot be written (read-only share), the same file under the
@@ -71,6 +73,10 @@ def run_arrays(result: ReleaseResult) -> dict:
               "oas_centers": result.oas_centers}
     if result.slipped is not None:  # a run made before D109 has none: it stays unknown
         arrays["slipped"] = np.array(result.slipped, dtype=np.int64).reshape(-1, 2)
+    if len(result.stripe_direction):  # optional (D192): a run made before has none, its stripes along y
+        arrays["stripe_direction"] = result.stripe_direction
+    if len(result.group):  # optional (D192): not known in a run made before, nor for horizontal L/S
+        arrays["group"] = result.group
     _put_parts(arrays, "sem_points", result.sem_points, np.empty((0, 2)))
     _put_parts(arrays, "design_points", result.design_points, np.empty((0, 2)))
     _put_stitch(arrays, "stitch", result.stitch)
@@ -184,5 +190,7 @@ def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:
             intrafield=_get_fields(arrays, "intrafield", IntrafieldMap) if "intrafield/shift_nm" in arrays else None,
             line_space_cd=(_get_fields(arrays, "line_space_cd", LineSpaceCD) if "line_space_cd/sem" in arrays
                            else None),
-            areas=areas_from_list(info.get("areas", [])))
+            areas=areas_from_list(info.get("areas", [])),
+            stripe_direction=arrays["stripe_direction"] if "stripe_direction" in arrays else np.zeros((0, 2)),
+            group=arrays["group"] if "group" in arrays else np.zeros(0, dtype=np.int64))
     return result, info["saved"]
