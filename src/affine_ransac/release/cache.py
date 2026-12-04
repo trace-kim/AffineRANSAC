@@ -1,6 +1,6 @@
 """Autosaved analysis of a folder (docs/SPEC.md D77): one .npz of plain arrays (results_file's layout helpers,
 loaded with allow_pickle=False), written after every run and opened instead of a new run when the folder is
-opened again.
+opened again. A test run on part of the folder (D194) is never written.
 
 The contact sizes, once measured (Contact size tab), are optional arrays: a file without them loads with none. So
 are the SEM overlaps the stitching got wrong (`slipped`: paired one row off, D109, or not lining up, D137): a file
@@ -121,7 +121,10 @@ def write_run(arrays: dict, path: Path, backup: bool = False, log=lambda text: N
 
 def save_cache(result: ReleaseResult, user_cache_dir, backup: bool = True, log=lambda text: None) -> Path:
     """Write the result to the first cache path that can be written; returns it. backup: the result is a new run,
-    so the run it replaces is kept as a backup; False: the same run saved again (e.g. with its contact sizes)."""
+    so the run it replaces is kept as a backup; False: the same run saved again (e.g. with its contact sizes).
+    A test run on part of the folder (D194) is never written: ValueError."""
+    if result.part_of:
+        raise ValueError("A test run on part of the folder is never saved as the folder's run")
     arrays, errors = run_arrays(result), []
     for path in cache_paths(result.folder, user_cache_dir):
         try:

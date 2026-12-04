@@ -43,6 +43,11 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   changed, only the calibration is redone. A cancelled run keeps what it finished. *Analysis → Restart from the
   images* extracts every image again. The log says how many images were read and extracted, and where the store is
   and how large. Horizontal L/S does not use the store yet. The numbers are the same as without it (D193).
+- **Test run on a small area** to check the parameters before running every image: *Analysis → Test run on part of
+  the folder...*, drag a rectangle over the image outlines, OK: only the images whose centre lies in it are analysed.
+  The title, the status bar and the log say *Test run: 84 of 2000 images*. A test run is never saved: the folder's
+  saved run stays as it was. Change a parameter and restart: the same images again, read from the store. *Analysis →
+  Analyse the whole folder* then runs every image and saves; the images of the test run are not extracted again (D194).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

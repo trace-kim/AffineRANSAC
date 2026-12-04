@@ -164,6 +164,9 @@ class ReleaseResult:
     # the observations it merges; saved. None: a run saved before, whose calibration cannot be redone alone
     observations: Observations | None = None
     members: list[np.ndarray] | None = None
+    # a test run on part of an image folder (D194): how many images the folder has (image_paths: those analysed);
+    # never saved (cache.save_cache refuses it). 0: a run of the whole folder
+    part_of: int = 0
 
     @property
     def horizontal_ls(self) -> bool:

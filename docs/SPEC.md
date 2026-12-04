@@ -1549,7 +1549,30 @@ thousands of stored images does not hold every outline. The log of a run: `Image
 and, last, `Store: <folder>, N image(s), X MiB`. *Load contours* reads the outlines of tiles stored with the run's key
 (not those of a realigned run, whose centres moved) and detects the others again. Horizontal L/S does not use the
 store (its extraction is sent the whole `Settings`, so a key from it would change with every parameter; logged). The
-store is never deleted by MaskReg; deleting the folder only makes the next run extract every image. **A failed run (D102):** a
+store is never deleted by MaskReg; deleting the folder only makes the next run extract every image. **Test run on part
+of a folder (D194).** *Analysis → Test run on part of the folder...* (image folders; another: a message) takes the open
+folder, or with none open the folder asked for as *File → Open folder* does, and reads only its image list
+(`image_records`, in the background; nothing analysed); then the **Test run window** (`release/part_dialog.PartDialog`):
+every image's outline from its centre and field, over which a left drag draws one rectangle (the Areas window's
+`DrawBox`, always drawing; the middle button pans; a new drag replaces it, a click changes nothing); the images whose
+centre lies in it (edges included, `areas.Area.contains`) are chosen, filled in blue, their count in words below
+(*84 of 2000 images*); OK (only with an image chosen) runs them, Cancel changes nothing. The rectangle of the last OK is
+shown again when the window opens again, until MaskReg closes (not saved). The run is `analyse_folder` on the chosen
+images' records only, with the current parameters and the store, as any run: its images are stored under the same keys,
+so a later run of the whole folder reads them. The result is marked (`ReleaseResult.part_of`: how many images the
+folder has; its `image_paths`: those analysed) and named *Test run: 84 of 2000 images* in the window title, the status
+bar (*…, not saved*) and the log (`=== Test run on 84 images of <folder>`, the count once the image list is read, and
+once at the end *…, not saved (the folder's saved run, if any, stays as it was)*). **A test run is never saved:**
+`cache.save_cache` refuses one (`ValueError`), and the app does not call it for one, after the run, the calibration-only
+restart, the areas drawn on it or the contact sizes measured on it (both shown, not saved); the folder's saved run and
+its backups stay as they were, and the folder is not added to *Open recent* (which opens the saved run). A test run that
+stops after the stitching (`AnalysisFailed`) is marked too. While a test run is shown, or one failed
+(`MaskRegWindow.selection`: its image files; a cancelled job restores it from the run shown, as the folder),
+*Restart analysis*, *Restart from the images* and the restart offered after a parameter change run the same images
+again (from the image list read again), the calibration-only restart included: the run shown is reused only if it
+analysed the same images (the whole folder, or the same test run's). *Analysis → Analyse the whole folder* (enabled
+then) runs every image with the current parameters and saves as usual, keeping the areas of the run shown as a restart
+does; opening a folder, the same one too, ends the test run. **A failed run (D102):** a
 run that stops after the stitching because fewer than 3 contacts were measured raises `release/analysis.AnalysisFailed`,
 which carries what was found (the `ReleaseResult` without contacts, `moving` None; never saved) and why each tile was
 not measured (`DesignErrors.skipped`); the window then shows that result's Stitching tab alone (no Registration or
@@ -1558,9 +1581,9 @@ Contact size tab; status bar and title say the analysis failed and nothing was s
 and on the cursor line the tiles under the cursor, each with its reason (`StitchingView.tiles_at`; any result); SEM
 images and design load on request as for any result; change the parameters and restart. Failures before the stitching
 (e.g. no tile matched its design, D73) still show only their message and the log. **The log** (*View → Log*, `release/log_view.LogView`, D148) styles each message by how it starts: `===` (a step begins) bold on a grey band, `!!` (a problem) and tracebacks dark red on a pale red band, `Warning:` amber; in every line the numbers standing on their own (with sign and unit; not those in names and paths) bold and the time grey; the text is as logged. *File → Open recent* (D97):
-the last `RECENT` = 10 folders whose result was shown (saved or new), newest first (preference `recent_folders`, one
+the last `RECENT` = 10 folders whose result was shown (saved or new; not a test run, D194), newest first (preference `recent_folders`, one
 entry per folder, compared with `os.path.normcase`); a folder gone from the disk is greyed; *Clear list*. **Autosave**
-(`release/cache.py`): after every run the result is written to `MaskReg_analysis.npz` in the data folder (plain
+(`release/cache.py`): after every run (not a test run, D194) the result is written to `MaskReg_analysis.npz` in the data folder (plain
 arrays, `allow_pickle=False`, its own `FORMAT`), or, if that cannot be written, under the user's cache folder;
 opening a folder shows the saved result instead of a new run (another format → a new run). **Backups (D98):** a new
 run moves the run it replaces into `MaskReg_backups/` next to it (`cache.back_up`), named
@@ -2026,7 +2049,7 @@ AffineRANSAC/
 │  ├─ spectrum.py            # frequency analysis of a registration profile (Lomb–Scargle), D173
 │  ├─ machine.py             # CPU, memory, process creation time (Windows API) for the detailed loading log, D149
 │  ├─ app.py                 # standalone analyzer: python -m affine_ransac.app, D64
-│  ├─ release/               # MaskReg, the minimal app for users: analysis, cache, style, views (+ contact size tab, D95), app (D77), agent (command line for an AI agent, D154), ftp + ftp_dialog + config (D82, D83), folders_dialog (D96), update (D101), contour_dialog (D129), parameters_dialog (D136), log_view (D148), spectrum_window (D173), areas + areas_dialog (D190)
+│  ├─ release/               # MaskReg, the minimal app for users: analysis, cache, style, views (+ contact size tab, D95), app (D77), agent (command line for an AI agent, D154), ftp + ftp_dialog + config (D82, D83), folders_dialog (D96), update (D101), contour_dialog (D129), parameters_dialog (D136), log_view (D148), spectrum_window (D173), areas + areas_dialog (D190), part_dialog (D194)
 │  ├─ view_contact_size.py   # contact size tab: measure on request, maps (area / xCD / yCD), D71, D73, D74
 │  └─ cli.py                 # `affine-ransac run config.yaml`
 └─ tests/

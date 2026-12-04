@@ -13,6 +13,14 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
   run file (store.py, D193): a restart extracts only the images whose extraction would change, and if only the
   calibration's parameters changed, only the calibration of the run shown is redone. Analysis > Restart from the
   images extracts every image again and stores it anew.
+- Analysis > Test run on part of the folder (D194; image folders): the open folder, or with none open the folder asked
+  for, whose image list alone is read; a window of every image's outline (part_dialog.py), over which a rectangle
+  chooses the images whose centre lies in it; OK analyses only those, as a run of their own marked "Test run: 84 of
+  2000 images" in the title, the status bar and the log. A test run is never saved: the folder's saved run stays as it
+  was (areas and contact sizes of a test run are not saved either), and the folder is not added to Open recent. While
+  one is shown (or one failed), the restarts repeat it on the same images, the calibration-only one included; Analysis
+  > Analyse the whole folder runs every image and saves as usual; opening a folder ends it. The rectangle drawn last is
+  shown again until MaskReg closes.
 - A run that stops after the stitching (too few measured contacts, release.analysis.AnalysisFailed) shows what it
   found on the Stitching tab alone: the tiles, their centres, the SEM images and design on request, and the tiles
   not measured with the reason. Nothing is saved; change the parameters and restart.
@@ -68,6 +76,7 @@ from affine_ransac.release.folders_dialog import FoldersDialog
 from affine_ransac.release.ftp_dialog import FtpDialog
 from affine_ransac.release.log_view import LogView
 from affine_ransac.release.parameters_dialog import USER_PARAMETERS, ParametersDialog
+from affine_ransac.release.part_dialog import PartDialog
 from affine_ransac.release.store import store_for
 from affine_ransac.release.update import UPDATE_INI, download_setup, find_update, installed_source, run_setup
 from affine_ransac.release.views import ContactSizeTab, RegistrationView, StitchingView
@@ -228,6 +237,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.update_source = update_source
         self.update_found = None  # (version, setup file, size) of a newer MaskReg, until the user is asked
         self.folder = None   # the open folder
+        self.selection = None  # the images of it a restart analyses: a test run's (D194); None: the whole folder
+        self.test_rectangle = None  # the rectangle drawn last in the Test run window (an Area), for the session
         self.result = None   # its ReleaseResult
         self.failure = None  # the AnalysisFailed whose partial result is shown (None: a complete result)
         self.images = None   # its SEM images, once loaded (kept when the tabs are rebuilt)
@@ -263,6 +274,9 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         # the store ignored and overwritten: every image extracted again (D193)
         self._action(analysis_menu, "restart_images", "Restart from the &images", "",
                      lambda: self.restart(from_images=True))
+        # a run on the images chosen in a rectangle, never saved; then the whole folder, saved (D194)
+        self._action(analysis_menu, "test_run", "&Test run on part of the folder...", "", self.choose_test_images)
+        self._action(analysis_menu, "whole_folder", "Analyse the &whole folder", "", self.analyse_whole_folder)
         analysis_menu.addSeparator()
         self._action(analysis_menu, "parameters", "&Parameters...", "Ctrl+P", self.edit_parameters)
         self._action(analysis_menu, "contours", "&Contour diagnosis...", "Ctrl+D", self.diagnose_contours)
@@ -386,14 +400,14 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         def downloaded(count):
             self.preferences.setValue("last_folder", str(folder))
             if count:
-                self.folder = str(folder)
+                self.folder, self.selection = str(folder), None
                 self.restart(files_changed=True)
             else:
                 self.open_folder(str(folder))
         self.run(f"Downloading {remote_path}", work, downloaded)
 
     def open_folder(self, folder: str):
-        """Show the folder's saved analysis, or analyse it (and save) if there is none."""
+        """Show the folder's saved analysis, or analyse it (and save) if there is none. Ends a test run (D194)."""
         self.log(f"=== Opening {folder}")
         settings, cache_dir, keep_tiles = self.settings(), self.cache_dir, self.size_action.isChecked()
         detailed, pool = self.detail_action.isChecked(), self.kept_helpers()
@@ -409,7 +423,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 return result
             log("No saved analysis to show: analysing the folder")
             return self._analyse_and_save(folder, settings, keep_tiles, log, progress, detailed, pool)
-        self.folder = folder
+        self.folder, self.selection = folder, None
         self.run(f"Opening {Path(folder).name}", work, self.show_opened)
 
     def show_opened(self, result):
@@ -426,10 +440,13 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         """Analyse the open folder again with the current parameters (D193): if only the calibration's differ from
         those of the run shown, only its calibration is redone; else the images are read from the store where stored
         (from_images: Analysis > Restart from the images, every image extracted again and stored anew). files_changed:
-        files were added or changed (a download), so the run shown is not reused."""
-        folder, settings, keep_tiles = self.folder, self.settings(), self.size_action.isChecked()
-        detailed, pool = self.detail_action.isChecked(), self.kept_helpers()
-        shown = self.result if self.result is not None and self.result.folder == str(folder) else None
+        files were added or changed (a download), so the run shown is not reused. With a test run's images chosen
+        (self.selection, D194), only those are analysed again, and nothing is saved."""
+        folder, selection, settings = self.folder, self.selection, self.settings()
+        keep_tiles, detailed, pool = self.size_action.isChecked(), self.detail_action.isChecked(), self.kept_helpers()
+        same_folder = self.result is not None and self.result.folder == str(folder)
+        # reused only if it analysed what this run analyses: the whole folder, or the same test run's images
+        shown = self.result if same_folder and images_of(self.result) == selection else None
         if (not from_images and not files_changed and shown is not None and self.failure is None
                 and calibration_only(shown, settings)):
             self.log(f"=== Redoing the calibration of {folder}")
@@ -438,18 +455,65 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                      self.show_recalibrated)
             return
         # the areas drawn (D190) are in mask coordinates: the new run of the same folder keeps them
-        areas = shown.areas if shown is not None else []
-        self.log(f"=== Restarting the analysis of {folder}" + (" from the images" if from_images else ""))
+        areas = self.result.areas if same_folder else []
+        started = (f"Restarting the analysis of {folder}" if selection is None
+                   else f"Test run on {len(selection)} images of {folder}")
+        self.log(f"=== {started}" + (" from the images" if from_images else ""))
         self._release_tiles()
-        self.run(f"Analysing {Path(folder).name}",
+        self.run(f"{'Analysing' if selection is None else 'Test run on'} {Path(folder).name}",
                  lambda log, progress: self._analyse_and_save(folder, settings, keep_tiles, log, progress, detailed,
-                                                              pool, areas, from_images),
+                                                              pool, areas, from_images, selection),
                  self.show_new_result)
+
+    def choose_test_images(self):
+        """Analysis > Test run on part of the folder (D194): the open folder, or with none open the folder asked for
+        (as File > Open folder); its image list is read in the background (nothing analysed), then the Test run
+        window chooses the images (choose_images)."""
+        folder = self.folder
+        if folder is None:
+            folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Data folder",
+                                                                self.preferences.value("last_folder", ""))
+            if not folder:
+                return
+            self.preferences.setValue("last_folder", folder)
+        if folder_kind(Path(folder)) != "images":
+            QtWidgets.QMessageBox.information(self, TITLE, "A test run needs a folder of SEM images.")
+            return
+
+        def work(log, progress):
+            records = image_records(folder)
+            if not records:
+                raise ValueError("No images in the folder")
+            return records
+        self.log(f"=== Reading the image list of {folder}")
+        self.run(f"Reading the image list of {Path(folder).name}", work,
+                 lambda records: self.choose_images(folder, records))
+
+    def choose_images(self, folder: str, records: list):
+        """The Test run window over the folder's images (part_dialog.py), showing the rectangle drawn last; OK runs
+        the images chosen as a test run, Cancel leaves everything as it was."""
+        self.status.set_idle(self.status.idle.text())  # what it said before the image list was read
+        dialog = PartDialog(records, self.test_rectangle, self)
+        if dialog.exec():
+            self.test_rectangle = dialog.rectangle
+            self.folder, self.selection = folder, dialog.chosen()
+            self.restart()
+        dialog.deleteLater()
+
+    def analyse_whole_folder(self):
+        """Analysis > Analyse the whole folder (D194): after a test run, every image of its folder with the current
+        parameters, saved as usual (the areas of the test run kept, as a restart keeps them)."""
+        self.selection = None
+        self.restart()
 
     def _recalibrate_and_save(self, shown, settings, log, progress):
         """The run shown calibrated again with the new calibration parameters (release.analysis.recalibrated; in the
-        background thread), saved as a new run (the run it replaces kept as a backup); a failed save is only logged."""
+        background thread), saved as a new run (the run it replaces kept as a backup); a failed save is only logged.
+        A test run stays one (part_of) and is not saved (D194)."""
         result = recalibrated(shown, settings, log, progress)
+        if result.part_of:
+            log(f"{run_mark(result)}, {NOT_SAVED}")
+            return result
         progress(1.0, "Saving the result")
         try:
             log(f"Result saved: {save_cache(result, self.cache_dir, log=log)}")
@@ -461,7 +525,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         """Show a run whose calibration alone was redone: the SEM images, design and contours loaded stay, being those
         of the same tiles and stitching."""
         self.show_result(result)
-        self.remember_folder(result.folder)
+        if not result.part_of:  # Open recent opens the folder's saved run, which a test run is not (D194)
+            self.remember_folder(result.folder)
 
     def _release_tiles(self):
         """Let go of the tiles the shown result keeps before another run loads its own: both at once could exhaust
@@ -470,23 +535,34 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.result.tiles = None
 
     def _analyse_and_save(self, folder, settings, keep_tiles, log, progress, detailed=False, pool=None, areas=(),
-                          from_images=False):
+                          from_images=False, selection=None):
         """Analyse the folder (in the background thread) and save the result; a failed save is only logged.
         keep_tiles: an image folder's result keeps its tiles, to measure the contact sizes on; detailed: the tile
         loading logs every tile, worker and wait (View > Detailed tile-loading log); pool: the kept worker processes
         (high-performance mode), None: the run starts its own; areas: those of the run it replaces (D190). An image
         folder's run uses the store of its extractions (D193; from_images: not read, every image stored anew), whose
-        place and size are logged last."""
+        place and size are logged last. selection: a test run's image files (D194): only those of the image list are
+        analysed, and the result (a failed run's too) is marked as a test run (part_of) and not saved."""
         kind = folder_kind(Path(folder))
         log(f"Analysing a {kind} folder with MaskReg {__version__} (analysis {ANALYSIS})")
         records = image_records(folder) if kind == "images" else None
+        part_of = 0
+        if selection is not None:
+            part_of, records = len(records), chosen_records(records, selection)
+            log(part_text(len(records), part_of))
         store = store_for(folder, self.cache_dir, log, read=not from_images) if kind == "images" else None
         try:
             result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool, store)
+        except AnalysisFailed as failed:  # what it found is shown (_job_failed): a test run's marked as one
+            failed.result.part_of = part_of
+            raise
         finally:  # a run cancelled or failed has stored what it finished
             if store is not None:
                 log(store.summary())
-        result.areas = list(areas)
+        result.areas, result.part_of = list(areas), part_of
+        if part_of:
+            log(f"{run_mark(result)}, {NOT_SAVED}")
+            return result
         progress(1.0, "Saving the result")
         try:
             log(f"Result saved: {save_cache(result, self.cache_dir, log=log)}")
@@ -553,7 +629,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
 
     def measure_sizes(self, roi_width_nm: float):
         """Measure the contact sizes on the run's tiles in the background, then show them and save them with the
-        result (a reopened folder shows them)."""
+        result (a reopened folder shows them); a test run's are not saved (D194)."""
         result, cache_dir = self.result, self.cache_dir
         self.log(f"=== Measuring the contact sizes (ROI width {roi_width_nm:g} nm)")
 
@@ -561,6 +637,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             sizes = measure_contact_sizes(result, roi_width_nm,
                                           lambda done, total: progress(done / total, f"Measuring tile {done} of {total}"))
             log(f"Contact sizes of {len(sizes.sem)} contacts measured")
+            if result.part_of:
+                return sizes
             progress(1.0, "Saving the result")
             try:
                 saved = save_cache(replace(result, contact_sizes=sizes), cache_dir, backup=False)  # the same run
@@ -572,11 +650,12 @@ class MaskRegWindow(QtWidgets.QMainWindow):
 
     def edit_areas(self):
         """The Areas window (areas_dialog.py, D190). OK: the Registration tab shows the new areas, and they are saved
-        with the run in the background (a reopened folder has them)."""
+        with the run in the background (a reopened folder has them); a test run's are not saved (D194)."""
         dialog = AreasDialog(self.result, self)
         if dialog.exec():
             areas, result, cache_dir = dialog.areas(), self.result, self.cache_dir
             self.registration_view.set_areas(areas)  # result.areas too
+            said = f"{len(areas)} area(s) (Registration tab, Areas)"
 
             def work(log, progress):
                 progress(0.0, "Saving the areas with the run")
@@ -584,8 +663,10 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                     log(f"{len(areas)} area(s) saved with the run: {save_cache(result, cache_dir, backup=False)}")
                 except OSError as error:
                     log(f"!! {error}")
-            self.run("Saving the areas", work, lambda _: self.status.set_idle(
-                f"{len(areas)} area(s) (Registration tab, Areas)"))
+            if result.part_of:
+                self.status.set_idle(said)
+            else:
+                self.run("Saving the areas", work, lambda _: self.status.set_idle(said))
         dialog.deleteLater()
 
     def show_sizes(self, sizes):
@@ -705,7 +786,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
     def show_new_result(self, result):
         self.images = self.design = self.contours = None  # those of another result
         self.show_result(result)
-        self.remember_folder(result.folder)
+        if not result.part_of:  # Open recent opens the folder's saved run, which a test run is not (D194)
+            self.remember_folder(result.folder)
 
     def show_images(self, images):
         self.images = images
@@ -738,18 +820,21 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(tabs)
         self.result, self.failure = result, failure
         name, drawing = Path(result.folder).name, f"drawing on the {'GPU' if use_opengl else 'CPU'}"
+        mark = run_mark(result)  # a test run is named so, in words (D194)
+        titled, said = (f"{name} - {mark}", f"{name}: {mark}, ") if mark else (name, f"{name}: ")
         if failure is None:
-            self.setWindowTitle(f"{TITLE} - {name}")
+            self.setWindowTitle(f"{TITLE} - {titled}")
             features = "L/S centres" if result.horizontal_ls else "contacts"
-            self.status.set_idle(f"{name}: {len(result.tile_ids)} tiles, {len(result.design_nm)} {features} "
+            self.status.set_idle(said + ("not saved  |  " if mark else "") +
+                                 f"{len(result.tile_ids)} tiles, {len(result.design_nm)} {features} "
                                  f"({result.kind} folder)  |  {drawing}" + run_note(result))
         elif failure.stitched_only:  # pattern contours: no further yet (D156)
-            self.setWindowTitle(f"{TITLE} - {name} - stitched only")
-            self.status.set_idle(f"{name}: {len(result.tile_ids)} images stitched by their contours, nothing saved  "
+            self.setWindowTitle(f"{TITLE} - {titled} - stitched only")
+            self.status.set_idle(f"{said}{len(result.tile_ids)} images stitched by their contours, nothing saved  "
                                  f"|  {drawing}")
         else:
-            self.setWindowTitle(f"{TITLE} - {name} - analysis failed")
-            self.status.set_idle(f"{name}: ANALYSIS FAILED, nothing saved: {failure}  |  {drawing}")
+            self.setWindowTitle(f"{TITLE} - {titled} - analysis failed")
+            self.status.set_idle(f"{said}ANALYSIS FAILED, nothing saved: {failure}  |  {drawing}")
         self.update_actions()
 
     # --- background jobs --------------------------------------------------------------------------
@@ -797,6 +882,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         """The job stopped on Cancel: nothing of it is shown or saved; what was shown before stays."""
         self.busy = False
         self.folder = None if self.result is None else self.result.folder  # Restart analysis: the folder shown
+        self.selection = None if self.result is None else images_of(self.result)  # and its test run's images
         text = f"{self.status.title}: cancelled"
         self.log(text)
         self.status.set_idle(text)
@@ -809,6 +895,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.actions["ftp"].setEnabled(not self.busy)
         self.actions["restart"].setEnabled(not self.busy and self.folder is not None)
         self.actions["restart_images"].setEnabled(not self.busy and self.folder is not None)
+        self.actions["test_run"].setEnabled(not self.busy)
+        self.actions["whole_folder"].setEnabled(not self.busy and self.selection is not None)  # a test run's (D194)
         self.actions["parameters"].setEnabled(not self.busy)
         self.actions["contours"].setEnabled(not self.busy)
         self.size_action.setEnabled(not self.busy)
@@ -844,6 +932,30 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             return
         self.stop_helpers()
         event.accept()
+
+
+NOT_SAVED = "not saved (the folder's saved run, if any, stays as it was)"  # said once per test run (D194)
+
+
+def part_text(images: int, total: int) -> str:
+    """How a test run is named (D194): 'Test run: 84 of 2000 images'."""
+    return f"Test run: {images} of {total} images"
+
+
+def run_mark(result) -> str:
+    """The name of a test run (part_text); '' for a run of the whole folder."""
+    return part_text(len(result.image_paths), result.part_of) if result.part_of else ""
+
+
+def images_of(result) -> list[str] | None:
+    """The image files a test run analysed, which its restart analyses again (D194); None: the whole folder."""
+    return list(result.image_paths) if result.part_of else None
+
+
+def chosen_records(records: list, images: list[str]) -> list:
+    """The records of these image files (a test run's, D194), in the image list's order."""
+    chosen = set(images)
+    return [r for r in records if str(r.image_path) in chosen]
 
 
 def run_note(result) -> str:
