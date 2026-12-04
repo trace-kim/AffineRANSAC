@@ -48,6 +48,14 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   The title, the status bar and the log say *Test run: 84 of 2000 images*. A test run is never saved: the folder's
   saved run stays as it was. Change a parameter and restart: the same images again, read from the store. *Analysis →
   Analyse the whole folder* then runs every image and saves; the images of the test run are not extracted again (D194).
+- **Switch the stitching method and the calibration from the tabs:** *Method* on the Stitching tab restarts the
+  analysis with another stitching method at once, the images read from the store (also on a run that stopped after
+  the stitching). *Calibration* on the Registration tab chooses the **moving window** or the **RANSAC affine**: one
+  affine for the whole run, fitted on the stitched contacts with the 0.5 nm threshold; only the calibration is redone.
+  The contacts outside 0.5 nm are left out of the fit only and keep their errors in the maps and exports; the log
+  and the tab say how many are inliers and give the affine's terms. Both choices are kept as the current parameters
+  (*Calibration* also in the Parameters window). The moving window stays the default, with the same numbers;
+  horizontal L/S always uses it (D195).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

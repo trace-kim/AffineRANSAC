@@ -45,6 +45,9 @@ class MovingWindowResult:
     # (S,) one per window skipped for holding fewer than 3 contacts (skip_sparse): its stripe or group, 0 if the
     # windows span every stripe
     skipped: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    # (N,) the contacts the affine was fitted on when the result is MaskReg's one RANSAC affine for the whole run, held
+    # as a single window (D195); empty: moving windows, each fitted on every contact in it
+    inliers: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
 
 
 def window_centres(y: np.ndarray, window_nm: float, step_nm: float) -> np.ndarray:

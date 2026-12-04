@@ -24,6 +24,9 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
 - A run that stops after the stitching (too few measured contacts, release.analysis.AnalysisFailed) shows what it
   found on the Stitching tab alone: the tiles, their centres, the SEM images and design on request, and the tiles
   not measured with the reason. Nothing is saved; change the parameters and restart.
+- The tabs' choosers (D195): Method on the Stitching tab (the stitching method; a failed run's too) and Calibration on
+  the Registration tab (moving window or RANSAC affine). A choice is kept as the current parameter and restarts the
+  analysis at once, as a parameter change whose restart was accepted: from the stitching, or the calibration alone.
 - Analysis > Parameters: the parameters (hidden from the main window); after a change, offers a restart. Sets of
   parameters can be saved under a name and loaded again (parameters_dialog.py).
 - Analysis > Contour diagnosis: load one SEM image, try the contour settings and retrieve contours on request
@@ -593,6 +596,15 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.StandardButton.Yes:
             self.restart()
 
+    def choose(self, name: str, value):
+        """A choice in a tab's chooser (D195): the Stitching tab's Method (stitch_method) or the Registration tab's
+        Calibration (calibration). Kept as the current parameter, so that the Parameters window shows it, and the
+        analysis restarted at once, without asking, as when a parameter is changed and the restart accepted: from the
+        stitching (an image folder's images read from the store), or for the calibration alone only the calibration
+        redone (restart decides); a test run's images again, nothing saved (D194)."""
+        self.preferences.setValue("settings", json.dumps(asdict(replace(self.settings(), **{name: value}))))
+        self.restart()
+
     def load_images(self):
         paths = self.result.image_paths
         self.log(f"=== Loading {len(paths)} SEM images")
@@ -779,7 +791,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.about(self, "About MaskReg", f"<b>MaskReg {__version__}</b> - mask registration "
                                     f"analyzer<br><br>Stitches the SEM tiles of a folder, compares every contact with "
                                     f"the design and reports the registration error, measured − design, after a "
-                                    f"moving-window affine along the stripes.<br><br>Saved analyses: file format {FORMAT}, "
+                                    f"moving-window affine along the stripes or one RANSAC affine for the whole run."
+                                    f"<br><br>Saved analyses: file format {FORMAT}, "
                                     f"analysis {ANALYSIS}.")
 
     # --- showing a result -------------------------------------------------------------------------
@@ -802,7 +815,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         use_opengl = self.gpu_action.isChecked()
         tabs = QtWidgets.QTabWidget()
         self.stitching_view = StitchingView(result, use_opengl, self.load_images, self.load_design,
-                                            None if failure is None else failure.not_measured, self.load_contours)
+                                            None if failure is None else failure.not_measured, self.load_contours,
+                                            lambda method: self.choose("stitch_method", method))
         if self.images is not None:
             self.stitching_view.set_images(self.images)
         if self.design is not None:
@@ -812,7 +826,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         tabs.addTab(self.stitching_view, "Stitching")
         self.tabs, self.size_tab = tabs, None
         if failure is None:
-            self.registration_view = RegistrationView(result, use_opengl, self.edit_areas)
+            self.registration_view = RegistrationView(result, use_opengl, self.edit_areas,
+                                                      lambda calibration: self.choose("calibration", calibration))
             tabs.addTab(self.registration_view, "Registration")
             if self.size_action.isChecked():
                 self._add_size_tab(result, use_opengl)
@@ -905,7 +920,9 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.size_tab.update_state(self.busy)
         if self.result is not None and self.failure is None:
             self.registration_view.area_button.setEnabled(not self.busy)  # saving them needs the job (edit_areas)
+            self.registration_view.update_state(self.busy)  # the Calibration chooser (D195)
         if self.result is not None:
+            self.stitching_view.update_state(self.busy)  # the Method chooser (D195)
             self.stitching_view.load_button.setEnabled(
                 not self.busy and self.images is None and bool(self.result.image_paths))
             self.stitching_view.design_button.setEnabled(

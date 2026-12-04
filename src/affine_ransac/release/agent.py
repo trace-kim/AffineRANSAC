@@ -25,9 +25,11 @@ from pathlib import Path
 
 import numpy as np
 
-from affine_ransac.analysis import Settings
+from affine_ransac.analysis import RANSAC_AFFINE, Settings
+from affine_ransac.geometry.affine import decompose
 from affine_ransac.registration import error_summary
-from affine_ransac.release.analysis import DEFAULTS, PARAMETERS, AnalysisFailed, ReleaseResult, analyse_folder
+from affine_ransac.release.analysis import (DEFAULTS, PARAMETERS, RANSAC_THRESHOLD_NM, AnalysisFailed, ReleaseResult,
+                                           analyse_folder)
 from affine_ransac.release.cache import NewerRunFile, read_run, run_arrays, write_run
 from affine_ransac.release.store import store_for
 
@@ -98,9 +100,16 @@ def review(r: ReleaseResult, saved: str = "") -> dict:
         else:
             stats = error_summary(corrected)
         errors = {name: round(value, 3) + 0.0 for name, value in stats.items()}
-        found["registration_error_after_moving_window_nm"] = errors
-        found["moving_windows"] = {"count": len(r.moving.counts),
-                                   "fewest_contacts": int(r.moving.counts.min()) if len(r.moving.counts) else 0}
+        if r.settings.calibration == RANSAC_AFFINE:  # one affine for the whole run (D195): every contact's error
+            found["registration_error_after_ransac_affine_nm"] = errors
+            found["ransac_affine"] = {"inliers": int(r.moving.inliers.sum()), "contacts": len(r.moving.inliers),
+                                      "threshold_nm": RANSAC_THRESHOLD_NM,
+                                      **{name: round(float(value), 4) + 0.0
+                                         for name, value in decompose(r.moving.models[0]).items()}}
+        else:
+            found["registration_error_after_moving_window_nm"] = errors
+            found["moving_windows"] = {"count": len(r.moving.counts),
+                                       "fewest_contacts": int(r.moving.counts.min()) if len(r.moving.counts) else 0}
     return found
 
 

@@ -118,7 +118,8 @@ def test_the_key_follows_what_the_extraction_is_sent_and_its_files(tmp_path):
 
     for name in COMMON:  # the stitching's, the design pairing's, the in-image map's and the calibration's
         value = getattr(GRID, name)
-        new = (not value) if isinstance(value, bool) else "image by image" if name == "stitch_method" else value + 1
+        new = ((not value) if isinstance(value, bool) else "image by image" if name == "stitch_method"
+               else "RANSAC affine" if name == "calibration" else value + 1)
         assert key(replace(GRID, **{name: new})) == base, name
     moved = tmp_path / "moved"  # the same files elsewhere: the same key
     moved.mkdir()

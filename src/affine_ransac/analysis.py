@@ -87,6 +87,14 @@ class Settings:
                                                     "the windows of its own stripe (stripes are measured at different "
                                                     "times and drift differently); off: every window spans the stripes "
                                                     "lying side by side (a cell frame: each edge on its own)")
+    calibration: str = setting("moving window", "How the stitched contacts are calibrated to the design before their "
+                                                "errors are shown. moving window: an affine per window sliding along "
+                                                "the direction the stripes were measured in (MOVING_WINDOW_UM, "
+                                                "MOVING_STEP_UM, MOVING_WINDOW_PER_STRIPE). RANSAC affine: one affine "
+                                                "for the whole run, fitted by RANSAC on the stitched contacts as they "
+                                                "are; inliers are the contacts within 0.5 nm of it (fixed), the others "
+                                                "are left out of the fit only and keep their errors. Horizontal L/S: "
+                                                "always the moving window")
     in_image_correction: bool = setting(False, "Remove the distortion shared by all SEM images (the same at the same "
                                                "place in every image, e.g. of the scan) from the measured centres "
                                                "before stitching: one smooth formula over the image, every power of x "
@@ -212,7 +220,7 @@ class Settings:
 
 CSV_ONLY = {"tile_margin_nm"}
 RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by the release's analysis only
-                "pattern"}                                          # (release/analysis.py, its contour diagnosis)
+                "pattern", "calibration"}                           # (release/analysis.py, its contour diagnosis)
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
@@ -237,8 +245,11 @@ PATTERN_SETTINGS = {"contacts": CONTOUR_SETTINGS, "lines": LINE_SETTINGS, "conto
                     + ("min_area_px", "max_area_px")}
 STITCH_METHODS = ("all overlaps", "measurement order first", "image by image", "fingerprint")
 BY_IMAGE = ("image by image", "fingerprint")  # stitched image by image after a placement (D133, D144)
+RANSAC_AFFINE = "RANSAC affine"
+CALIBRATIONS = ("moving window", RANSAC_AFFINE)  # MaskReg's calibrations (D195)
 CHOICES = {"ransac_placement": ("mean", "first"), "detection": ("otsu", "otsu3", "band"), "refinement": REFINEMENTS,
-           "stitch_method": STITCH_METHODS, "denoise": DENOISERS, "equalize": EQUALIZERS, "pattern": PATTERNS}
+           "stitch_method": STITCH_METHODS, "denoise": DENOISERS, "equalize": EQUALIZERS, "pattern": PATTERNS,
+           "calibration": CALIBRATIONS}
 # What runs saved before a setting existed did, where that differs from the setting's default: a saved run is read
 # with these (saved_settings), so that it says how it was made. Remembered parameters take the defaults instead.
 BEFORE = {"refinement": "steepest gradient"}  # D122

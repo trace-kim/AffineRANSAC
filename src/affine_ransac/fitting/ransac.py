@@ -28,7 +28,8 @@ Everything is computed relative to a reference point, the centroid of the design
 (SPEC §8), so the model's translation is the shift at that point.
 
 ransac_affine_steps() yields the state after every iteration (for a live monitor);
-ransac_affine() runs it to the end and returns the result.
+ransac_result() runs such steps to the end and returns the result; ransac_affine() does both and warns when few points
+are inliers.
 """
 
 import warnings
@@ -147,17 +148,24 @@ def ransac_affine(
 ) -> RansacResult:
     """Run the RANSAC to the end. Warns if the final inlier ratio is below min_inlier_ratio.
     Residuals are returned for every point; outliers are only excluded from the fit."""
+    result = ransac_result(ransac_affine_steps(sem, design, threshold_nm, confidence, max_iters, min_area_fraction,
+                                               refine_iters, seed), sem, design)
+    ratio = result.inliers.mean()
+    if ratio < min_inlier_ratio:
+        warnings.warn(f"RANSAC inlier ratio {ratio:.2f} is below {min_inlier_ratio} "
+                      f"(threshold {threshold_nm} nm may be too tight, or the data too noisy)", stacklevel=2)
+    return result
+
+
+def ransac_result(steps, sem: np.ndarray, design: np.ndarray) -> RansacResult:
+    """The result of ransac_affine_steps(sem, design, ...) run to the end (steps: those steps, possibly passed on by a
+    caller that reports progress between them). Residuals for every point; ValueError if no model was found."""
     last, search_iterations = None, 0
-    for last in ransac_affine_steps(sem, design, threshold_nm, confidence, max_iters, min_area_fraction,
-                                    refine_iters, seed):
+    for last in steps:
         if last.stage == "search":
             search_iterations = last.iteration
     if last is None or last.best_model is None:
         raise ValueError("RANSAC found no model (too few points, or every sample degenerate)")
-    ratio = last.best_inliers.mean()
-    if ratio < min_inlier_ratio:
-        warnings.warn(f"RANSAC inlier ratio {ratio:.2f} is below {min_inlier_ratio} "
-                      f"(threshold {threshold_nm} nm may be too tight, or the data too noisy)", stacklevel=2)
     reference = last.reference
     return RansacResult(
         model=last.best_model,

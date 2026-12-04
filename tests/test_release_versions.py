@@ -126,10 +126,12 @@ STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia
           "rejected/failed", "rejected/ij"]
 LAYOUT = {
     # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped; D193 the
-    # optional observations/* and members/* (what the calibration takes, to redo it alone)
+    # optional observations/* and members/* (what the calibration takes, to redo it alone); D195 the optional
+    # moving/inliers (those of the RANSAC affine; empty for the moving window)
     3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "group", "info",
                           "members/data", "members/lengths",
-                          "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/models",
+                          "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/inliers",
+                          "moving/models",
                           "moving/references", "moving/residuals", "moving/skipped",
                           "moving/stripe", "moving/window", "oas_centers",
                           "observations/design_nm", "observations/sem_nm", "observations/tile",
@@ -288,7 +290,8 @@ def test_a_run_saved_before_a_setting_existed_says_what_it_did(tmp_path):
 
 def test_a_run_file_without_an_optional_array_added_since_still_opens(tmp_path):
     # moving/stripe (D123) was added to format 3: a file saved before has none and opens with an empty one. So do
-    # the stripes' directions, the tiles' groups and the windows' directions, groups and skips (D192): along y.
+    # the stripes' directions, the tiles' groups and the windows' directions, groups and skips (D192): along y; and
+    # the RANSAC affine's inliers (D195): none, the moving window's.
     data, user = tmp_path / "data", tmp_path / "user"
     data.mkdir()
     saved = analyse_contours(data)
@@ -298,7 +301,8 @@ def test_a_run_file_without_an_optional_array_added_since_still_opens(tmp_path):
     np.testing.assert_array_equal(run.group, saved.group)
     np.testing.assert_array_equal(run.moving.direction, saved.moving.direction)
     assert run.stripe_direction.tolist() == [[0.0, 1.0]] * 2 and run.group.tolist() == [0] * 6
-    added = ("moving/stripe", "stripe_direction", "group", "moving/direction", "moving/group", "moving/skipped")
+    added = ("moving/stripe", "stripe_direction", "group", "moving/direction", "moving/group", "moving/skipped",
+             "moving/inliers")
     with np.load(path) as arrays:
         content = {name: arrays[name] for name in arrays.files if name not in added}
     with open(path, "wb") as f:
@@ -308,6 +312,7 @@ def test_a_run_file_without_an_optional_array_added_since_still_opens(tmp_path):
     assert run.moving.stripe.size == 0 and len(run.moving.residuals) == len(run.design_nm)
     assert run.stripe_direction.shape == (0, 2) and run.group.size == 0
     assert run.moving.direction.shape == (0, 2) and run.moving.group.size == 0 and run.moving.skipped.size == 0
+    assert run.moving.inliers.size == 0
 
 
 def test_an_outdated_run_is_shown_flagged_and_analysed_again_if_the_user_agrees(tmp_path, monkeypatch):

@@ -12,9 +12,12 @@ per stripe, set_design), so that the files of neighbouring stripes can be told a
 and centres from the detection and after edge refinement on request (Load contours, set_contours, D113). A click
 selects a tile (which image is this?) or a box of an overlap not matched (why?), drawn on top and explained beside
 the plot (draw_selection, D112). Of a failed run (release.analysis.AnalysisFailed) also the tiles not measured, with
-the count per reason; the cursor line names the tiles under the cursor and why each was not measured.
+the count per reason; the cursor line names the tiles under the cursor and why each was not measured. Method (D195):
+the run's stitching method; another one restarts the analysis from the stitching (the app's), not where the pattern
+fixes the stitching (horizontal L/S, contours).
 
-RegistrationView: the error after the moving-window affine, measured (SEM) − design, in one figure: an arrow map
+RegistrationView: the error after the run's calibration (the moving-window affine, or one RANSAC affine for the whole
+run, D195; Calibration: the other one is redone by the app), measured (SEM) − design, in one figure: an arrow map
 (arrows coloured by their length dr, jet, own colour bar) and colour maps of dx and dy (jet, shared colour scale,
 rasterized to the screen like the research view; draw_map), side by side and showing the same area; values of every
 contact (Auto: disks of 0.8 x the pitch, or a symbol size in pixels, D121), or their mean per cell of a square grid
@@ -57,14 +60,14 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from scipy.spatial import cKDTree
 
-from affine_ransac.analysis import BY_IMAGE, ContactSizes, better_text
+from affine_ransac.analysis import BY_IMAGE, CALIBRATIONS, RANSAC_AFFINE, STITCH_METHODS, ContactSizes, better_text
 from affine_ransac.geometry.affine import apply_affine, recentre
 from affine_ransac.overlap import points_in_box
 from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, StitchResult, contact_spacing,
                                     contact_stripes, pair_kind, stripe_boxes)
 from affine_ransac.registration import band_means, error_summary, grid_means, largest_ramp, noise_sigma, row_means
 from affine_ransac.release import horizontal_ls, style
-from affine_ransac.release.analysis import ReleaseResult, tile_affines
+from affine_ransac.release.analysis import ReleaseResult, ransac_text, tile_affines
 from affine_ransac.release.areas import Area, in_areas
 from affine_ransac.release.spectrum_window import MIN_POINTS, SpectrumWindow
 from affine_ransac.stitching import placement_corrections
@@ -74,8 +77,9 @@ from affine_ransac.view_registration import JET, colorize, draw_map
 
 PLACEMENTS = {"stitched": "Stitched", "nominal": "Nominal", "corrected": "Stitched + affine"}  # D142: the last
 PLACEMENT_TIP = ("Stitched: every tile moved by its stitching. Stitched + affine: the measured side (SEM images, "
-                 "centres, contours) also corrected by the moving-window affine, as the registration errors are; the "
-                 "design stays stitched. Nominal: as measured, at the stage positions")
+                 "centres, contours) also corrected by the run's affine (moving window or RANSAC), as the registration "
+                 "errors are; the design stays stitched. Nominal: as measured, at the stage positions")
+CALIBRATION_LABELS = {"moving window": "Moving window", RANSAC_AFFINE: "RANSAC affine"}  # the Calibration chooser
 LAYER_TIPS = {  # the Stitching tab's check boxes
     "Overlaps not matched": "Overlaps where both images (orange) or both .oas files (blue) have at least min_matched "
                             "contacts, but fewer of them pair up: left out of the stitching. Click one to see why",
@@ -283,11 +287,12 @@ def tile_image_item(image: np.ndarray, center_nm, fov_x_nm: float, full_shape, f
 
 class StitchingView(QtWidgets.QWidget):
     def __init__(self, result: ReleaseResult, use_opengl: bool = True, on_load_images=None, on_load_design=None,
-                 not_measured: dict[int, str] | None = None, on_load_contours=None):
+                 not_measured: dict[int, str] | None = None, on_load_contours=None, on_method=None):
         """on_load_images(): called by Load SEM images (None, or a result without images: button disabled);
         on_load_design(): the same for Load design (a result without .oas files: disabled); on_load_contours(): the
         same for Load contours (no images: disabled); not_measured: of a failed run, tile index -> why it was not
-        measured (a layer Tiles not measured; None: no such layer)."""
+        measured (a layer Tiles not measured; None: no such layer); on_method(stitch_method): called when another
+        stitching method is chosen in Method (D195; the app restarts the analysis; None: no Method chooser)."""
         super().__init__()
         self.result = result
         self.not_measured = not_measured
@@ -371,6 +376,25 @@ class StitchingView(QtWidgets.QWidget):
             box.toggled.connect(self.update_visibility)
             controls.addWidget(box)
             self.boxes[name] = box
+        # The stitching method (D195): another one restarts the analysis from the stitching (on_method, the app's)
+        self.method_label, self.method = QtWidgets.QLabel("Method:"), QtWidgets.QComboBox()
+        self.method.addItems(STITCH_METHODS)
+        self.method_fixed = ("Horizontal L/S stitches the heights of its centres over all overlaps" if r.horizontal_ls
+                             else "Pattern contours stitches the images by their contours"
+                             if r.settings.pattern == "contours" else None)  # the pattern fixes it
+        self.method.setToolTip(self.method_fixed or "How the images were stitched (stitch_method). Choosing another "
+                               "restarts the analysis from the stitching: an image folder reads its images from the "
+                               "store")
+        self.update_state(busy=False)
+        controls.addSpacing(16)
+        controls.addWidget(self.method_label)
+        controls.addWidget(self.method)
+        if on_method is None:
+            self.method_label.hide()
+            self.method.hide()
+        else:
+            self.method.currentTextChanged.connect(
+                lambda method: on_method(method) if method != r.settings.stitch_method else None)
         controls.addStretch(1)
         loading = QtWidgets.QHBoxLayout()  # what is read on request: SEM images, design
         self.images_box = QtWidgets.QCheckBox("SEM images")
@@ -508,6 +532,15 @@ class StitchingView(QtWidgets.QWidget):
 
     def mode(self) -> str:
         return list(PLACEMENTS)[self.placement.currentIndex()]
+
+    def update_state(self, busy: bool):
+        """The Method chooser (D195): disabled while a job runs and where the run's pattern fixes its stitching; between
+        jobs it shows the run's method, so that a choice whose run was cancelled or failed goes back to it."""
+        self.method.setEnabled(not busy and self.method_fixed is None)
+        if not busy:
+            self.method.blockSignals(True)
+            self.method.setCurrentText(self.result.settings.stitch_method)
+            self.method.blockSignals(False)
 
     def update_positions(self):
         """Put the centres, images, contours and SEM–design pairs at the chosen placement."""
@@ -1346,8 +1379,9 @@ class StripeSelector(QtWidgets.QPushButton):
 
 
 class RegistrationView(QtWidgets.QWidget):
-    def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None):
-        """edit_areas(): opens the Areas window (the app's; None: no Areas... button)."""
+    def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None, on_calibration=None):
+        """edit_areas(): opens the Areas window (the app's; None: no Areas... button). on_calibration(calibration):
+        called when the other calibration is chosen in Calibration (D195; the app redoes it; None: no such chooser)."""
         super().__init__()
         r = result
         self.result = r
@@ -1451,6 +1485,20 @@ class RegistrationView(QtWidgets.QWidget):
             self.show_band.setToolTip("Show only the line centres or only the space centres on the maps, the means "
                                       "per row and per column and their frequency analysis. The errors stay those "
                                       "of the run's affine, fitted on every L/S centre.")
+        # The calibration (D195): the other one is redone on the run's contacts (on_calibration, the app's)
+        self.calibration_label, self.calibration = QtWidgets.QLabel("   Calibration:"), QtWidgets.QComboBox()
+        self.calibration.addItems([CALIBRATION_LABELS[name] for name in CALIBRATIONS])
+        self.calibration.setToolTip(
+            "Horizontal L/S is calibrated by the moving window along y" if r.horizontal_ls else
+            "The affine removed before the errors are shown: a moving window along the stripes, or one RANSAC affine "
+            "for the whole run. Choosing the other redoes only the calibration")
+        self.update_state(busy=False)
+        if on_calibration is None:
+            self.calibration_label.hide()
+            self.calibration.hide()
+        else:
+            self.calibration.currentIndexChanged.connect(
+                lambda k: on_calibration(CALIBRATIONS[k]) if CALIBRATIONS[k] != r.settings.calibration else None)
         self.columns_box = QtWidgets.QCheckBox("Mean per column")
         self.columns_box.setToolTip("Show the mean per column below each map")
         self.columns_box.toggled.connect(self.show_columns)
@@ -1510,7 +1558,7 @@ class RegistrationView(QtWidgets.QWidget):
                        QtWidgets.QLabel("   Values:"), self.values,
                        QtWidgets.QLabel("cell"), self.cell,
                        QtWidgets.QLabel("  "), self.grid_lines, QtWidgets.QLabel("   Arrow scale ×"), self.arrow_scale,
-                       self.arrow_key):
+                       self.arrow_key, self.calibration_label, self.calibration):
             controls.addWidget(widget)
         controls.addStretch(1)
         for button in [copy_profiles, export_profiles] + style.image_menus(self.shown_graphs):
@@ -1537,7 +1585,7 @@ class RegistrationView(QtWidgets.QWidget):
     def select_stripes(self):
         """Show the contacts of the ticked stripes (and of the ticked areas, if any, D190; horizontal L/S: and the
         lines, spaces or both chosen in Show, D186): their maps, profiles, colour scales and summary, the view on them. The errors stay those of the run's
-        moving-window affine (every contact, or per stripe), not fitted again."""
+        calibration (the moving-window affine, every contact or per stripe, or the RANSAC affine), not fitted again."""
         r, s = self.result, self.result.settings
         selected = self.stripes.selected()
         shown = self.in_stripe[:, selected].any(axis=1)
@@ -1607,11 +1655,25 @@ class RegistrationView(QtWidgets.QWidget):
         if uncorrected:
             summary += (f". {uncorrected} {self.features} of these stripes are not corrected (no window of 3 contacts "
                         f"in their stripes) and not shown")
+        calibration, about = f"{window}, {fitted}", ""
+        if s.calibration == RANSAC_AFFINE:  # one affine for the run (D195): its inliers and terms are the run's
+            calibration = "RANSAC affine, one for the whole run"
+            about = f" RANSAC affine: {ransac_text(r.moving, r.design_nm)}."
         self.summary.setText(f"{note}<b>{len(self.error_nm)} {self.features}</b> of {stripes}, {len(self.contact_rows[0])} rows, "
                              f"{len(self.contact_columns[0])} columns. Error = {measured} − design after the "
-                             f"{window}, {fitted}: {summary}.")
+                             f"{calibration}: {summary}.{about}")
         self.fitted = True  # show them all
         self.set_values()
+
+    def update_state(self, busy: bool):
+        """The Calibration chooser (D195): disabled while a job runs and for horizontal L/S (y only, by the moving
+        window); between jobs it shows the run's calibration, so that a choice whose run was cancelled or failed goes
+        back to it."""
+        self.calibration.setEnabled(not busy and not self.result.horizontal_ls)
+        if not busy:
+            self.calibration.blockSignals(True)
+            self.calibration.setCurrentIndex(CALIBRATIONS.index(self.result.settings.calibration))
+            self.calibration.blockSignals(False)
 
     def set_areas(self, areas: list[Area]):
         """New areas (the Areas window's OK; D190): in the chooser, those ticked before by name still ticked."""

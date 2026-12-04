@@ -10,7 +10,9 @@ and the areas the user drew (D190), in the info: a file without them loads with 
 and every tile's group of stripes side by side (D192), with the moving windows' directions, groups and skipped
 windows: a file without them loads with none (every stripe and window along y); and what the calibration takes (D193:
 the observations and which of them each contact merges), so that a change of the calibration's parameters redoes the
-calibration alone: a file without them loads with None (such a run restarts from the store).
+calibration alone: a file without them loads with None (such a run restarts from the store); and the inliers of a
+run calibrated by the RANSAC affine (D195, moving/inliers, empty for the moving window): a file without them loads with
+none. The calibration itself is a setting: a file without it loads as the moving window.
 The tiles kept to measure them are not saved (the images are large).
 
 Where: CACHE_NAME in the data folder; if that cannot be written (read-only share), the same file under the

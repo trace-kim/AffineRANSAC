@@ -1,14 +1,15 @@
-"""The release's analysis of one folder (docs/SPEC.md D77): only what the Stitching and the Registration,
-moving window tabs show. No drift corrections, no RANSAC; the in-image map only on request (D141).
+"""The release's analysis of one folder (docs/SPEC.md D77): only what the Stitching and the Registration tabs show.
+No drift corrections; the in-image map only on request (D141).
 
 Steps: load the tiles (images: detection + design; contour CSVs: the paired centres), the stripes as measured
 (measured_scan, D192: from the file numbers, whichever way they run), with settings.in_image_correction
 remove the distortion shared by all images from the SEM centres (D53), stitch the SEM and the
 design (translation per tile; settings.stitch_method), the error of every contact (measured SEM − design)
 at the stitched placement (images: paired where the stitching put them, D143), merged over the overlaps, then the
-moving-window affine along the stripes' direction of travel (fitted_moving_window, D192): per group of stripes lying
-side by side, or with settings.moving_window_per_stripe each stripe on its own, every image corrected by its own
-stripe's windows (D123).
+calibration (settings.calibration, D195): the moving-window affine along the stripes' direction of travel
+(fitted_moving_window, D192), per group of stripes lying side by side, or with settings.moving_window_per_stripe each
+stripe on its own, every image corrected by its own stripe's windows (D123); or one RANSAC affine for the whole run on
+the stitched contacts as they are (ransac_calibration).
 progress(fraction, stage) reports how far the run is, 0..1, for the status bar.
 
 The store (release/store.py, D193): an image stored with the key of what its extraction would be sent is read from
@@ -44,15 +45,17 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from affine_ransac import __version__
-from affine_ransac.analysis import (BY_IMAGE, CONTOUR_SETTINGS, HORIZONTAL_LS, ContactSizes, Settings,
-                                   any_shape_options, check_image_records, check_settings, checked_overlaps,
-                                   contour_options, detect_layer, helper_pool, in_image_map, load_image_tiles,
-                                   merged_contact_sizes, placement_guide, placement_text, report_stitching,
-                                   tile_options)
+from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HORIZONTAL_LS, RANSAC_AFFINE,
+                                   ContactSizes, Settings, any_shape_options, check_image_records, check_settings,
+                                   checked_overlaps, contour_options, detect_layer, helper_pool, in_image_map,
+                                   load_image_tiles, merged_contact_sizes, placement_guide, placement_text,
+                                   report_stitching, tile_options)
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
 from affine_ransac.contour_memory import bounded_results, contour_workers
 from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
                                                  moving_window_per_stripe)
+from affine_ransac.fitting.ransac import ransac_affine_steps, ransac_result
+from affine_ransac.geometry.affine import report_terms
 from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.intrafield import IntrafieldMap, correct_points
@@ -86,15 +89,19 @@ DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they di
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
 # it is detected from the file numbers, which follow the measurement order (user; scan_direction).
 COMMON = ["max_match_nm", "design_max_match_nm", "outlier_factor", "min_matched", "group_radius_nm", "row_gap_nm",
-          "moving_window_um", "moving_step_um", "moving_window_per_stripe", "stitch_method", "overlap_tolerance_nm",
-          "in_image_correction", "in_image_order"]
+          "moving_window_um", "moving_step_um", "moving_window_per_stripe", "calibration", "stitch_method",
+          "overlap_tolerance_nm", "in_image_correction", "in_image_order"]
 PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
               "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["design_search_nm", "design_tolerance_nm",
                                                                         "min_match_fraction", "realign"]}
 LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: by far the longest step)
 IMAGE_BUDGET_PX = 4e8  # SEM images shown on request: at most this many pixels in memory (~400 MB)
 # The parameters that only the calibration reads (D193): when they alone change, only the calibration is redone
-CALIBRATION = ("moving_window_um", "moving_step_um", "moving_window_per_stripe")
+CALIBRATION = ("moving_window_um", "moving_step_um", "moving_window_per_stripe", "calibration")
+# The RANSAC affine's threshold τ and seed: the research pipeline's (Settings' defaults; τ = 0.5 nm, fixed), never a
+# parameter of MaskReg nor read from a run's settings (D195)
+RANSAC_THRESHOLD_NM, RANSAC_SEED = DEFAULTS.ransac_threshold_nm, DEFAULTS.ransac_seed
+RANSAC_REPORT_S = 0.2  # the RANSAC affine reports its progress (where Cancel stops it) at most this often
 
 
 @dataclass
@@ -206,6 +213,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         log(text)
 
     check_settings(s, kind)
+    if s.calibration not in CALIBRATIONS:  # a release setting (D195), so not among those check_settings checks
+        raise ValueError(f"Invalid settings: calibration must be one of {CALIBRATIONS} (is {s.calibration!r})")
     if kind == "images" and s.pattern == "lines":  # only the contour diagnosis finds them (D153)
         raise ValueError("Lines can only be tried in the contour diagnosis window. Choose horizontal L/S, "
                          "contours or contacts to run.")
@@ -230,6 +239,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         if s.realign or s.in_image_correction:
             record("Horizontal L/S uses the paired design clips and moving-window y calibration. "
                    "The two-dimensional realignment and in-image correction are skipped.")
+        if s.calibration == RANSAC_AFFINE:  # its calibration is y only (D170): not offered there (D195)
+            record("Horizontal L/S is calibrated by the moving window along y: the RANSAC affine is not used")
         if store is not None:
             record("Horizontal L/S does not use the store: every image is extracted again")
         s = horizontal_settings(s)
@@ -346,8 +357,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
                              f"their SEM images and design, and why each tile was not measured",
                              found, observations.skipped)
 
-    progress(LOAD_SHARE + 0.15, "Moving-window affine")
-    found.moving = calibrated(found, record, observations.skipped)
+    found.moving = calibrated(found, record, observations.skipped,
+                              lambda fraction, stage: progress(LOAD_SHARE + 0.15 + 0.05 * fraction, stage))
     if horizontal:  # every band's CD, from the outlines found while loading (D182)
         found.line_space_cd = horizontal_ls.merged_cds(contacts, observations, sem_cds, design_cds)
         bands = found.line_space_cd.band
@@ -364,20 +375,32 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
 
 def horizontal_settings(s: Settings) -> Settings:
     """The settings a horizontal L/S run uses whatever was asked (D170): the bands as the brightest grey-level class,
-    no realignment, no in-image correction, stitched over all overlaps."""
+    no realignment, no in-image correction, stitched over all overlaps, calibrated by the moving window (y only;
+    D195)."""
     return replace(horizontal_ls.band_settings(s), realign=False, in_image_correction=False,
-                   stitch_method="all overlaps")
+                   stitch_method="all overlaps", calibration="moving window")
 
 
-def calibrated(r: ReleaseResult, log, not_measured: dict | None = None) -> MovingWindowResult:
+def calibrated(r: ReleaseResult, log, not_measured: dict | None = None,
+               progress: Callable[[float, str], None] = lambda fraction, stage: None) -> MovingWindowResult:
     """THE calibration of a run whose contacts are merged (D193): analyse_folder and the calibration-only restart
     (recalibrated) both call it. From the merged contacts (r.sem_nm, r.design_nm, r.members), the observations
     (r.observations), the stripes and r.settings; r.moving is not read. The moving-window affine along the direction
-    of travel (fitted_moving_window, D192); horizontal L/S as before D192 (D170): along y over the stripes by x, a
-    y-only fit, a window of fewer than 3 centres stops the run. AnalysisFailed (r, and not_measured: why each tile was
-    not measured) if no contact gets a correction."""
+    of travel (fitted_moving_window, D192), or with settings.calibration RANSAC affine one affine for the whole run
+    (ransac_calibration, D195); horizontal L/S as before D192 (D170): along y over the stripes by x, a y-only fit, a
+    window of fewer than 3 centres stops the run. AnalysisFailed (r, and not_measured: why each tile was not measured)
+    if no contact gets a correction. progress(fraction, stage): how far the calibration is, 0..1."""
     s, o = r.settings, r.observations
     window, step = s.moving_window_um * 1000, s.moving_step_um * 1000
+    if s.calibration == RANSAC_AFFINE and not r.horizontal_ls:
+        if s.moving_window_per_stripe:  # a user who ticked it could take the RANSAC affine for one per stripe
+            log("The RANSAC affine is one for the whole run: moving_window_per_stripe does not apply to it")
+        try:
+            return ransac_calibration(r.sem_nm, r.design_nm, log, progress)
+        except ValueError as error:  # every sample degenerate: the contacts on one line
+            raise AnalysisFailed(f"{error}, so no contact could be corrected. The Stitching tab shows the tiles, their "
+                                 f"SEM images and design", r, not_measured or {}) from None
+    progress(0.0, "Moving-window affine")
     if r.horizontal_ls:
         # Ignore sub-slice x scatter and heights indistinguishable within the design matching tolerance.
         span = (r.sizes[:, 0].min() / (2 * horizontal_ls.SLICES), s.design_tolerance_nm)
@@ -419,7 +442,8 @@ def recalibrated(shown: ReleaseResult, settings: Settings, log: Callable[[str], 
     observations, nothing read, extracted or stitched again. Everything else is the run's (stitchings, contacts,
     areas, contact sizes, L/S CDs, tiles kept). Its log: the run's, a line saying what was reused and what changed,
     then what the calibration logged."""
-    s = replace(shown.settings, **{name: getattr(settings, name) for name in CALIBRATION})
+    asked = horizontal_settings(settings) if shown.horizontal_ls else settings  # as calibration_only compares them
+    s = replace(shown.settings, **{name: getattr(asked, name) for name in CALIBRATION})
     lines = list(shown.log)
 
     def record(text: str):
@@ -430,8 +454,7 @@ def recalibrated(shown: ReleaseResult, settings: Settings, log: Callable[[str], 
     reused = "the extraction" if shown.kind == "images" else "the contacts read from the files"
     record(f"Reused: {reused} and the stitching. Redone: the calibration ({changes})")
     new = replace(shown, settings=s, moving=None, log=lines, version=__version__, analysis=ANALYSIS)
-    progress(0.0, "Moving-window affine")
-    new.moving = calibrated(new, record)
+    new.moving = calibrated(new, record, progress=progress)
     progress(1.0, "Done")
     return new
 
@@ -740,6 +763,54 @@ def fitted_moving_window(observations: DesignErrors | Observations, contacts: Me
     return moving
 
 
+def ransac_calibration(sem_nm: np.ndarray, design_nm: np.ndarray, log,
+                       progress: Callable[[float, str], None] = lambda fraction, stage: None) -> MovingWindowResult:
+    """One affine SEM -> design for the whole run (D195): RANSAC (S7) on the merged contacts as they are, all stripes
+    together, by the research pipeline's own search (fitting.ransac.ransac_affine_steps) with its settings: τ =
+    RANSAC_THRESHOLD_NM (0.5 nm, fixed), seeded. Outliers are left out of the fit only: every contact keeps its
+    residual G(SEM) − design. Held as one window, so that window_affine, tile_affines and every reader of the moving
+    window take it, with the inlier mask. progress at the first search step, then at most every RANSAC_REPORT_S: there
+    MaskReg's Cancel stops the search. The inliers are logged plainly: on contacts that are only stitched few may lie
+    within τ, which is not an error, and τ is not to be changed (hence not ransac_affine, whose warning says it may be
+    too tight)."""
+    steps = ransac_affine_steps(sem_nm, design_nm, RANSAC_THRESHOLD_NM, seed=RANSAC_SEED)
+    found = ransac_result(reported_steps(steps, progress), sem_nm, design_nm)
+    n, fitted = len(found.inliers), int(found.inliers.sum())
+    moving = MovingWindowResult(found.residuals, np.zeros(n, dtype=np.int64), found.reference[1:], found.model[None],
+                                found.reference[None], np.array([fitted]), inliers=found.inliers)
+    log(f"RANSAC affine ({found.iterations} sample{'s' if found.iterations != 1 else ''} drawn): "
+        f"{ransac_text(moving, design_nm)}")
+    return moving
+
+
+def reported_steps(steps, progress):
+    """The RANSAC steps passed on, with progress(fraction, stage) at the first search step, then at most every
+    RANSAC_REPORT_S: the samples drawn of the number needed so far (which falls as better models are found)."""
+    reported = -np.inf
+    for step in steps:
+        if step.stage == "search" and time.perf_counter() - reported >= RANSAC_REPORT_S:
+            reported = time.perf_counter()
+            needed = max(step.needed_iterations, step.iteration)
+            progress(step.iteration / needed, f"RANSAC affine: sample {step.iteration} of {needed}")
+        yield step
+
+
+def ransac_text(m: MovingWindowResult, design_nm: np.ndarray) -> str:
+    """A RANSAC affine (ransac_calibration) in words: its inliers among the contacts and its terms as SPEC §8.2 reports
+    them (geometry.affine.report_terms: translation in nm, magnification in ppm, rotation and orthogonality in degrees;
+    each but the translations with how far it alone moves the furthest contact)."""
+    n, fitted = len(m.inliers), int(m.inliers.sum())
+    terms = []
+    for label, value, edge in report_terms(m.models[0], design_nm - m.references[0]):
+        name, unit = label[:-1].split(" (")  # "Mx (ppm)" -> "Mx", "ppm"
+        text = f"{name} {value:+.6f}°" if unit == "°" else f"{name} {value:+.3f} {unit}"
+        terms.append(text if name in ("Tx", "Ty") else f"{text} ({edge:.3f} nm at the furthest contact)")
+    text = f"{fitted} of {n} contacts within {RANSAC_THRESHOLD_NM:g} nm of it (inliers, {fitted / n:.1%}), fitted on them"
+    if fitted < n:
+        text += f"; the other {n - fitted} are left out of the fit only and keep their errors"
+    return f"{text}. " + ", ".join(terms)
+
+
 def stitch_sem(sem_points, centers, sizes, pairs: set, s: Settings, log,
                tile_ids) -> tuple[StitchResult, list[tuple[int, int]]]:
     """The SEM stitching over all overlaps, per s.stitch_method: paired at the nominal placement, guided by the
@@ -802,7 +873,8 @@ def tile_affines(r: ReleaseResult) -> np.ndarray:
     they were fitted per stripe (D123), of its own group of stripes side by side if the groups were fitted apart.
     Each contact's error uses the window nearest its own design position, so a contact near a step between two
     windows may have been corrected by the other one. No window of its own (a stripe or group without a window of 3
-    contacts, D192): no correction."""
+    contacts, D192): no correction. A run calibrated by the RANSAC affine (D195) holds it as its one window: every tile
+    by that affine, as every contact's error."""
     m = r.moving
     design_shift = np.nan_to_num(placement_corrections(r.stitch.corrections, r.design_stitch.corrections)["mean"][1])
     centre = r.centers + design_shift
