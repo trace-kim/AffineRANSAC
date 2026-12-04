@@ -12,7 +12,8 @@ windows: a file without them loads with none (every stripe and window along y); 
 the observations and which of them each contact merges), so that a change of the calibration's parameters redoes the
 calibration alone: a file without them loads with None (such a run restarts from the store); and the inliers of a
 run calibrated by the RANSAC affine (D195, moving/inliers, empty for the moving window): a file without them loads with
-none. The calibration itself is a setting: a file without it loads as the moving window.
+none. The calibration itself is a setting: a file without it loads as the moving window. And the pins, the images
+aligned by hand (D196), in the info: a file without them loads with none.
 The tiles kept to measure them are not saved (the images are large).
 
 Where: CACHE_NAME in the data folder; if that cannot be written (read-only share), the same file under the
@@ -45,6 +46,7 @@ from affine_ransac.intrafield import IntrafieldMap
 from affine_ransac.release.analysis import Observations, ReleaseResult
 from affine_ransac.release.areas import areas_from_list, areas_to_list
 from affine_ransac.release.horizontal_ls import LineSpaceCD
+from affine_ransac.release.pins import pins_from_list, pins_to_list
 from affine_ransac.release.store import folder_key
 from affine_ransac.results_file import _get_fields, _get_parts, _get_stitch, _put_fields, _put_parts, _put_stitch
 
@@ -100,7 +102,8 @@ def run_arrays(result: ReleaseResult) -> dict:
             "saved": time.strftime("%Y-%m-%d %H:%M"), "folder": result.folder, "kind": result.kind,
             "settings": asdict(result.settings), "tile_ids": result.tile_ids, "image_paths": result.image_paths,
             "oas_paths": result.oas_paths,
-            "log": result.log, "areas": areas_to_list(result.areas)}  # areas: optional (D190), none if missing
+            "log": result.log, "areas": areas_to_list(result.areas),  # areas: optional (D190), none if missing
+            "pins": pins_to_list(result.pins)}  # pins: optional (D196), none if missing
     arrays["info"] = np.array(json.dumps(info))
     return arrays
 
@@ -199,7 +202,7 @@ def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:
             intrafield=_get_fields(arrays, "intrafield", IntrafieldMap) if "intrafield/shift_nm" in arrays else None,
             line_space_cd=(_get_fields(arrays, "line_space_cd", LineSpaceCD) if "line_space_cd/sem" in arrays
                            else None),
-            areas=areas_from_list(info.get("areas", [])),
+            areas=areas_from_list(info.get("areas", [])), pins=pins_from_list(info.get("pins", [])),
             stripe_direction=arrays["stripe_direction"] if "stripe_direction" in arrays else np.zeros((0, 2)),
             group=arrays["group"] if "group" in arrays else np.zeros(0, dtype=np.int64),
             observations=(_get_fields(arrays, "observations", Observations) if "observations/tile" in arrays

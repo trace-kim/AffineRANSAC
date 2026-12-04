@@ -14,7 +14,9 @@ selects a tile (which image is this?) or a box of an overlap not matched (why?),
 the plot (draw_selection, D112). Of a failed run (release.analysis.AnalysisFailed) also the tiles not measured, with
 the count per reason; the cursor line names the tiles under the cursor and why each was not measured. Method (D195):
 the run's stitching method; another one restarts the analysis from the stitching (the app's), not where the pattern
-fixes the stitching (horizontal L/S, contours).
+fixes the stitching (horizontal L/S, contours). Align by hand... and Pins... (D196): the app's windows to align the
+selected image by hand and to list and remove the pins; the images aligned by hand are named in the status line and
+in their details.
 
 RegistrationView: the error after the run's calibration (the moving-window affine, or one RANSAC affine for the whole
 run, D195; Calibration: the other one is redone by the app), measured (SEM) − design, in one figure: an arrow map
@@ -67,8 +69,10 @@ from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, Stit
                                     contact_stripes, pair_kind, stripe_boxes)
 from affine_ransac.registration import band_means, error_summary, grid_means, largest_ramp, noise_sigma, row_means
 from affine_ransac.release import horizontal_ls, style
-from affine_ransac.release.analysis import ReleaseResult, ransac_text, tile_affines
+from affine_ransac.release.analysis import (ReleaseResult, pin_sources_in, pins_not_for, ransac_text, stitching_points,
+                                           tile_affines)
 from affine_ransac.release.areas import Area, in_areas
+from affine_ransac.release.pins import offset_text
 from affine_ransac.release.spectrum_window import MIN_POINTS, SpectrumWindow
 from affine_ransac.stitching import placement_corrections
 from affine_ransac.view_contact_size import QUANTITIES, size_summary, value_levels
@@ -89,6 +93,9 @@ LAYER_TIPS = {  # the Stitching tab's check boxes
                         "the contact spacing, so the measured contact was paired with a neighbouring design contact",
 }
 HINT = "Click a tile to see which image it is. With Overlaps not matched shown, click a box to see why it was not matched."
+ALIGN_TIP = ("Move the selected image by hand onto its neighbours, e.g. a whole pitch the stitching got wrong; the "
+             "analysis restarts from the stitching, starting it from there")
+PINS_TIP = "The images aligned by hand: where each starts the stitching and which images it covers; remove them"
 CONTOURS = ("Detected contours", "Refined contours", "Detected centres", "Refined centres")  # layers on request
 MAX_CONTOURS = 5000  # contacts in view whose contours are drawn; more are too small to read and slow to draw
 
@@ -144,8 +151,9 @@ def direction(step) -> str:
     return side if abs(dx) > 2 * abs(dy) else f"{'upper' if dy > 0 else 'lower'} {side}"
 
 
-STITCHINGS = (  # name, the result's stitching and points, the gate that pairs contacts, plot symbol, text marks
-    ("Measured", lambda r: r.stitch, lambda r: r.sem_points, "max_match_nm", "o", "●○"),
+STITCHINGS = (  # name, the result's stitching and the points it was given (the SEM's moved by any pins, D196), the
+    # gate that pairs contacts, plot symbol, text marks
+    ("Measured", lambda r: r.stitch, stitching_points, "max_match_nm", "o", "●○"),
     ("Design", lambda r: r.design_stitch, lambda r: r.design_points, "design_max_match_nm", "s", "■□"))
 
 
@@ -155,9 +163,34 @@ def not_matched_in(r: ReleaseResult, i: int, j: int) -> list[str]:
             if isinstance(e := overlaps_of(stitch(r), i).get(j), RejectedPair) and e.failed]
 
 
+def pin_line(r: ReleaseResult, tile: int) -> list[str]:
+    """A tile aligned by hand (D196), in words: where its pin started its stitching, and whose pin it is if another
+    image's (the rest of its stripe); [] for a tile no pin covers."""
+    source = pin_sources_in(r)[tile]
+    if source < 0:
+        return []
+    pin = r.pins[source]
+    whose = "" if pin.image == Path(r.image_paths[tile]).name else f", by the pin of {pin.image} (the rest of its stripe)"
+    return [f"aligned by hand: {offset_text(pin.offset_nm)}{whose}"]
+
+
+def pins_text(r: ReleaseResult) -> str:
+    """The pins of a run in words (D196), for the Stitching tab's status line: ' 2 images aligned by hand.', and how
+    many pins are kept but not applied in this run; '' without pins."""
+    source = pin_sources_in(r)
+    applied, text = int((source >= 0).sum()), ""
+    if applied:
+        text += f" {applied} image{'' if applied == 1 else 's'} aligned by hand."
+    kept = len(r.pins) - len(set(source[source >= 0].tolist()))
+    if kept:
+        text += f" {kept} pin{'' if kept == 1 else 's'} kept, not applied in this run."
+    return text
+
+
 def tile_details(r: ReleaseResult, tile: int, not_measured: dict | None = None) -> str:
-    """A tile in words (HTML, D112): name, stripe, centre and the shift each stitching gave it; then its overlaps
-    not matched (in which stitching, with a link overlap:i:j to show why), and the neighbours of the others."""
+    """A tile in words (HTML, D112): name, stripe, centre and the shift each stitching gave it, and if aligned by hand
+    where its pin started it (D196); then its overlaps not matched (in which stitching, with a link overlap:i:j to show
+    why), and the neighbours of the others."""
     def shift(corrections):
         c = corrections[tile]
         return f"<span style='color:{style.FAILURE}'><b>not stitched</b></span> (no position, not measured)" \
@@ -169,7 +202,7 @@ def tile_details(r: ReleaseResult, tile: int, not_measured: dict | None = None) 
     lines = [f"<span style='font-size:13pt'><b>{r.tile_ids[tile]}</b></span>",
              f"stripe {int(r.stripe[tile]) + 1}, centre ({x:.3f}, {y:.3f}) µm",
              f"Shift from the stitching: measured {shift(r.stitch.corrections)}, design "
-             f"{shift(r.design_stitch.corrections)}"]
+             f"{shift(r.design_stitch.corrections)}"] + pin_line(r, tile)
     if r.settings.pattern == "contours":  # stitched by contours (D156): no overlaps of paired contacts to tell of
         return "<br>".join(lines[:2] + [f"Shift from the stitching by contours: {shift(r.stitch.corrections)}"])
     if not_measured and tile in not_measured:
@@ -245,6 +278,10 @@ def overlap_details(r: ReleaseResult, i: int, j: int) -> str:
                          f"{a} (solid outline), hollow for {b} (dashed outline). Filled inside hollow: the contact is in "
                          f"both. Filled or hollow alone: in one only; next to the other's edge this is normal, as each "
                          f"leaves out the contacts its own edge cuts.")
+            pinned = [r.tile_ids[k] for k in (i, j) if pin_sources_in(r)[k] >= 0]
+            if pinned and "Measured" in not_matched_in(r, i, j):
+                lines.append(f"{' and '.join(pinned)} aligned by hand: measured contacts drawn where the stitching "
+                             f"started {'it' if len(pinned) == 1 else 'them'}.")
     lines.append(f"<br>Back to <a href='tile:{i}'>{a}</a> or <a href='tile:{j}'>{b}</a>")
     return "<br>".join(lines)
 
@@ -287,15 +324,20 @@ def tile_image_item(image: np.ndarray, center_nm, fov_x_nm: float, full_shape, f
 
 class StitchingView(QtWidgets.QWidget):
     def __init__(self, result: ReleaseResult, use_opengl: bool = True, on_load_images=None, on_load_design=None,
-                 not_measured: dict[int, str] | None = None, on_load_contours=None, on_method=None):
+                 not_measured: dict[int, str] | None = None, on_load_contours=None, on_method=None, on_align=None,
+                 on_pins=None):
         """on_load_images(): called by Load SEM images (None, or a result without images: button disabled);
         on_load_design(): the same for Load design (a result without .oas files: disabled); on_load_contours(): the
         same for Load contours (no images: disabled); not_measured: of a failed run, tile index -> why it was not
         measured (a layer Tiles not measured; None: no such layer); on_method(stitch_method): called when another
-        stitching method is chosen in Method (D195; the app restarts the analysis; None: no Method chooser)."""
+        stitching method is chosen in Method (D195; the app restarts the analysis; None: no Method chooser);
+        on_align(tile): called by Align by hand... with the image selected (D196; enabled with one image selected, no
+        job running, in a run pins are for); on_pins(): called by Pins... (enabled when the run has pins, no job
+        running); None: that button disabled."""
         super().__init__()
         self.result = result
         self.not_measured = not_measured
+        self.on_align, self.on_pins, self.busy = on_align, on_pins, False
         self.contours = None  # TileContours, once loaded (set_contours)
         r = result
         # whole µm; a result without contacts (pattern contours, D156): from the tiles
@@ -385,7 +427,6 @@ class StitchingView(QtWidgets.QWidget):
         self.method.setToolTip(self.method_fixed or "How the images were stitched (stitch_method). Choosing another "
                                "restarts the analysis from the stitching: an image folder reads its images from the "
                                "store")
-        self.update_state(busy=False)
         controls.addSpacing(16)
         controls.addWidget(self.method_label)
         controls.addWidget(self.method)
@@ -452,6 +493,18 @@ class StitchingView(QtWidgets.QWidget):
         self.contours_note.setStyleSheet(f"color: {style.MUTED}")
         loading.addWidget(self.contours_note)
         loading.addStretch(1)
+        # Alignment by hand (D196): the app's windows; enabled by update_pin_buttons
+        self.align_fixed = pins_not_for(r.kind, r.settings)  # why pins are not for this run ('' if they are)
+        self.align_button = QtWidgets.QPushButton("Align by hand...")
+        self.align_button.setToolTip(self.align_fixed or ALIGN_TIP)
+        self.pins_button = QtWidgets.QPushButton("Pins...")
+        self.pins_button.setToolTip(PINS_TIP)
+        if on_align is not None:
+            self.align_button.clicked.connect(lambda: on_align(self.selection[1]))
+        if on_pins is not None:
+            self.pins_button.clicked.connect(on_pins)
+        loading.addWidget(self.align_button)
+        loading.addWidget(self.pins_button)
         self.redraw_contours = QtCore.QTimer(self, singleShot=True, interval=50)  # after a zoom or pan
         self.redraw_contours.timeout.connect(self.update_contours)
         self.plot.vb.sigRangeChanged.connect(lambda *_: self.redraw_contours.start())
@@ -486,6 +539,7 @@ class StitchingView(QtWidgets.QWidget):
         self.update_positions()
         self.update_visibility()
         self.plot.autoRange()
+        self.update_state(busy=False)
 
     def _local(self, box):
         x0, x1, y0, y1 = box
@@ -515,7 +569,7 @@ class StitchingView(QtWidgets.QWidget):
             parts.append(f"{name}: {n - len(stitch.unplaced)} of {n} tiles stitched, {len(stitch.pairs)} overlaps used, "
                          f"{failed} not matched")
         method = "horizontal L/S centre heights, stage x fixed" if r.horizontal_ls else r.settings.stitch_method
-        text = "<br>".join(stitching_verdict(r)) + "<br>" + "; ".join(parts) + f". Method: {method}."
+        text = "<br>".join(stitching_verdict(r)) + "<br>" + "; ".join(parts) + f". Method: {method}." + pins_text(r)
         ticks = [f"<i>{name}</i>" for name, shown in
                  (("Overlaps not matched", any(f.failed for f in r.stitch.rejected + r.design_stitch.rejected)),
                   ("Tiles not stitched", len(r.stitch.unplaced) or len(r.design_stitch.unplaced))) if shown]
@@ -535,12 +589,22 @@ class StitchingView(QtWidgets.QWidget):
 
     def update_state(self, busy: bool):
         """The Method chooser (D195): disabled while a job runs and where the run's pattern fixes its stitching; between
-        jobs it shows the run's method, so that a choice whose run was cancelled or failed goes back to it."""
+        jobs it shows the run's method, so that a choice whose run was cancelled or failed goes back to it. And the
+        buttons of the alignment by hand (update_pin_buttons)."""
+        self.busy = busy
         self.method.setEnabled(not busy and self.method_fixed is None)
         if not busy:
             self.method.blockSignals(True)
             self.method.setCurrentText(self.result.settings.stitch_method)
             self.method.blockSignals(False)
+        self.update_pin_buttons()
+
+    def update_pin_buttons(self):
+        """Align by hand... (D196): only with one image selected (one click selects one thing), no job running, in a
+        run pins are for (else its tooltip says why); Pins...: when the run has pins and no job is running."""
+        one_image = self.selection is not None and self.selection[0] == "tile"
+        self.align_button.setEnabled(self.on_align is not None and one_image and not self.busy and not self.align_fixed)
+        self.pins_button.setEnabled(self.on_pins is not None and bool(self.result.pins) and not self.busy)
 
     def update_positions(self):
         """Put the centres, images, contours and SEM–design pairs at the chosen placement."""
@@ -663,6 +727,7 @@ class StitchingView(QtWidgets.QWidget):
         """Select None, ("tile", k) or ("overlap", i, j) and draw it (draw_selection)."""
         self.selection = selection
         self.draw_selection()
+        self.update_pin_buttons()
 
     def draw_selection(self):
         """Draw the selection on top and explain it beside the plot (D112).

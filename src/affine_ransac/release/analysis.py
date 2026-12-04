@@ -30,6 +30,11 @@ A run that stitched the tiles but measured too few contacts raises AnalysisFaile
 Pattern contours (D155, D156): the images are stitched by their contours (stitch_by_contours) and the run stops
 there, as an AnalysisFailed marked stitched_only: comparing contours with the design is not built yet.
 Horizontal L/S (D170) stitches and calibrates the heights of closed line and space contours.
+
+Pins (release/pins.py, D196; image folders of contacts only): the images aligned by hand start the SEM stitching from
+their stage positions moved by their pins' offsets (stitch_pinned), so every stitching method, the reference
+stitched in measurement order, the slipped-pair check and the guide start from there; the corrections are then told
+from the stage positions again.
 """
 
 import re
@@ -71,6 +76,7 @@ from affine_ransac.registration import (DesignErrors, MergedErrors, design_error
                                         merge_observations, offset_steps, paired_errors)
 from affine_ransac.release import horizontal_ls
 from affine_ransac.release.areas import Area
+from affine_ransac.release.pins import Pin, cover_text, offset_text, pin_offsets, pin_sources
 from affine_ransac.stitching import placement_corrections
 from affine_ransac.step_log import StepLog, timed
 
@@ -174,6 +180,9 @@ class ReleaseResult:
     # a test run on part of an image folder (D194): how many images the folder has (image_paths: those analysed);
     # never saved (cache.save_cache refuses it). 0: a run of the whole folder
     part_of: int = 0
+    # the images aligned by hand (D196): where the SEM stitching started them; saved, kept by every restart. Those whose
+    # image is not in the run, and all of them in a run they are not for (pins_not_for), are kept, not applied
+    pins: list[Pin] = field(default_factory=list)
 
     @property
     def horizontal_ls(self) -> bool:
@@ -197,16 +206,18 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
                    log: Callable[[str], None] = print,
                    progress: Callable[[float, str], None] = lambda fraction, stage: None,
                    keep_tiles: bool = False, detailed_log: bool = False,
-                   pool: ProcessPoolExecutor | None = None, store=None) -> ReleaseResult:
+                   pool: ProcessPoolExecutor | None = None, store=None, pins: list[Pin] | tuple = ()) -> ReleaseResult:
     """Analyse a folder of this kind. records: the image folder's tiles (io/metadata.read_tile_index).
     keep_tiles: an image folder's result keeps its tiles in memory (result.tiles), to measure the contact sizes.
     detailed_log: an image folder's tile loading logs every tile, worker and wait (load_image_tiles detailed, D149).
     pool: the worker processes to load the tiles in, left running (high-performance mode, D151); None: new ones.
     store: the store of every image's extraction (release.store.Store, D193; images only): what is stored with the key
     of what it would be sent is read from it, the rest extracted and stored; horizontal L/S does not use it. None:
-    every image extracted, nothing stored."""
+    every image extracted, nothing stored. pins: the images aligned by hand (D196): an image folder of contacts starts
+    their SEM stitching from there (stitch_pinned); kept in the result (a failed one's too) in any run."""
     s = settings
     lines = []
+    pins = list(pins)
 
     def record(text: str):
         lines.append(text)
@@ -218,8 +229,12 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     if kind == "images" and s.pattern == "lines":  # only the contour diagnosis finds them (D153)
         raise ValueError("Lines can only be tried in the contour diagnosis window. Choose horizontal L/S, "
                          "contours or contacts to run.")
+    if pins and pins_not_for(kind, s):
+        record(f"{len(pins)} pin(s) kept, not applied: {pins_not_for(kind, s)}")
     if kind == "images" and s.pattern == "contours":  # stitched by their contours; no further yet (D156)
-        raise stitch_by_contours(folder, records, s, record, lines, progress, pool, store)
+        stopped = stitch_by_contours(folder, records, s, record, lines, progress, pool, store)
+        stopped.result.pins = pins
+        raise stopped
     horizontal = kind == "images" and s.pattern == HORIZONTAL_LS
     progress(0.0, "Reading the tiles")
     if kind == "images":
@@ -316,6 +331,10 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     if not horizontal:  # the stripes lying side by side share their moving windows (D192)
         of_stripe, _ = stripe_groups(stripe, scan.direction, neighbours)
         group = of_stripe[stripe]
+    offsets = np.zeros((len(tile_ids), 2))  # where each image's SEM stitching starts, from its stage position (D196)
+    if pins and not pins_not_for(kind, s):
+        offsets = pinned_offsets(pins, [Path(r.image_path).name for r in records], stripe,
+                                 measurement_order(names), record)
     intrafield = None
     if s.in_image_correction:  # from the contacts paired at the nominal placement, before the stitching (D53)
         progress(LOAD_SHARE, "In-image distortion map")
@@ -326,7 +345,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         slipped = []
         report_stitching(record, "SEM", stitch, tile_ids)
     else:
-        stitch, slipped = stitch_sem(sem_points, centers, sizes, scan.pairs, s, record, tile_ids)
+        stitch, slipped = stitch_pinned(sem_points, centers, sizes, scan.pairs, s, record, tile_ids, offsets)
     report_stitching(record, "Design", design_stitch, tile_ids)
 
     progress(LOAD_SHARE + 0.1, "Comparing with the design")
@@ -350,7 +369,7 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
                           image_paths, lines, oas_paths, oas_centers, slipped=slipped, intrafield=intrafield,
                           stripe_direction=scan.direction, group=group,
                           observations=Observations(observations.tile, observations.sem_nm, observations.design_nm),
-                          members=contacts.members)
+                          members=contacts.members, pins=pins)
     if len(contacts.count) < 3:
         unit = "L/S centre(s)" if horizontal else "contact(s)"
         raise AnalysisFailed(f"Only {len(contacts.count)} measured {unit}. The Stitching tab shows the tiles, "
@@ -834,6 +853,85 @@ def stitch_sem(sem_points, centers, sizes, pairs: set, s: Settings, log,
     log(f"Stitching method: {method}")
     report_stitching(log, "SEM", stitch, tile_ids)
     return stitch, checked_overlaps(sem_points, centers, sizes, stitch, reference, s, log, tile_ids)
+
+
+def stitch_pinned(sem_points, centers, sizes, pairs: set, s: Settings, log, tile_ids,
+                  offsets: np.ndarray) -> tuple[StitchResult, list[tuple[int, int]]]:
+    """stitch_sem with every image starting from its stage position moved by its offset ((n_tiles, 2) nm: its pin's,
+    D196; 0 where none): the one place pins act. Every method, the reference stitched in measurement order, the
+    slipped-pair check and the guide take the moved points, as they take the stage positions without pins, so each
+    pairs, scores and breaks its ties from there. The result is told from the stage positions (stitch_from_stage).
+    Without an offset: stitch_sem as it is."""
+    if not offsets.any():
+        return stitch_sem(sem_points, centers, sizes, pairs, s, log, tile_ids)
+    moved = [p + o for p, o in zip(sem_points, offsets)]
+    stitch, slipped = stitch_sem(moved, centers, sizes, pairs, s, log, tile_ids)
+    return stitch_from_stage(stitch, offsets), slipped
+
+
+def stitch_from_stage(stitch: StitchResult, offsets: np.ndarray) -> StitchResult:
+    """A stitching of the images moved by `offsets` (stitch_pinned) told from their stage positions: each correction
+    plus its image's offset, less the offsets' mean over the images placed (the corrections average zero, as every
+    stitching's); each used overlap's fitted shift B − A and centre as at the stage positions. Which contacts paired,
+    the overlaps left out and their counts do not depend on where the images started."""
+    placed = np.isfinite(stitch.corrections[:, 0])
+    common = offsets[placed].mean(axis=0) if placed.any() else np.zeros(2)
+    pairs = [replace(p, fit=replace(p.fit, shift=p.fit.shift - (offsets[p.j] - offsets[p.i]),
+                                    center=p.fit.center - offsets[p.i])) for p in stitch.pairs]
+    return StitchResult(pairs, stitch.rejected, stitch.corrections + offsets - common)
+
+
+def pins_not_for(kind: str, s: Settings) -> str:
+    """Why pins (D196) are not for a run of this kind of folder and pattern, in one sentence; '' for image folders of
+    contacts, the only ones they are for."""
+    if kind != "images":
+        return ("A contour CSV's rows are already paired with the design, so moving an image on its SEM side alone "
+                "would put it a pitch off its own design.")
+    if s.pattern == HORIZONTAL_LS:
+        return "Horizontal L/S stitches the heights of its centres by a stitching of its own."
+    if s.pattern == "contours":
+        return "Pattern contours stitches the images by their contours, a stitching of its own."
+    return ""
+
+
+def measurement_order(names: list[str]) -> np.ndarray:
+    """The measurement order of the images: their file numbers (file_numbers); without distinct numbers, the order of
+    the image list."""
+    numbers = file_numbers(names)
+    return np.arange(len(names)) if numbers is None else numbers
+
+
+def pinned_offsets(pins: list[Pin], files: list[str], stripe: np.ndarray, order: np.ndarray, log) -> np.ndarray:
+    """(n_tiles, 2) where each image's SEM stitching starts from, from its stage position (D196): the offset of the pin
+    covering it (pins.pin_sources; files: each image's file name; stripe, order: the run's stripes and measurement
+    order), 0 where none does. Logged: each pin applied, with its offset and what it covers; in one line those whose
+    image is not in the run (kept, not applied)."""
+    source = pin_sources(pins, files, stripe, order)
+    at = {name: k for k, name in enumerate(files)}
+    for n, pin in enumerate(pins):
+        if pin.image in at:
+            log(f"Aligned by hand: {pin.image}, its stitching started {offset_text(pin.offset_nm)} from its stage "
+                f"position; covers {cover_text(pin, int((source == n).sum()), int(stripe[at[pin.image]]))}")
+    missing = [pin.image for pin in pins if pin.image not in at]
+    if missing:
+        log(f"{len(missing)} pin(s) kept, not applied (their images are not in this run): {missing}")
+    return pin_offsets(pins, source)
+
+
+def pin_sources_in(r: ReleaseResult) -> np.ndarray:
+    """(n_tiles,) per tile of the run the pin (index into r.pins) its SEM stitching started from, as analyse_folder
+    applied them (pins.pin_sources); -1: none, every tile of a run pins are not for (pins_not_for)."""
+    if not r.pins or pins_not_for(r.kind, r.settings):
+        return np.full(len(r.tile_ids), -1)
+    return pin_sources(r.pins, [Path(p).name for p in r.image_paths], r.stripe,
+                       measurement_order([Path(p).stem for p in r.image_paths]))
+
+
+def stitching_points(r: ReleaseResult) -> list[np.ndarray]:
+    """Per tile its SEM points as the stitching was given them (D196): at its stage position (sem_points), moved by
+    the offset of the pin covering it."""
+    offsets = pin_offsets(r.pins, pin_sources_in(r))
+    return [p + o if o.any() else p for p, o in zip(r.sem_points, offsets)]
 
 
 def in_image_corrected(sem_points: list[np.ndarray], observations: DesignErrors, image_centers: np.ndarray,

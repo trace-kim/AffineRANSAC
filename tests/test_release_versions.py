@@ -127,7 +127,7 @@ STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia
 LAYOUT = {
     # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped; D193 the
     # optional observations/* and members/* (what the calibration takes, to redo it alone); D195 the optional
-    # moving/inliers (those of the RANSAC affine; empty for the moving window)
+    # moving/inliers (those of the RANSAC affine; empty for the moving window); D196 the optional pins in the info
     3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "group", "info",
                           "members/data", "members/lengths",
                           "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/inliers",
@@ -137,7 +137,7 @@ LAYOUT = {
                           "observations/design_nm", "observations/sem_nm", "observations/tile",
                           "sem_nm", "sem_points/data", "sem_points/lengths", "sizes",
                           "slipped", "stripe", "stripe_direction"] + [f"stitch/{name}" for name in STITCH] + [f"design_stitch/{name}" for name in STITCH]),
-        "info": ["analysis", "areas", "folder", "format", "image_paths", "kind", "log", "oas_paths", "saved",
+        "info": ["analysis", "areas", "folder", "format", "image_paths", "kind", "log", "oas_paths", "pins", "saved",
                  "settings", "tile_ids", "version"]},
 }
 

@@ -56,6 +56,15 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   and the tab say how many are inliers and give the affine's terms. Both choices are kept as the current parameters
   (*Calibration* also in the Parameters window). The moving window stays the default, with the same numbers;
   horizontal L/S always uses it (D195).
+- **Align an image by hand when the stitching put it a pitch off:** on the Stitching tab, select the image, *Align by
+  hand...*, and move it onto its neighbours by dragging, with the arrow keys, or by clicking one of the listed
+  positions where its holes pair with theirs; each neighbour's line says how many pair up there, but every whole-pitch
+  position pairs fully on a repeating pattern, so judge by the holes and the pattern's edges. *This image* or *this
+  image and the rest of its stripe*. OK restarts the analysis from the stitching (images from the store), which starts
+  the image where you put it and still fits its fine position. *Pins...* lists the images aligned by hand and removes
+  them. The pins are saved with the run, kept by every restart and carried from a test run to *Analyse the whole
+  folder*. Image folders of contacts only. Runs without pins give the same numbers; runs saved before open with none
+  (D196).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

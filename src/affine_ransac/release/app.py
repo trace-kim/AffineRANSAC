@@ -27,6 +27,10 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
 - The tabs' choosers (D195): Method on the Stitching tab (the stitching method; a failed run's too) and Calibration on
   the Registration tab (moving window or RANSAC affine). A choice is kept as the current parameter and restarts the
   analysis at once, as a parameter change whose restart was accepted: from the stitching, or the calibration alone.
+- Alignment by hand (D196; image folders of contacts): Stitching tab, one image selected, Align by hand... opens a
+  window (align_dialog.py) where the image is moved onto its neighbours; OK keeps a pin (pins.py) and restarts the
+  analysis from the stitching, which starts the image from there. Pins... lists them (pins_dialog.py); removing one
+  restarts from the stitching. The pins are kept with the run and by every restart of the same folder, as the areas.
 - Analysis > Parameters: the parameters (hidden from the main window); after a change, offers a restart. Sets of
   parameters can be saved under a name and loaded again (parameters_dialog.py).
 - Analysis > Contour diagnosis: load one SEM image, try the contour settings and retrieve contours on request
@@ -68,6 +72,7 @@ from affine_ransac.analysis import Settings, current_names, helper_pool, worker_
 from affine_ransac.app import folder_kind, image_records
 from affine_ransac.release import ftp as remote
 from affine_ransac.release import style
+from affine_ransac.release.align_dialog import AlignDialog
 from affine_ransac.release.analysis import (ANALYSIS, DEFAULTS, PARAMETERS, AnalysisFailed, analyse_folder,
                                            calibration_only, measure_contact_sizes, read_contours,
                                            read_design_images, read_display_images, recalibrated)
@@ -80,6 +85,8 @@ from affine_ransac.release.ftp_dialog import FtpDialog
 from affine_ransac.release.log_view import LogView
 from affine_ransac.release.parameters_dialog import USER_PARAMETERS, ParametersDialog
 from affine_ransac.release.part_dialog import PartDialog
+from affine_ransac.release.pins import with_pin
+from affine_ransac.release.pins_dialog import PinsDialog
 from affine_ransac.release.store import store_for
 from affine_ransac.release.update import UPDATE_INI, download_setup, find_update, installed_source, run_setup
 from affine_ransac.release.views import ContactSizeTab, RegistrationView, StitchingView
@@ -439,34 +446,53 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 f"kept as a backup.") == QtWidgets.QMessageBox.StandardButton.Yes:
             self.restart()
 
-    def restart(self, from_images: bool = False, files_changed: bool = False):
+    def restart(self, from_images: bool = False, files_changed: bool = False, pins: list | None = None):
         """Analyse the open folder again with the current parameters (D193): if only the calibration's differ from
         those of the run shown, only its calibration is redone; else the images are read from the store where stored
         (from_images: Analysis > Restart from the images, every image extracted again and stored anew). files_changed:
         files were added or changed (a download), so the run shown is not reused. With a test run's images chosen
-        (self.selection, D194), only those are analysed again, and nothing is saved."""
+        (self.selection, D194), only those are analysed again, and nothing is saved. pins: the pins changed by hand
+        (D196): the run takes them and always goes from the stitching, never the calibration alone; None: the pins of
+        the run shown, kept as its areas are."""
         folder, selection, settings = self.folder, self.selection, self.settings()
         keep_tiles, detailed, pool = self.size_action.isChecked(), self.detail_action.isChecked(), self.kept_helpers()
         same_folder = self.result is not None and self.result.folder == str(folder)
         # reused only if it analysed what this run analyses: the whole folder, or the same test run's images
         shown = self.result if same_folder and images_of(self.result) == selection else None
-        if (not from_images and not files_changed and shown is not None and self.failure is None
+        if (pins is None and not from_images and not files_changed and shown is not None and self.failure is None
                 and calibration_only(shown, settings)):
             self.log(f"=== Redoing the calibration of {folder}")
             self.run(f"Calibrating {Path(folder).name}",
                      lambda log, progress: self._recalibrate_and_save(shown, settings, log, progress),
                      self.show_recalibrated)
             return
-        # the areas drawn (D190) are in mask coordinates: the new run of the same folder keeps them
+        # the areas drawn (D190) and the pins (D196) are the user's: the new run of the same folder keeps them
         areas = self.result.areas if same_folder else []
+        changed, pins = pins is not None, (self.result.pins if same_folder else []) if pins is None else list(pins)
         started = (f"Restarting the analysis of {folder}" if selection is None
                    else f"Test run on {len(selection)} images of {folder}")
-        self.log(f"=== {started}" + (" from the images" if from_images else ""))
+        self.log(f"=== {started}" + (" from the images" if from_images else "")
+                 + (f" from the stitching, the pins changed ({len(pins)} now)" if changed else ""))
         self._release_tiles()
         self.run(f"{'Analysing' if selection is None else 'Test run on'} {Path(folder).name}",
                  lambda log, progress: self._analyse_and_save(folder, settings, keep_tiles, log, progress, detailed,
-                                                              pool, areas, from_images, selection),
+                                                              pool, areas, from_images, selection, pins),
                  self.show_new_result)
+
+    def align_by_hand(self, tile: int):
+        """The Align by hand window (align_dialog.py, D196) on this image of the run shown; OK keeps its pin (replacing
+        one of the same image) and restarts the analysis from the stitching, the images read from the store."""
+        dialog = AlignDialog(self.result, tile, self.images, self)
+        if dialog.exec():
+            self.restart(pins=with_pin(self.result.pins, dialog.pin()))
+        dialog.deleteLater()
+
+    def edit_pins(self):
+        """The Pins window (pins_dialog.py, D196): OK with pins removed restarts the analysis from the stitching."""
+        dialog = PinsDialog(self.result, self)
+        if dialog.exec() and dialog.pins() != self.result.pins:
+            self.restart(pins=dialog.pins())
+        dialog.deleteLater()
 
     def choose_test_images(self):
         """Analysis > Test run on part of the folder (D194): the open folder, or with none open the folder asked for
@@ -538,11 +564,12 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.result.tiles = None
 
     def _analyse_and_save(self, folder, settings, keep_tiles, log, progress, detailed=False, pool=None, areas=(),
-                          from_images=False, selection=None):
+                          from_images=False, selection=None, pins=()):
         """Analyse the folder (in the background thread) and save the result; a failed save is only logged.
         keep_tiles: an image folder's result keeps its tiles, to measure the contact sizes on; detailed: the tile
         loading logs every tile, worker and wait (View > Detailed tile-loading log); pool: the kept worker processes
-        (high-performance mode), None: the run starts its own; areas: those of the run it replaces (D190). An image
+        (high-performance mode), None: the run starts its own; areas: those of the run it replaces (D190); pins: the
+        images aligned by hand (D196), applied by analyse_folder and kept in its result (a failed one's too). An image
         folder's run uses the store of its extractions (D193; from_images: not read, every image stored anew), whose
         place and size are logged last. selection: a test run's image files (D194): only those of the image list are
         analysed, and the result (a failed run's too) is marked as a test run (part_of) and not saved."""
@@ -555,7 +582,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             log(part_text(len(records), part_of))
         store = store_for(folder, self.cache_dir, log, read=not from_images) if kind == "images" else None
         try:
-            result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool, store)
+            result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool, store,
+                                    pins)
         except AnalysisFailed as failed:  # what it found is shown (_job_failed): a test run's marked as one
             failed.result.part_of = part_of
             raise
@@ -816,7 +844,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         tabs = QtWidgets.QTabWidget()
         self.stitching_view = StitchingView(result, use_opengl, self.load_images, self.load_design,
                                             None if failure is None else failure.not_measured, self.load_contours,
-                                            lambda method: self.choose("stitch_method", method))
+                                            lambda method: self.choose("stitch_method", method),
+                                            self.align_by_hand, self.edit_pins)
         if self.images is not None:
             self.stitching_view.set_images(self.images)
         if self.design is not None:
