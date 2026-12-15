@@ -43,6 +43,7 @@ from scipy.spatial import cKDTree
 from affine_ransac.features.contact import (BAND_MIN_SOLIDITY, DetectedContacts, contact_contrast, denoised_image,
                                             detect_contacts, flatten_background, in_image_pixels, keep_contacts,
                                             upscaled_image)
+from affine_ransac.features.canny import CANNY, canny_edges, edge_contours
 from affine_ransac.features.contours import (Contours, detect_contours, in_image_contours, refine_contours,
                                              smoothed_contours, without_noisy_edges)
 from affine_ransac.features.design_side import inner_side
@@ -361,6 +362,9 @@ def find_contours(
     smooth_window: int = 0,
     edges_before_denoise: bool = False,
     undenoised: np.ndarray | None = None,
+    canny_high: float = 0.0,
+    canny_low_ratio: float = 0.5,
+    min_length_px: int = 10,
 ) -> tuple[Contours, Contours]:
     """The contours of any pattern in one SEM image (uint8), as find_contacts finds contacts (D155): (detected,
     refined), in the image's own pixels (features.contours): the boundary of every region, of any shape, open where
@@ -379,9 +383,17 @@ def find_contours(
     over this many points times `upscale` (the points are as many as in the upscaled image).
     edges_before_denoise (D205): the edges are refined on the image before the denoising (flattened, upscaled), the
     denoised one only finds the regions; undenoised: that image, before upscaling, when the caller has flattened and
-    denoised `image` itself (the contour diagnosis window), else None."""
+    denoised `image` itself (the contour diagnosis window), else None.
+    detection "canny" (D206): no threshold and no regions: Canny's edge pixels (features.canny.canny_edges: blur
+    detection_blur_px, canny_high in grey levels per pixel of the image, 0 automatic, canny_low_ratio), each line of
+    at least min_length_px pixels a contour at the gradient's peak, facing the brighter side (edge_contours, on the
+    image the edges are measured on); refinement none or steepest gradient only; log.counts gets "edge pixels" and
+    "canny high" (the threshold used, per pixel of the image)."""
     if design_shapes is not None and detection != "band":
         raise ValueError(f"The inner side from the design needs detection band, not {detection!r}")
+    if detection == CANNY and (refinement in ("mid-level", "threshold") or inner_only):
+        raise ValueError(f"Detection canny finds edges, not regions: it cannot go with refinement {refinement} or "
+                         f"inner contours only")
     flat = prepared_image(image, background_px, dark_contacts, log=log)  # the background flattened, if asked
     image = denoised_image(flat, denoise, median_px, nlm_h, tv_weight, log)
     f = upscale
@@ -391,9 +403,18 @@ def find_contours(
     if edges_before_denoise and (denoise != "none" or undenoised is not None):
         with timed(log, "upscale the image before the denoising, for the edges"):
             measured = upscaled_image(flat if undenoised is None else undenoised, f)
-    detected, labels = detect_contours(big, dark_contacts, detection_blur_px * f, min_area_px * f ** 2,
-                                       max_area_px * f ** 2 or None, detection, normal_span * f, log,
-                                       equalize, clahe_clip, clahe_tiles, inner_only)
+    if detection == CANNY:
+        with timed(log, "Canny edge pixels"):
+            edges, high = canny_edges(big, detection_blur_px * f, canny_high / f, canny_low_ratio)
+        with timed(log, "follow every edge line, each pixel to the gradient's peak"):
+            detected = edge_contours(edges, measured, min_length_px * f, normal_span * f, detection_blur_px * f)
+        labels, dark_contacts = None, True  # the contours face the brighter side, as a dark region's
+        if log is not None:
+            log.counts.update({"edge pixels": int(edges.sum()), "canny high": high * f})
+    else:
+        detected, labels = detect_contours(big, dark_contacts, detection_blur_px * f, min_area_px * f ** 2,
+                                           max_area_px * f ** 2 or None, detection, normal_span * f, log,
+                                           equalize, clahe_clip, clahe_tiles, inner_only)
     if design_shapes is not None:
         with timed(log, "inner side from the design: place the clip, keep the regions it says are inside"):
             detected, side = inner_side(detected, labels, design_shapes, f, design_search_px)

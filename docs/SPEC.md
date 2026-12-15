@@ -550,6 +550,29 @@ without denoising twice; *Edge refinement*, greyed unless pattern contours with 
 logs one line when it is on. Synthetic (`tests/test_edges_before_denoise.py`): the detected contours unchanged, the
 refined ones moved; no change without denoising; upscaled 1 and 2 times, the window's path gives the run's points.
 
+**Detection canny: edges without a threshold (D206; DRAC_Delta's *Canny edges* and *Trace edges*).** `detection`
+**canny**, pattern contours only (`check_settings` refuses it with another pattern, and with refinement mid-level or
+threshold: there are no regions and no grey level), finds no regions: `features/canny.py`, ported from DRAC unchanged
+but the region numbers. `canny_edges`: the image blurred by `detection_blur_px` (× `upscale`), its Sobel gradient in
+grey levels per pixel, `cv2.Canny` on it (Euclidean size, hysteresis): an edge pixel is a local maximum across the
+edge above `canny_high` (grey levels per pixel of the image as loaded; 0, the default: 0.3 × the steepest gradient in
+the image), or above `canny_low_ratio` × it and joined to one (0.5). `edge_contours`: the mask thinned
+(`skimage.morphology.thin`) and each line followed in order from the walk `cv2.findContours` takes round it
+(`edge_chains`, `walk_chains`: closed lines closed, open ones end to end, a branching line as several); lines of
+fewer than `min_length_px` × `upscale` pixels left out (`left_out["short"]`); each pixel moved across the line to the
+peak of the gradient's size between the pixels (a parabola through three samples, at most 1 px; Devernay's correction,
+`gradient_peaks`), on the image the edges are measured on (D205); the normals across the line (± `normal_span`)
+towards the brighter side (one side per line, its points' majority). A bright band gives two contours, its inner and
+its outer slope. Each line is a region of its own (DRAC numbers them all 0), so the edge-noise limit (D202) takes
+lines one by one; no threshold (NaN). Refinement none: these are the result; steepest gradient moves them as any
+contour. Not with it (greyed in the window): `equalize` and its options, the area limits, `inner_contours` (no
+regions). As any gradient locator, on a blurred curved edge the peak lies σ²/2R inside the true edge (σ² the sum of
+the blurs'). *Contour diagnosis*: the three options in *Detection*; the layer *Threshold mask* is *Canny edge pixels*
+(on the image blurred as Canny blurs it); the line gives the gradient threshold used and the lines left out as short.
+A run logs one line. Synthetic (`tests/test_canny.py`): a dark disc gives one closed contour within 0.05 px of the
+blurred disc's gradient peak (upscaled 2 × too), facing out; short lines counted; the noise limit drops lines one by
+one.
+
 **Inner side from the design (D199, off by default).** With detection band, pattern contours outlines every region
 between the bands, each pattern's inside and the background alike: every band gives two contours, and where the bands
 of close neighbours touch, the background between them is cut off and its outline runs round several patterns (user,
@@ -2171,7 +2194,8 @@ of the contour extraction project DRAC_Delta (its `workflow.PRESETS`, the workfl
 by their bright band*: contacts, band, `min_solidity` 0.9. *Holes without a bright band*: contacts, refinement
 threshold. *Any pattern*: contours. *Small features (upscaled)*: contours, `upscale` 4, `min_area_px` 5, refinement
 threshold. *Noisy image* (D205): contours, `denoise` median + non-local means, `nlm_h` 15, `edges_before_denoise`,
-`smooth_window` 9. *Uneven background*: contours, `background_px` 60. *Load* puts an example's contour detection parameters in
+`smooth_window` 9. *Uneven background*: contours, `background_px` 60. *Edges without a threshold (Canny)* (D206):
+contours, detection canny, `detection_blur_px` 2, refinement none, `smooth_window` 9. *Load* puts an example's contour detection parameters in
 the dialog and keeps the others as they are in it; an example cannot be deleted, and *Save as...* refuses a name
 beginning with `DRAC: ` (and proposes no name when an example is chosen), so a changed example is kept under a name of
 the user's. The dialog still opens on the user's set in use, else on the first in the list. Measured here, synthetic
@@ -2180,9 +2204,10 @@ DRAC's own `workflow_contours` with each preset: the refined points identical to
 image, but *Contact holes by their bright band* on the ramp image, where DRAC's example keeps 123 contacts and MaskReg
 130. DRAC's example leaves out the dented regions with its *Filter contours* module, which measures the solidity on the
 outline through the pixel centres (smaller than the pixel count), MaskReg's band detection on the pixel count, as
-DRAC's own fixed pipeline (`extract_contours`, detection band: the same 130, identical). *Noisy image* identical on
-all three images too. Not copied: DRAC's example MaskReg cannot do yet (*Edges without a threshold (Canny)*), and its
-single modules outside the examples.
+DRAC's own fixed pipeline (`extract_contours`, detection band: the same 130, identical). *Noisy image* and *Edges
+without a threshold (Canny)* identical on all three images too. Not copied: DRAC's single modules outside the examples
+(bilateral filter, stretch contrast, invert, fixed and adaptive threshold, morphology, fill holes, closed contours
+only) and the order of steps a DRAC workflow may choose.
 
 - For every matched pair: `r = G(stitched SEM point) − design point` → `(dx, dy, |r|)`, plus
   the inlier/outlier flag, tile id(s) and quality metrics.

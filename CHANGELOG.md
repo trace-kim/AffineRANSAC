@@ -97,6 +97,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   (`edges_before_denoise`, off by default): the regions are found in the denoised image, their edges refined on the
   image before it, so that a strong denoising cannot move them. With them, *Saved parameters* gains `DRAC: Noisy
   image` (D205).
+- **Detection canny** for pattern contours (with `canny_high`, `canny_low_ratio`, `min_length_px`): no threshold, the
+  edges themselves, each line of Canny's edge pixels a contour placed between the pixels where the gradient peaks; a
+  bright band gives two contours. With it, *Saved parameters* gains `DRAC: Edges without a threshold (Canny)`, so all
+  eight of DRAC's examples are there (D206).
 - **Pattern contours, inner side from the design** (`inner_from_design` in *Analysis → Parameters*, *Contour
   detection*; off by default, detection band only): each image keeps only the inside of every pattern, the side of
   each white band its `.oas` clip says, also for shapes cut by the image edge and for insides of the background's

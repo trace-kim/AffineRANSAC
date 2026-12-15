@@ -112,7 +112,7 @@ def test_the_parameters_are_shown_in_sections_the_rarely_changed_ones_folded(tmp
 
     dialog = ParametersDialog(DEFAULTS, PARAMETERS["images"], preferences(tmp_path))
     assert [heading.text() for heading in dialog.headings.values()] == [
-        "Stitching (2)", "In-image correction (1)", "Registration (4)", "Contour detection (27)", "Advanced (11)"]
+        "Stitching (2)", "In-image correction (1)", "Registration (4)", "Contour detection (30)", "Advanced (11)"]
     advanced = set(SECTIONS[-1][1]) - {"tile_margin_nm"}  # contour CSV only
     hidden = {name for name, widget in dialog.editors.items() if widget.isHidden()}
     assert hidden == set(CONTOUR_DETECTION) | advanced

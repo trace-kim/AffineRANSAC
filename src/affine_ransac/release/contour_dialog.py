@@ -33,6 +33,7 @@ from affine_ransac.analysis import (CHOICES, HORIZONTAL_LS, PATTERN_SETTINGS, Se
                                     contour_options, line_options, uses_design_side, uses_edge_noise,
                                     uses_edges_before_denoise)
 from affine_ransac.app import editor, editor_value, image_records
+from affine_ransac.features.canny import CANNY, canny_edges
 from affine_ransac.features.contact import (MEDIAN_NLM, DetectedContacts, contact_mask_and_image, denoised_image,
                                             threshold_image, upscaled_image)
 from affine_ransac.features.contours import Contours
@@ -49,7 +50,8 @@ GROUPS = (("Pattern", ("pattern",)),
           ("Pre-processing", ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale")),
           ("Detection (thresholding)", ("detection", "dark_contacts", "detection_blur_px", "equalize", "clahe_clip",
                                         "clahe_tiles", "min_area_px", "max_area_px", "min_solidity", "min_contrast",
-                                        "inner_contours", "inner_from_design")),
+                                        "canny_high", "canny_low_ratio", "min_length_px", "inner_contours",
+                                        "inner_from_design")),
           ("Edge refinement", ("refinement", "search_px", "edge_step_px", "edge_blur_px", "normal_span",
                                "edges_before_denoise", "max_edge_noise_px", "smooth_window")))
 REFINEMENT_OPTIONS = ("search_px", "edge_step_px", "edge_blur_px", "normal_span")  # unused with refinement none
@@ -58,7 +60,10 @@ DENOISE_OPTIONS = {"median_px": ("median", MEDIAN_NLM), "nlm_h": ("non-local mea
 EQUALIZE_OPTIONS = ("clahe_clip", "clahe_tiles")  # used by adaptive equalization only
 STEPS = {"background_px": 5, "median_px": 2, "tv_weight": 0.01, "detection_blur_px": 0.1, "clahe_clip": 0.5,
          "min_area_px": 5, "max_area_px": 100, "min_solidity": 0.01, "min_contrast": 0.5, "search_px": 0.5,
-         "edge_step_px": 0.05, "edge_blur_px": 0.1, "max_edge_noise_px": 0.05}  # spin box steps (the others: 1)
+         "edge_step_px": 0.05, "edge_blur_px": 0.1, "max_edge_noise_px": 0.05, "canny_high": 0.5,
+         "canny_low_ratio": 0.05}  # spin box steps (the others: 1)
+CANNY_OPTIONS = ("canny_high", "canny_low_ratio", "min_length_px")  # used by detection canny only (D206)
+NOT_WITH_CANNY = ("equalize", "clahe_clip", "clahe_tiles", "min_area_px", "max_area_px", "inner_contours")  # regions
 LAYERS = ("Threshold mask", "Detected contours", "Detected centres", "Refined contours", "Refined centres")
 # pattern contours with the inner side from the design (D199): the contours it left out, and the clip where it lies
 DESIGN_LAYERS = ("Left out by the design", "Design clip")
@@ -87,7 +92,8 @@ def preparation_key(s: Settings) -> tuple:
 
 
 def threshold_image_options(s: Settings) -> tuple:
-    return s.detection_blur_px * s.upscale, s.equalize, s.clahe_clip, s.clahe_tiles
+    equalize = "none" if s.detection == CANNY else s.equalize  # Canny's edges are found in the blurred image
+    return s.detection_blur_px * s.upscale, equalize, s.clahe_clip, s.clahe_tiles
 
 
 def preview_key(s: Settings) -> tuple:
@@ -183,7 +189,12 @@ def diagnose(image: np.ndarray, s: Settings, preparation: PreparedImageCache | N
     with timed(log, "upscale and threshold mask again, for the display"):
         blur, equalize, clip, tiles = threshold_image_options(s)
         upscaled = upscaled_image(flat, s.upscale)
-        mask, _, shown = contact_mask_and_image(upscaled, s.dark_contacts, blur, s.detection, equalize, clip, tiles)
+        if s.detection == CANNY:  # the edge pixels (D206), on the image blurred as Canny blurs it
+            mask = canny_edges(upscaled, blur, s.canny_high / s.upscale, s.canny_low_ratio)[0]
+            shown = threshold_image(upscaled, blur, equalize, clip, tiles)[0]
+        else:
+            mask, _, shown = contact_mask_and_image(upscaled, s.dark_contacts, blur, s.detection, equalize, clip,
+                                                    tiles)
     return Diagnosis(shown, detected, refined, low_contrast, mask, log, no_clip if uses_design_side(s) else "")
 
 
@@ -227,13 +238,18 @@ def count_lines(d: Diagnosis, s: Settings) -> list[str]:
     regions, counts = np.unique(found.region, return_counts=True)
     most = int(np.argmax(counts)) if len(counts) else None
     points = np.array([len(p) for p in found.points])
-    lines = [f"{pixels}. Mask: {c['regions']:,} regions; {c['kept']:,} kept, {left['small']:,} smaller than "
-             f"MIN_AREA_PX, {left['large']:,} larger than MAX_AREA_PX.",
-             f"Bounding boxes of the kept regions, all together: {c['box_pixels'] / d.image.size:.1f} times the image.",
-             f"Boundaries around holes inside the kept regions: {c['holes']:,} (holes are not left out by size).",
-             f"{len(points):,} contours ({int(found.closed.sum()):,} closed, {int((~found.closed).sum()):,} open), "
-             f"{int(points.sum()):,} edge points."]
-    if most is not None:
+    if s.detection == CANNY:  # edge lines, no regions (D206)
+        lines = [f"{pixels}. Canny: {c['edge pixels']:,} edge pixels; {left['short']:,} lines shorter than "
+                 f"MIN_LENGTH_PX left out."]
+    else:
+        lines = [f"{pixels}. Mask: {c['regions']:,} regions; {c['kept']:,} kept, {left['small']:,} smaller than "
+                 f"MIN_AREA_PX, {left['large']:,} larger than MAX_AREA_PX.",
+                 f"Bounding boxes of the kept regions, all together: {c['box_pixels'] / d.image.size:.1f} times the "
+                 f"image.",
+                 f"Boundaries around holes inside the kept regions: {c['holes']:,} (holes are not left out by size)."]
+    lines.append(f"{len(points):,} contours ({int(found.closed.sum()):,} closed, {int((~found.closed).sum()):,} "
+                 f"open), {int(points.sum()):,} edge points.")
+    if most is not None and s.detection != CANNY:
         lines.append(f"Most contours in one region: {int(counts[most]):,}, with "
                      f"{int(points[found.region == regions[most]].sum()):,} edge points.")
     if found.side is not None:
@@ -253,7 +269,8 @@ def summary(d: Diagnosis, s: Settings) -> str:
                "large": f"larger than {s.max_area_px} px", "not solid": f"less solid than {s.min_solidity:g}",
                "background": "background by the design",
                "around others": "around other regions (the background)",
-               "noisy edge": f"with edge noise above {s.max_edge_noise_px:g} px"}
+               "noisy edge": f"with edge noise above {s.max_edge_noise_px:g} px",
+               "short": f"lines shorter than {s.min_length_px} px"}
     left_out = [f"{count} {reasons[why]}" for why, count in d.detected.left_out.items() if count]
     if d.low_contrast:
         left_out.append(f"{d.low_contrast} below the contrast of {s.min_contrast:g} noise σ")
@@ -309,6 +326,9 @@ def design_side_summary(d: Diagnosis, s: Settings) -> str:
 def threshold_text(d: Diagnosis, s: Settings) -> str:
     """The detection method and its threshold, in words: a grey level of the image searched, or with adaptive
     equalization of the equalized image (D167)."""
+    if s.detection == CANNY:  # no threshold of grey levels: one of the gradient (D206)
+        return (f"canny, edges steeper than {d.log.counts.get('canny high', np.nan):.1f} grey levels per pixel"
+                f"{of_the_image(s)}")
     level = f"threshold at grey level {d.detected.threshold:.0f}"
     if s.equalize == "adaptive":
         return f"{s.detection} after adaptive equalization, {level} of the equalized image"
@@ -342,7 +362,9 @@ def of_the_image(s: Settings) -> str:
 
 
 def layer_name(name: str, s: Settings) -> str:
-    """A layer's name as shown: lines have edges, not contours."""
+    """A layer's name as shown: lines have edges, not contours; detection canny has edge pixels, not a mask (D206)."""
+    if name == "Threshold mask" and s.detection == CANNY and s.pattern == "contours":
+        return "Canny edge pixels"
     return name.replace("contours", "edges") if s.pattern == "lines" else name
 
 
@@ -352,7 +374,13 @@ def applies(name: str, s: Settings) -> bool:
     unless refinement is none; for lines and for contours, only the settings that find them (PATTERN_SETTINGS); the
     inner contours only for pattern contours (D200, D201), the inner side from the design for pattern contours with
     detection band only (D199), the limit on the edge noise and the smoothing for pattern contours (D202, D204), the
-    edges before the denoising for pattern contours with denoising and a refinement (D205)."""
+    edges before the denoising for pattern contours with denoising and a refinement (D205); detection canny's options
+    for it only, and with it none of the settings of regions (D206)."""
+    canny = s.pattern == "contours" and s.detection == CANNY  # edges, not regions (D206)
+    if name in CANNY_OPTIONS:
+        return canny
+    if canny and name in NOT_WITH_CANNY:
+        return False
     if name in ("inner_contours", "max_edge_noise_px", "smooth_window"):
         return s.pattern == "contours"
     if name == "edges_before_denoise":

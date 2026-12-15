@@ -35,6 +35,7 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
+from affine_ransac.features.canny import CANNY
 from affine_ransac.features.contact import BAND_MIN_SOLIDITY, DENOISERS, EQUALIZERS
 from affine_ransac.fitting.drift import DriftCurve, StripeDrift, drift_curve, stripe_drift
 from affine_ransac.fitting.moving_window import MovingWindowResult, moving_window_affine
@@ -159,7 +160,11 @@ class Settings:
                                       "then places its edge). band: the regions a bright band encloses, however grey "
                                       "the hole. otsu: the dark regions, for images without a bright band. otsu3: the "
                                       "regions darker than the background; finds contacts whose band noise breaks "
-                                      "up, but more false regions")
+                                      "up, but more false regions. canny (pattern contours only): no threshold, the "
+                                      "edges themselves, where the brightness changes fastest (CANNY_HIGH, "
+                                      "CANNY_LOW_RATIO, MIN_LENGTH_PX), each placed between the pixels; for a pattern "
+                                      "no grey level divides from the background. A bright band gives two contours, "
+                                      "its inner and its outer slope. Refinement none or steepest gradient")
     dark_contacts: bool = setting(True, "Contacts darker than the background (holes, with a bright band); off: "
                                         "brighter. Lines: darker than the spaces; off: brighter. Contours: the "
                                         "regions outlined are the darker side; off: the brighter. Detection and edge "
@@ -186,6 +191,12 @@ class Settings:
     min_solidity: float = setting(BAND_MIN_SOLIDITY, "Detection, band only: regions less solid than this (area / "
                                                      "convex hull area) are left out. Contacts are ~1, background "
                                                      "pinched off between nearly touching bands 0.7-0.88; 0 = off")
+    canny_high: float = setting(0.0, "Detection canny: a line of edge pixels needs a pixel where the brightness changes "
+                                     "by more than this, in grey levels per pixel (of the image as loaded); 0 = 0.3 x "
+                                     "the steepest change in the image, which follows its contrast")
+    canny_low_ratio: float = setting(0.5, "Detection canny: the other pixels of a line need this share of CANNY_HIGH: "
+                                          "lower follows an edge further into the noise")
+    min_length_px: int = setting(10, "Detection canny: lines of fewer edge pixels are left out (noise)")
     inner_contours: bool = setting(False, "Pattern contours: keep only the inner contour of every white band, from "
                                           "the image alone, with any detection. A region with another region inside "
                                           "it is the background and gives no contour; every other region gives its "
@@ -254,13 +265,13 @@ CSV_ONLY = {"tile_margin_nm"}
 RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by the release's analysis only
                 "pattern", "calibration", "inner_contours",          # (release/analysis.py, its contour
                 "inner_from_design", "max_edge_noise_px",            # diagnosis)
-                "smooth_window", "edges_before_denoise"}
+                "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px"}
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
                "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px",
-               "smooth_window", "edges_before_denoise"}
+               "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
@@ -282,8 +293,8 @@ STITCH_METHODS = ("all overlaps", "measurement order first", "image by image", "
 BY_IMAGE = ("image by image", "fingerprint")  # stitched image by image after a placement (D133, D144)
 RANSAC_AFFINE = "RANSAC affine"
 CALIBRATIONS = ("moving window", RANSAC_AFFINE)  # MaskReg's calibrations (D195)
-CHOICES = {"ransac_placement": ("mean", "first"), "detection": ("otsu", "otsu3", "band"), "refinement": REFINEMENTS,
-           "stitch_method": STITCH_METHODS, "denoise": DENOISERS, "equalize": EQUALIZERS, "pattern": PATTERNS,
+CHOICES = {"ransac_placement": ("mean", "first"), "detection": ("otsu", "otsu3", "band", CANNY),
+           "refinement": REFINEMENTS, "stitch_method": STITCH_METHODS, "denoise": DENOISERS, "equalize": EQUALIZERS, "pattern": PATTERNS,
            "calibration": CALIBRATIONS}
 # What runs saved before a setting existed did, where that differs from the setting's default: a saved run is read
 # with these (saved_settings), so that it says how it was made. Remembered parameters take the defaults instead.
@@ -349,6 +360,14 @@ def check_settings(s: Settings, kind: str):
               "normal_span": (s.normal_span >= 1, "must be >= 1")}
     problems += [f"{name} {rule} (is {getattr(s, name)})" for name, (ok, rule) in limits.items()
                  if name in used and not ok]
+    if s.detection == CANNY and "detection" in used and "detection" in PATTERN_SETTINGS[s.pattern]:  # D206
+        canny = {"pattern": (s.pattern == "contours", "must be contours with detection canny"),
+                 "refinement": (s.refinement in ("none", "steepest gradient"),
+                                "must be none or steepest gradient with detection canny (no regions, no grey level)"),
+                 "canny_high": (s.canny_high >= 0, "must be >= 0 (0: automatic)"),
+                 "canny_low_ratio": (0 < s.canny_low_ratio <= 1, "must be in (0, 1]"),
+                 "min_length_px": (s.min_length_px >= 2, "must be >= 2")}
+        problems += [f"{name} {rule} (is {getattr(s, name)!r})" for name, (ok, rule) in canny.items() if not ok]
     problems += [f"{name} must be one of {choices} (is {getattr(s, name)!r})" for name, choices in CHOICES.items()
                  if name in used and getattr(s, name) not in choices]
     if problems:
@@ -368,8 +387,8 @@ def line_options(s: Settings) -> dict:
 def any_shape_options(s: Settings) -> dict:
     """The settings that find the contours of any pattern in an SEM image, by name (pipeline.find_contours); with
     inner contours only (D200), inner_only too, with a limit on the edge noise (D202), max_edge_noise_px too, with
-    smoothing (D204), smooth_window too, and with the edges before the denoising (D205), edges_before_denoise too (only
-    then, so that the store's keys stay as they were without them)."""
+    smoothing (D204), smooth_window too, with the edges before the denoising (D205), edges_before_denoise too, and with
+    detection canny (D206), its options too (only then, so that the store's keys stay as they were without them)."""
     options = {name: getattr(s, name) for name in ANY_SHAPE_SETTINGS}
     if uses_inner_contours(s):
         options["inner_only"] = True
@@ -379,13 +398,15 @@ def any_shape_options(s: Settings) -> dict:
         options["smooth_window"] = s.smooth_window
     if uses_edges_before_denoise(s):
         options["edges_before_denoise"] = True
+    if s.detection == CANNY:
+        options.update(canny_high=s.canny_high, canny_low_ratio=s.canny_low_ratio, min_length_px=s.min_length_px)
     return options
 
 
 def uses_inner_contours(s: Settings) -> bool:
     """Whether pattern contours keep only the inner contour of every band, from the image (inner_contours, D200):
-    with any detection (D201)."""
-    return s.pattern == "contours" and s.inner_contours
+    with any detection that finds regions (D201; not canny, D206)."""
+    return s.pattern == "contours" and s.inner_contours and s.detection != CANNY
 
 
 def uses_edge_noise(s: Settings) -> bool:

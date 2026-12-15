@@ -50,6 +50,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from affine_ransac import __version__
+from affine_ransac.features.canny import CANNY
 from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HORIZONTAL_LS, RANSAC_AFFINE,
                                    ContactSizes, Settings, any_shape_options, check_image_records, check_settings,
                                    checked_overlaps, contour_options, detect_layer, helper_pool, in_image_map,
@@ -100,7 +101,9 @@ COMMON = ["max_match_nm", "design_max_match_nm", "outlier_factor", "min_matched"
           "moving_window_um", "moving_step_um", "moving_window_per_stripe", "calibration", "stitch_method",
           "overlap_tolerance_nm", "in_image_correction", "in_image_order"]
 PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
-              "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["inner_contours", "inner_from_design",
+              "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["canny_high", "canny_low_ratio",
+                                                                        "min_length_px", "inner_contours",
+                                                                        "inner_from_design",
                                                                         "edges_before_denoise", "max_edge_noise_px",
                                                                         "smooth_window", "design_search_nm",
                                                                         "design_tolerance_nm", "min_match_fraction",
@@ -549,6 +552,9 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     sizes = np.array([[r.fov_x_nm, r.fov_y_nm] for r in records], dtype=float)
     record("Pattern contours: the images are stitched by their contours; not compared with the design yet")
     scan = measured_scan([Path(r.image_path).stem for r in records], centers, sizes, tile_stripes(centers), s, record)
+    if s.detection == CANNY:
+        record(f"Detection canny: no threshold; each line of Canny's edge pixels (at least {s.min_length_px} px) a "
+               f"contour at the gradient's peak, facing the brighter side; a bright band gives two")
     if uses_inner_contours(s):
         record("Inner contours only: a region with another region inside it is the background and gives no contour; "
                "every other region gives its outer boundary")

@@ -25,7 +25,8 @@ from affine_ransac.release import style
 from affine_ransac.release.analysis import DEFAULTS, PARAMETERS
 
 USER_PARAMETERS = list(dict.fromkeys(PARAMETERS["images"] + PARAMETERS["contour CSV"]))  # both kinds of folder
-CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design", "edges_before_denoise",
+CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("canny_high", "canny_low_ratio", "min_length_px",
+                                                      "inner_contours", "inner_from_design", "edges_before_denoise",
                                                       "max_edge_noise_px", "smooth_window")
 # The dialog's sections, in the order the analysis runs (D147): (title, parameters, folded when it opens). Advanced:
 # those set once with enough margin (e.g. the largest offsets the SEM's stage gives) or rarely needed (user). A
@@ -65,6 +66,10 @@ EXAMPLES = {
     "Uneven background": (
         "Brightness that varies across the image (charging, shading): the background flattened first, so that one "
         "threshold fits the whole image.", dict(pattern="contours", background_px=60.0)),
+    "Edges without a threshold (Canny)": (
+        "No grey level divides the pattern from the background: the lines of steepest change followed, each point "
+        "where the gradient peaks (Canny, Devernay), then smoothed. A bright band gives two contours.",
+        dict(pattern="contours", detection="canny", detection_blur_px=2.0, refinement="none", smooth_window=9)),
 }
 
 YES = QtWidgets.QMessageBox.StandardButton.Yes
