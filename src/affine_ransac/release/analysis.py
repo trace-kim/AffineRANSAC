@@ -54,7 +54,7 @@ from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HO
                                    ContactSizes, Settings, any_shape_options, check_image_records, check_settings,
                                    checked_overlaps, contour_options, detect_layer, helper_pool, in_image_map,
                                    load_image_tiles, merged_contact_sizes, placement_guide, placement_text,
-                                   report_stitching, tile_options)
+                                   report_stitching, tile_options, uses_design_side)
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
 from affine_ransac.contour_memory import bounded_results, contour_workers
 from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
@@ -67,7 +67,8 @@ from affine_ransac.intrafield import IntrafieldMap, correct_points
 from affine_ransac.io.design import contact_outlines, list_layers, load_layout
 from affine_ransac.io.contour_csv import read_contour_folder
 from affine_ransac.io.sem_image import load_sem_image
-from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, find_contours, group_directions,
+from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, design_shapes_px, find_contours,
+                                    group_directions,
                                     measured_pairs, measured_stripes, measurement_pairs, outlines_inside_frame,
                                     process_tile, stitch_design, stitch_image_by_image, stitch_tiles,
                                     stripe_directions, stripe_groups, tile_boxes_from_points, tile_neighbours,
@@ -98,8 +99,9 @@ COMMON = ["max_match_nm", "design_max_match_nm", "outlier_factor", "min_matched"
           "moving_window_um", "moving_step_um", "moving_window_per_stripe", "calibration", "stitch_method",
           "overlap_tolerance_nm", "in_image_correction", "in_image_order"]
 PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
-              "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["design_search_nm", "design_tolerance_nm",
-                                                                        "min_match_fraction", "realign"]}
+              "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["inner_from_design", "design_search_nm",
+                                                                        "design_tolerance_nm", "min_match_fraction",
+                                                                        "realign"]}
 LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: by far the longest step)
 IMAGE_BUDGET_PX = 4e8  # SEM images shown on request: at most this many pixels in memory (~400 MB)
 # The parameters that only the calibration reads (D193): when they alone change, only the calibration is redone
@@ -183,6 +185,9 @@ class ReleaseResult:
     # the images aligned by hand (D196): where the SEM stitching started them; saved, kept by every restart. Those whose
     # image is not in the run, and all of them in a run they are not for (pins_not_for), are kept, not applied
     pins: list[Pin] = field(default_factory=list)
+    # pattern contours with the inner side from the design (D199): per tile its .oas ("" if none), so that Load
+    # contours finds the contours the run used; never saved (such a run stops after the stitching)
+    contour_clips: list[str] = field(default_factory=list)
 
     @property
     def horizontal_ls(self) -> bool:
@@ -478,24 +483,50 @@ def recalibrated(shown: ReleaseResult, settings: Settings, log: Callable[[str], 
     return new
 
 
-def _edge_tile(image_path, fov_nm, options: dict, log: StepLog | None = None) -> tuple[EdgePoints, int, int, float]:
+def _edge_tile(image_path, fov_nm, options: dict, log: StepLog | None = None,
+               design: tuple | None = None) -> tuple[EdgePoints, int, int, float]:
     """One SEM image's contours of any pattern (pipeline.find_contours, refined) as edge points in tile-local nm, how
     many of them are closed and open, and the pixel size in nm; at module level so that worker processes can run
-    it."""
+    it. design: (its .oas, (layer, datatype), design_search_nm) to keep only the inner side of every band (D199);
+    what that did goes into log.counts (side_counts)."""
     with timed(log, "read image"):
         image = load_sem_image(image_path)
-    refined = find_contours(image, **options, log=log)[1]
     pixel_nm = fov_nm[0] / image.shape[1]
+    refined = find_contours(image, **options, log=log, **design_options(design, image.shape, pixel_nm, log))[1]
+    if refined.side is not None and log is not None:
+        log.counts.update(side_counts(refined.side))
     points = edge_points(refined, image.shape, pixel_nm)
     return points, int(refined.closed.sum()), int((~refined.closed).sum()), pixel_nm
 
 
-def _timed_edge_tile(image_path, fov_nm, options: dict, entry=None):
+def design_options(design: tuple | None, image_shape: tuple[int, int], pixel_nm: float,
+                   log: StepLog | None = None) -> dict:
+    """find_contours' design_shapes and design_search_px for design = (.oas, layer, search in nm), or none (no design
+    asked for, or no clip: both sides kept, counted in log.counts["design side: no clip"])."""
+    if design is None:
+        return {}
+    oas_path, layer, search_nm = design
+    with timed(log, "read the design clip"):
+        shapes = design_shapes_px(oas_path, layer, image_shape, pixel_nm)
+    if shapes is None:
+        if log is not None:
+            log.counts["design side: no clip"] = 1
+        return {}
+    return {"design_shapes": shapes, "design_search_px": search_nm / pixel_nm}
+
+
+def side_counts(side) -> dict:
+    """What the inner side from the design did in one image (features.design_side.DesignSide), as log counts."""
+    return {"design side: kept": side.kept, "design side: dropped": side.dropped, "design side: unsure": side.unsure,
+            "design side: reversed": int(side.reversed), "design side: on band": float(side.on_band)}
+
+
+def _timed_edge_tile(image_path, fov_nm, options: dict, entry=None, design: tuple | None = None):
     """Carry each worker's extraction step log back to the run, including configured denoising/upscaling. entry: the
     image's place in the store (release.store.Entry, D193), where its result is stored as soon as it is done; last,
-    why that failed ("" if it did not, or without an entry)."""
+    why that failed ("" if it did not, or without an entry). design: as _edge_tile."""
     timing = StepLog()
-    found = _edge_tile(image_path, fov_nm, options, log=timing), timing.seconds, timing.counts
+    found = _edge_tile(image_path, fov_nm, options, log=timing, design=design), timing.seconds, timing.counts
     return (*found, "" if entry is None else entry.write_edges(found))
 
 
@@ -515,11 +546,24 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     sizes = np.array([[r.fov_x_nm, r.fov_y_nm] for r in records], dtype=float)
     record("Pattern contours: the images are stitched by their contours; not compared with the design yet")
     scan = measured_scan([Path(r.image_path).stem for r in records], centers, sizes, tile_stripes(centers), s, record)
+    side = uses_design_side(s)
+    if s.inner_from_design and not side:
+        record(f"Inner side from the design: not used, it needs detection band (detection is {s.detection})")
+    if side:
+        layer, datatype = detect_layer(records)
+        s = replace(s, layer=layer, datatype=datatype)
+        record(f"Inner side from the design: only the inside of every pattern is kept, the side of each white band "
+               f"its .oas clip says (layer {layer}/{datatype}, the only layer with shapes; each clip placed up to "
+               f"{s.design_search_nm:g} nm from its image)")
+    clips = [str(r.oas_path) if side and r.oas_path is not None else "" for r in records]
+    designs = [(clip, (s.layer, s.datatype), s.design_search_nm) if side else None for clip in clips]
     extraction_started, extraction_work, tv_rounds = time.perf_counter(), StepLog(), []
     options = any_shape_options(s)
-    # each image's file in the store, keyed by what its worker is sent: the image file and the values besides it
-    entries = [None if store is None else store.entry("contours", [r.image_path], (tuple(size), options))
-               for r, size in zip(records, sizes)]
+    # each image's file in the store, keyed by what its worker is sent: the files it reads and the values besides them
+    entries = [None if store is None else
+               store.entry("contours", [r.image_path] + ([clip] if clip else []),
+                           (tuple(size), options) + ((design[1:],) if side else ()))
+               for r, size, clip, design in zip(records, sizes, clips, designs)]
     found, unreadable, unwritten = {}, [], []  # image -> its extraction as _timed_edge_tile gives it
     for k, entry in enumerate(entries):  # the stored images first
         stored, problem = (None, "") if entry is None else entry.edges()
@@ -531,7 +575,7 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     todo = [k for k in range(n) if k not in found]
     workers = contour_workers([records[k].image_path for k in todo], s.upscale, record, pool=pool) if todo else 1
     # the entries are looked up as each image is sent: after a write that failed, none is stored
-    arguments = ((str(records[k].image_path), tuple(sizes[k]), options, None if unwritten else entries[k])
+    arguments = ((str(records[k].image_path), tuple(sizes[k]), options, None if unwritten else entries[k], designs[k])
                  for k in todo)
     with helper_pool(workers) if pool is None else nullcontext(pool) as pool:  # a pool given is left running
         with closing(bounded_results(pool, _timed_edge_tile, arguments, workers)) as results:
@@ -545,13 +589,14 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
                     tv_rounds.append(counts["total variation rounds"])
                 found[k] = extraction, seconds, counts
                 progress(LOAD_SHARE * len(found) / n, f"Contours of image {k + 1} of {n}")
-    edges, pixels, closed, opened = [], [], 0, 0
+    edges, pixels, closed, opened, counted = [], [], 0, 0, []
     for k in range(n):
-        (points, n_closed, n_open, pixel), _, _ = found.pop(k)
+        (points, n_closed, n_open, pixel), _, counts = found.pop(k)
         points.xy += centers[k]  # this result is owned here; do not keep a second coordinate array
         edges.append(points)
         pixels.append(pixel)
         closed, opened = closed + n_closed, opened + n_open
+        counted.append(counts)
     if store is not None:
         record(f"Images: {read} read from the store, {n - read} extracted"
                + ("" if store.read else " (Restart from the images: the store was not read)"))
@@ -559,6 +604,8 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
         record(f"!! {len(unreadable)} stored image(s) could not be read, so they were extracted again: "
                f"{unreadable[:10]}{' ...' if len(unreadable) > 10 else ''}")
     record(f"{n} images: {closed} closed and {opened} open contours, {sum(len(e.xy) for e in edges)} edge points")
+    for line in design_side_text(counted, tile_ids, s.design_search_nm) if side else []:
+        record(line)
     record(f"Contour edge arrays retained: {sum(e.xy.nbytes + e.normals.nbytes for e in edges) / 2 ** 30:.3f} GiB")
     record(f"Contour extraction: {time.perf_counter() - extraction_started:.3f} s elapsed; "
            f"denoise={s.denoise}, upscale={s.upscale}")
@@ -592,9 +639,45 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     result = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, scan.stripe, none, list(none),
                            StitchResult([], [], corrections),
                            StitchResult([], [], np.zeros((n, 2))), np.empty((0, 2)), np.empty((0, 2)), None,
-                           [str(r.image_path) for r in records], lines, stripe_direction=scan.direction)
+                           [str(r.image_path) for r in records], lines, stripe_direction=scan.direction,
+                           contour_clips=clips if side else [])
     return AnalysisFailed("The images are stitched by their contours (Stitching tab). Comparing contours with the "
                           "design is not built yet.", result, {}, stitched_only=True)
+
+
+def design_side_text(counts: list[dict], tile_ids: list[str], search_nm: float) -> list[str]:
+    """The run's lines on the inner side from the design (D199), from every image's log counts (side_counts)."""
+    def named(ids: list[str]) -> str:
+        return f"{ids[:10]}{' ...' if len(ids) > 10 else ''}"
+
+    def total(name: str) -> int:
+        return int(sum(c.get(f"design side: {name}", 0) for c in counts))
+    no_clip = [t for t, c in zip(tile_ids, counts) if c.get("design side: no clip")]
+    on_band = {t: c["design side: on band"] for t, c in zip(tile_ids, counts) if "design side: on band" in c}
+    not_placed = [t for t, share in on_band.items() if np.isnan(share)]
+    placed = {t: share for t, share in on_band.items() if not np.isnan(share)}
+    emptied = [t for t, c in zip(tile_ids, counts) if t in placed and c["design side: kept"] == 0]
+    loose = [t for t, share in placed.items() if share < 0.5]
+    drawn_around = [t for t, c in zip(tile_ids, counts) if c.get("design side: reversed")]
+    median = f"; median share of the clip's outline on the white band {np.median(list(placed.values())):.0%}" \
+        if placed else ""
+    lines = [f"Inner side from the design: {len(placed)} of {len(tile_ids)} images placed on their clip{median}; "
+             f"{total('kept')} regions kept as the insides of the patterns, {total('dropped')} left out as "
+             f"background; {total('unsure')} regions only partly covered by the clip (a third to two thirds); the "
+             f"clip draws the area around the patterns in {len(drawn_around)} image(s)"]
+    if no_clip:
+        lines.append(f"!! Inner side from the design: no .oas clip for {len(no_clip)} image(s), both sides of every "
+                     f"band kept there: {named(no_clip)}")
+    if not_placed:
+        lines.append(f"!! Inner side from the design: the clip has no outline (nothing drawn, or all) in "
+                     f"{len(not_placed)} image(s), both sides of every band kept there: {named(not_placed)}")
+    if emptied:
+        lines.append(f"!! Inner side from the design: no region kept in {len(emptied)} image(s): {named(emptied)}")
+    if loose:
+        lines.append(f"!! Inner side from the design: under half of the clip's outline lies on the white band in "
+                     f"{len(loose)} image(s), so the clip may be placed wrong (more than {search_nm:g} nm off, or "
+                     f"another pattern): {named(loose)}")
+    return lines
 
 
 def contour_stitching_text(choices: list, corrections: np.ndarray, tile_ids: list[str], search_nm: float,
@@ -1063,14 +1146,17 @@ class TileContours:
                                   # detected ones)
 
 
-def _tile_any_contours(image_path, fov_nm, options: dict) -> tuple[list[np.ndarray], list[np.ndarray], np.ndarray]:
+def _tile_any_contours(image_path, fov_nm, options: dict,
+                       design: tuple | None = None) -> tuple[list[np.ndarray], list[np.ndarray], np.ndarray]:
     """One image's contours of any pattern reduced to what TileContours needs, tile-local nm: (detected contours,
-    refined contours, which are closed); at module level so that worker processes can run it."""
+    refined contours, which are closed); at module level so that worker processes can run it. design: as _edge_tile
+    (D199)."""
     image = load_sem_image(image_path)
-    detected, refined = find_contours(image, **options)
+    pixel_nm = fov_nm[0] / image.shape[1]
+    detected, refined = find_contours(image, **options, **design_options(design, image.shape, pixel_nm))
 
     def local(points):
-        return pixel_to_tile_nm(points, image.shape, fov_nm[0] / image.shape[1])
+        return pixel_to_tile_nm(points, image.shape, pixel_nm)
     return [local(c) for c in detected.points], [local(c) for c in refined.points], detected.closed
 
 
@@ -1086,6 +1172,9 @@ def read_any_contours(result: ReleaseResult, progress, pool: ProcessPoolExecutor
     arguments = ((path, tuple(size), options) for path, size in zip(result.image_paths, result.sizes))
     if result.horizontal_ls and result.analysis < 10:
         arguments = ((*args, True) for args in arguments)
+    elif result.contour_clips:  # the inner side from the design, as the run kept it (D199)
+        arguments = ((*args, (clip, (s.layer, s.datatype), s.design_search_nm))
+                     for args, clip in zip(arguments, result.contour_clips))
     with helper_pool(workers) if pool is None else nullcontext(pool) as pool:
         with closing(bounded_results(pool, worker, arguments, workers)) as results:
             for k, (found, moved, whole) in enumerate(results):

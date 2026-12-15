@@ -508,6 +508,21 @@ the L and the bars' insides kept and every piece of background left out, for eit
 Cost on this PC (it depends on the image's size and the number of shapes, not on what the image shows): 0.2 s for a
 2048² image with 2,601 shapes, 0.5 s upscaled 4×.
 
+In MaskReg it is the setting `inner_from_design` (off by default; release only, in the *Contour detection*
+parameters after the contour settings; `analysis.uses_design_side`: pattern contours with detection band). A run
+finds the layer as contact runs do (`detect_layer`: it stops if the clips hold no shapes or several layers), reads
+each image's clip in its worker (`release/analysis.design_options`, `design_shapes_px`) and places it up to
+`design_search_nm`; with another detection the setting does nothing and the log says so. An image without a clip
+keeps both sides. The store's key of such an image also holds its clip file, the layer and `design_search_nm` (keys
+are unchanged with the setting off). The log: one line that it is on, with the layer and the search; after the
+extraction one line with the images placed on their clip, the median share of the clip's outline on the band, the
+regions kept and left out, those only partly covered and the images whose clip draws the area around the patterns;
+`!!` lines naming the images without a clip, those whose clip has no outline (both sides kept there), those that kept
+no region and those with under half of the clip's outline on the band (the clip may be placed wrong: further than
+the search, or another pattern). *Load contours* finds the contours the run kept (`ReleaseResult.contour_clips`, not
+saved: such a run stops after the stitching). Synthetic folder (`tests/test_release_design_side.py`, four band images
+with their clips): fewer closed and open contours than without the setting, the store read back with the same counts.
+
 **Region medians (D165).** Count labels and copy the pixels of requested regions into contiguous groups, then
 select the middle value(s) with in-place partitioning. This replaces the global label/intensity sort used by
 `scipy.ndimage.median`; background and discarded regions are not copied into the value buffer. The median uses

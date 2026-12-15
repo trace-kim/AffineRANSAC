@@ -75,6 +75,14 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   these tabs or in the Stitching tab reads them once for all; tick *SEM images* to see them behind the maps, each
   image where the run's affine puts its contacts, so every contact's image lies under its dot. *Map opacity* lets
   the image show through the colours. Off at start; the maps are as before while it is off (D198).
+- **Pattern contours, inner side from the design** (`inner_from_design` in *Analysis → Parameters*, *Contour
+  detection*; off by default, detection band only): each image keeps only the inside of every pattern, the side of
+  each white band its `.oas` clip says, also for shapes cut by the image edge and for insides of the background's
+  grey; the background between the patterns, outlined round several of them where bands touch, is left out. The clip
+  is placed where its outline lies on the white band, up to `design_search_nm` away; it may draw the patterns or the
+  area around them. The log says how many images were placed and names, with `!!`, those without a clip (both sides
+  kept there), those that kept nothing and those whose clip may be placed wrong. *Load contours* shows the contours
+  the run kept (D199).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

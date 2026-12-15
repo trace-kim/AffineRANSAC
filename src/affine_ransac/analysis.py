@@ -185,6 +185,14 @@ class Settings:
     min_solidity: float = setting(BAND_MIN_SOLIDITY, "Detection, band only: regions less solid than this (area / "
                                                      "convex hull area) are left out. Contacts are ~1, background "
                                                      "pinched off between nearly touching bands 0.7-0.88; 0 = off")
+    inner_from_design: bool = setting(False, "Pattern contours, detection band: keep only the inside of every "
+                                             "pattern, the side of each white band the image's .oas clip says, so "
+                                             "that each edge is outlined once and the background between the "
+                                             "patterns (outlined round several of them where bands touch) is left "
+                                             "out; also for shapes cut by the image edge. The clip is placed where "
+                                             "its outline lies on the white band (a shift up to design_search_nm); "
+                                             "it may draw the patterns or the area around them. An image without a "
+                                             "clip keeps both sides (the log names it)")
     search_px: float = setting(5.0, "Edge refinement searches this many pixels in/out along the contour normal")
     refinement: str = setting("mid-level", "Edge of each contact, used for all results. mid-level: where the smoothed "
                                            "image is half-way between the contact's interior and its bright band. "
@@ -220,12 +228,12 @@ class Settings:
 
 CSV_ONLY = {"tile_margin_nm"}
 RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by the release's analysis only
-                "pattern", "calibration"}                           # (release/analysis.py, its contour diagnosis)
+                "pattern", "calibration", "inner_from_design"}      # (release/analysis.py, its contour diagnosis)
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
-               "clahe_clip", "clahe_tiles"}
+               "clahe_clip", "clahe_tiles", "inner_from_design"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
@@ -333,6 +341,12 @@ def line_options(s: Settings) -> dict:
 def any_shape_options(s: Settings) -> dict:
     """The settings that find the contours of any pattern in an SEM image, by name (pipeline.find_contours)."""
     return {name: getattr(s, name) for name in ANY_SHAPE_SETTINGS}
+
+
+def uses_design_side(s: Settings) -> bool:
+    """Whether pattern contours keep only the inner side of every band, from the design (inner_from_design, D199):
+    with detection band only."""
+    return s.pattern == "contours" and s.inner_from_design and s.detection == "band"
 
 
 def tile_options(s: Settings) -> dict:
