@@ -359,6 +359,8 @@ def find_contours(
     inner_only: bool = False,
     max_edge_noise_px: float = 0.0,
     smooth_window: int = 0,
+    edges_before_denoise: bool = False,
+    undenoised: np.ndarray | None = None,
 ) -> tuple[Contours, Contours]:
     """The contours of any pattern in one SEM image (uint8), as find_contacts finds contacts (D155): (detected,
     refined), in the image's own pixels (features.contours): the boundary of every region, of any shape, open where
@@ -374,13 +376,21 @@ def find_contours(
     edge scatters across itself by more than this (pixels of the image; features.contours.edge_noise over
     normal_span points on each side) are left out, all their contours; counted in log.counts["noisy edge"].
     smooth_window (D204): above 0, the refined contours kept are smoothed last (features.contours.smoothed_contours),
-    over this many points times `upscale` (the points are as many as in the upscaled image)."""
+    over this many points times `upscale` (the points are as many as in the upscaled image).
+    edges_before_denoise (D205): the edges are refined on the image before the denoising (flattened, upscaled), the
+    denoised one only finds the regions; undenoised: that image, before upscaling, when the caller has flattened and
+    denoised `image` itself (the contour diagnosis window), else None."""
     if design_shapes is not None and detection != "band":
         raise ValueError(f"The inner side from the design needs detection band, not {detection!r}")
-    image = prepared_image(image, background_px, dark_contacts, denoise, median_px, nlm_h, tv_weight, log=log)
+    flat = prepared_image(image, background_px, dark_contacts, log=log)  # the background flattened, if asked
+    image = denoised_image(flat, denoise, median_px, nlm_h, tv_weight, log)
     f = upscale
     with timed(log, "upscale"):
         big = upscaled_image(image, f)
+    measured = big
+    if edges_before_denoise and (denoise != "none" or undenoised is not None):
+        with timed(log, "upscale the image before the denoising, for the edges"):
+            measured = upscaled_image(flat if undenoised is None else undenoised, f)
     detected, labels = detect_contours(big, dark_contacts, detection_blur_px * f, min_area_px * f ** 2,
                                        max_area_px * f ** 2 or None, detection, normal_span * f, log,
                                        equalize, clahe_clip, clahe_tiles, inner_only)
@@ -390,7 +400,8 @@ def find_contours(
         detected = replace(detected, side=side)
     try:
         refined = detected if refinement == "none" else refine_contours(
-            big, detected, labels, dark_contacts, search_px * f, edge_step_px * f, edge_blur_px * f, refinement, log)
+            measured, detected, labels, dark_contacts, search_px * f, edge_step_px * f, edge_blur_px * f, refinement,
+            log)
     except (MemoryError, cv2.error) as error:
         if isinstance(error, cv2.error) and error.code != cv2.Error.StsNoMem:
             raise

@@ -25,8 +25,8 @@ from affine_ransac.release import style
 from affine_ransac.release.analysis import DEFAULTS, PARAMETERS
 
 USER_PARAMETERS = list(dict.fromkeys(PARAMETERS["images"] + PARAMETERS["contour CSV"]))  # both kinds of folder
-CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design", "max_edge_noise_px",
-                                                      "smooth_window")
+CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design", "edges_before_denoise",
+                                                      "max_edge_noise_px", "smooth_window")
 # The dialog's sections, in the order the analysis runs (D147): (title, parameters, folded when it opens). Advanced:
 # those set once with enough margin (e.g. the largest offsets the SEM's stage gives) or rarely needed (user). A
 # folded section opens anyway when one of its parameters differs from its default: a changed value is never hidden.
@@ -57,6 +57,11 @@ EXAMPLES = {
     "Small features (upscaled)": (
         "Features only a few pixels across: the image upscaled 4 times first, for a finer outline; each edge at the "
         "threshold's grey level.", dict(pattern="contours", upscale=4, min_area_px=5, refinement="threshold")),
+    "Noisy image": (
+        "Few frames, low dose: the regions found in a strongly denoised image (median, then non-local means), their "
+        "edges refined on the image before it, so that the denoising cannot move them, then smoothed.",
+        dict(pattern="contours", denoise="median + non-local means", nlm_h=15.0, edges_before_denoise=True,
+             smooth_window=9)),
     "Uneven background": (
         "Brightness that varies across the image (charging, shading): the background flattened first, so that one "
         "threshold fits the whole image.", dict(pattern="contours", background_px=60.0)),

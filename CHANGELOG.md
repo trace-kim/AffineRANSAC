@@ -93,6 +93,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   *Contour diagnosis*, *Edge refinement*; 0 = off, the default): the refined contours are smoothed last, each point
   put on a cubic fitted to this many points around it, which takes out the point-to-point scatter without shrinking
   closed contours (DRAC's *Smooth contours*, D204).
+- **Denoise median + non-local means**, the two in turn; and for pattern contours **edges before the denoising**
+  (`edges_before_denoise`, off by default): the regions are found in the denoised image, their edges refined on the
+  image before it, so that a strong denoising cannot move them. With them, *Saved parameters* gains `DRAC: Noisy
+  image` (D205).
 - **Pattern contours, inner side from the design** (`inner_from_design` in *Analysis → Parameters*, *Contour
   detection*; off by default, detection band only): each image keeps only the inside of every pattern, the side of
   each white band its `.oas` clip says, also for shapes cut by the image edge and for insides of the background's

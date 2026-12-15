@@ -30,9 +30,11 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from affine_ransac.analysis import (CHOICES, HORIZONTAL_LS, PATTERN_SETTINGS, Settings, any_shape_options, check_settings,
-                                    contour_options, line_options, uses_design_side, uses_edge_noise)
+                                    contour_options, line_options, uses_design_side, uses_edge_noise,
+                                    uses_edges_before_denoise)
 from affine_ransac.app import editor, editor_value, image_records
-from affine_ransac.features.contact import DetectedContacts, contact_mask_and_image, threshold_image, upscaled_image
+from affine_ransac.features.contact import (MEDIAN_NLM, DetectedContacts, contact_mask_and_image, denoised_image,
+                                            threshold_image, upscaled_image)
 from affine_ransac.features.contours import Contours
 from affine_ransac.features.lines import LineEdges, column_noise_px, roughness_px
 from affine_ransac.io.design import layers_with_shapes, load_layout
@@ -49,9 +51,10 @@ GROUPS = (("Pattern", ("pattern",)),
                                         "clahe_tiles", "min_area_px", "max_area_px", "min_solidity", "min_contrast",
                                         "inner_contours", "inner_from_design")),
           ("Edge refinement", ("refinement", "search_px", "edge_step_px", "edge_blur_px", "normal_span",
-                               "max_edge_noise_px", "smooth_window")))
+                               "edges_before_denoise", "max_edge_noise_px", "smooth_window")))
 REFINEMENT_OPTIONS = ("search_px", "edge_step_px", "edge_blur_px", "normal_span")  # unused with refinement none
-DENOISE_OPTIONS = {"median_px": "median", "nlm_h": "non-local means", "tv_weight": "total variation"}  # each method's
+DENOISE_OPTIONS = {"median_px": ("median", MEDIAN_NLM), "nlm_h": ("non-local means", MEDIAN_NLM),
+                   "tv_weight": ("total variation",)}  # the denoising methods each option is used by
 EQUALIZE_OPTIONS = ("clahe_clip", "clahe_tiles")  # used by adaptive equalization only
 STEPS = {"background_px": 5, "median_px": 2, "tv_weight": 0.01, "detection_blur_px": 0.1, "clahe_clip": 0.5,
          "min_area_px": 5, "max_area_px": 100, "min_solidity": 0.01, "min_contrast": 0.5, "search_px": 0.5,
@@ -80,7 +83,7 @@ class Diagnosis:
 
 def preparation_key(s: Settings) -> tuple:
     return (s.background_px, s.dark_contacts if s.background_px > 0 else None, s.denoise,
-            next((getattr(s, name) for name, method in DENOISE_OPTIONS.items() if s.denoise == method), None))
+            tuple(getattr(s, name) for name, methods in DENOISE_OPTIONS.items() if s.denoise in methods))
 
 
 def threshold_image_options(s: Settings) -> tuple:
@@ -101,16 +104,16 @@ class PreparedImageCache:
     """
 
     def __init__(self):
-        self.image = self.key = self.flat = None
+        self.image = self.key = self.flat = self.flattened = None  # flattened: before the denoising (D205)
 
     def prepare(self, image: np.ndarray, s: Settings, log: StepLog) -> np.ndarray:
         key = preparation_key(s)
         if self.image is image and self.key == key:
             with timed(log, "reuse flattened and denoised image"):
                 return self.flat
-        flat = prepared_image(image, s.background_px, s.dark_contacts, s.denoise, s.median_px, s.nlm_h,
-                              s.tv_weight, log=log)
-        self.image, self.key, self.flat = image, key, flat
+        flattened = prepared_image(image, s.background_px, s.dark_contacts, log=log)
+        flat = denoised_image(flattened, s.denoise, s.median_px, s.nlm_h, s.tv_weight, log)
+        self.image, self.key, self.flat, self.flattened = image, key, flat, flattened
         return flat
 
 
@@ -148,7 +151,8 @@ def diagnose(image: np.ndarray, s: Settings, preparation: PreparedImageCache | N
     if s.pattern == HORIZONTAL_LS:
         s = horizontal_ls.band_settings(s)
     log = StepLog()
-    flat = (preparation if preparation is not None else PreparedImageCache()).prepare(image, s, log)
+    preparation = preparation if preparation is not None else PreparedImageCache()
+    flat = preparation.prepare(image, s, log)
     # find_contacts would flatten and denoise the image first: given it so (up to a few s), it need not do it again
     given = replace(s, background_px=0.0, denoise="none")
     if s.pattern == "lines":
@@ -162,6 +166,8 @@ def diagnose(image: np.ndarray, s: Settings, preparation: PreparedImageCache | N
                                    log)
             if not extra:
                 no_clip = no_clip or "its .oas file cannot be found"
+        if uses_edges_before_denoise(s):  # given is not denoised again: the image before it comes from the cache
+            extra.update(edges_before_denoise=True, undenoised=preparation.flattened)
         (detected, refined), low_contrast = find_contours(flat, **any_shape_options(given), log=log, **extra), 0
     elif s.pattern == HORIZONTAL_LS:
         with timed(log, "threshold the white bands and close the ten x slices"):
@@ -345,9 +351,12 @@ def applies(name: str, s: Settings) -> bool:
     method's option for that method only, the CLAHE options for adaptive equalization only, the refinement's options
     unless refinement is none; for lines and for contours, only the settings that find them (PATTERN_SETTINGS); the
     inner contours only for pattern contours (D200, D201), the inner side from the design for pattern contours with
-    detection band only (D199), the limit on the edge noise and the smoothing for pattern contours (D202, D204)."""
+    detection band only (D199), the limit on the edge noise and the smoothing for pattern contours (D202, D204), the
+    edges before the denoising for pattern contours with denoising and a refinement (D205)."""
     if name in ("inner_contours", "max_edge_noise_px", "smooth_window"):
         return s.pattern == "contours"
+    if name == "edges_before_denoise":
+        return s.pattern == "contours" and s.denoise != "none" and s.refinement != "none"
     if name == "inner_from_design":
         return s.pattern == "contours" and s.detection == "band"
     if name != "pattern" and name not in PATTERN_SETTINGS[s.pattern]:
@@ -355,7 +364,7 @@ def applies(name: str, s: Settings) -> bool:
     if name == "min_solidity":
         return s.detection == "band"
     if name in DENOISE_OPTIONS:
-        return s.denoise == DENOISE_OPTIONS[name]
+        return s.denoise in DENOISE_OPTIONS[name]
     if name in EQUALIZE_OPTIONS:
         return s.equalize == "adaptive"
     return name not in REFINEMENT_OPTIONS or s.refinement != "none"

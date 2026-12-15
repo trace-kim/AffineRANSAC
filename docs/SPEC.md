@@ -356,10 +356,12 @@ than half the window, keeps straight edges where they are), **non-local means** 
 levels; patch 7 px and search window 21 px, OpenCV's recommended sizes, not settings; `cv2.fastNlMeansDenoising`) and
 **total variation** (`tv_weight`, on the grey levels / 255; Chambolle's algorithm, `features.total_variation`:
 the pixels of `skimage.restoration.denoise_tv_chambolle`, compiled with numba, about 7 times as fast, D159;
-rounded back to grey levels: flat regions with sharp edges between them).
+rounded back to grey levels: flat regions with sharp edges between them); and **median + non-local means**
+(`features.contact.MEDIAN_NLM`, D205, DRAC_Delta's *Noisy image*: the median, then non-local means on its result,
+both options).
 The compiled loops are warmed once per process, with concurrent callers waiting for that warm-up (D163).
-Detection, the contrast check and refinement all see the denoised image; the option of a method not chosen changes
-nothing (greyed in the window). Denoised before it is upscaled: bicubic interpolation spreads each noisy pixel over f ×
+Detection, the contrast check and refinement all see the denoised image (pattern contours may refine on the image
+before it: `edges_before_denoise`, D205); the option of a method not chosen changes nothing (greyed in the window). Denoised before it is upscaled: bicubic interpolation spreads each noisy pixel over f ×
 f pixels with smooth transitions, so a median would need an f times wider window, and non-local means, made for noise
 independent from pixel to pixel, no longer sees it as noise; work on upscaling noisy images denoises first (it avoids
 amplifying the noise; super-resolution first makes the noise "extremely complicated to remove"). Why these three: median
@@ -533,6 +535,20 @@ normals, the detected contours and those left out stay as they are. It takes out
 half the window too. Synthetic (`tests/test_smoothed_contours.py`): a circle scattered by 0.3 px keeps its mean
 radius within 0.01 px and loses more than half its scatter; a straight open contour stays where it is, ends too.
 A run logs one line when it is on. *Contour diagnosis*: last in *Edge refinement*, greyed unless pattern contours.
+
+**Edges before the denoising (D205, off by default; DRAC_Delta's *Edge image* first in its *Noisy image*).**
+`edges_before_denoise` (release only; `analysis.uses_edges_before_denoise`: pattern contours, `denoise` not none,
+`refinement` not none; `find_contours(edges_before_denoise, undenoised)`): the regions are found in the denoised image
+as before, and their edges refined on the image before the denoising (flattened if `background_px`, upscaled as the
+denoised one; a second upscaled image in memory while it is on), mid-level's interior and band levels included. So a
+strong denoising finds the pattern and cannot move its edges; the refined edge scatters with the image's noise, which
+`smooth_window` (D204) takes out. Refinement threshold crosses the grey level cut in the denoised image (the median
+and non-local means keep a region's grey level; DRAC refuses this rule after its *Edge image*, which may come before
+any change of the grey levels). *Contour diagnosis* keeps the flattened image beside the denoised one
+(`PreparedImageCache.flattened`) and gives it to `find_contours` (`undenoised`), so the window finds what a run finds
+without denoising twice; *Edge refinement*, greyed unless pattern contours with denoising and a refinement. A run
+logs one line when it is on. Synthetic (`tests/test_edges_before_denoise.py`): the detected contours unchanged, the
+refined ones moved; no change without denoising; upscaled 1 and 2 times, the window's path gives the run's points.
 
 **Inner side from the design (D199, off by default).** With detection band, pattern contours outlines every region
 between the bands, each pattern's inside and the background alike: every band gives two contours, and where the bands
@@ -2154,7 +2170,8 @@ of the contour extraction project DRAC_Delta (its `workflow.PRESETS`, the workfl
 `DEFAULTS` but detection otsu, with what MaskReg adds off (`example_values`). *Contact holes*: contacts. *Contact holes
 by their bright band*: contacts, band, `min_solidity` 0.9. *Holes without a bright band*: contacts, refinement
 threshold. *Any pattern*: contours. *Small features (upscaled)*: contours, `upscale` 4, `min_area_px` 5, refinement
-threshold. *Uneven background*: contours, `background_px` 60. *Load* puts an example's contour detection parameters in
+threshold. *Noisy image* (D205): contours, `denoise` median + non-local means, `nlm_h` 15, `edges_before_denoise`,
+`smooth_window` 9. *Uneven background*: contours, `background_px` 60. *Load* puts an example's contour detection parameters in
 the dialog and keeps the others as they are in it; an example cannot be deleted, and *Save as...* refuses a name
 beginning with `DRAC: ` (and proposes no name when an example is chosen), so a changed example is kept under a name of
 the user's. The dialog still opens on the user's set in use, else on the first in the list. Measured here, synthetic
@@ -2163,9 +2180,9 @@ DRAC's own `workflow_contours` with each preset: the refined points identical to
 image, but *Contact holes by their bright band* on the ramp image, where DRAC's example keeps 123 contacts and MaskReg
 130. DRAC's example leaves out the dented regions with its *Filter contours* module, which measures the solidity on the
 outline through the pixel centres (smaller than the pixel count), MaskReg's band detection on the pixel count, as
-DRAC's own fixed pipeline (`extract_contours`, detection band: the same 130, identical). Not copied: DRAC's two
-examples MaskReg cannot do yet (*Noisy image*, *Edges without a threshold (Canny)*), and its single modules outside
-the examples.
+DRAC's own fixed pipeline (`extract_contours`, detection band: the same 130, identical). *Noisy image* identical on
+all three images too. Not copied: DRAC's example MaskReg cannot do yet (*Edges without a threshold (Canny)*), and its
+single modules outside the examples.
 
 - For every matched pair: `r = G(stitched SEM point) − design point` → `(dx, dy, |r|)`, plus
   the inlier/outlier flag, tile id(s) and quality metrics.

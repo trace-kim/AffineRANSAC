@@ -143,8 +143,9 @@ class Settings:
                                    "the upscaling). median: each pixel the median of a window MEDIAN_PX wide: removes "
                                    "isolated bright or dark pixels and small spots, keeps edges. non-local means: each "
                                    "pixel a mean of the pixels whose surroundings look alike (NLM_H); can wipe out "
-                                   "contacts only a few pixels across. total variation: flat regions with sharp edges "
-                                   "between them (TV_WEIGHT). none: off")
+                                   "contacts only a few pixels across. median + non-local means: the median, then "
+                                   "non-local means, for few frames and low dose (MEDIAN_PX, NLM_H). total variation: "
+                                   "flat regions with sharp edges between them (TV_WEIGHT). none: off")
     median_px: int = setting(3, "Denoise median: window width in pixels (odd); removes spots narrower than half of it")
     nlm_h: float = setting(10.0, "Denoise non-local means: strength in grey levels (OpenCV h); larger removes more "
                                  "noise, and more detail")
@@ -199,6 +200,12 @@ class Settings:
                                              "its outline lies on the white band (a shift up to design_search_nm); "
                                              "it may draw the patterns or the area around them. An image without a "
                                              "clip keeps both sides (the log names it)")
+    edges_before_denoise: bool = setting(False, "Pattern contours: refine the edges on the image before the "
+                                                "denoising (flattened if BACKGROUND_PX, upscaled if UPSCALE), so that "
+                                                "the denoised image only finds the regions and strong denoising cannot "
+                                                "move their edges. The refined edge then scatters with the image's "
+                                                "noise: SMOOTH_WINDOW takes it out. Off: the edges on the denoised "
+                                                "image")
     max_edge_noise_px: float = setting(0.0, "Pattern contours: leave out every region whose refined edge is noisier "
                                             "than this, all its contours: the scatter of its edge points across the "
                                             "edge (robust sigma, px), each against the mean of its NORMAL_SPAN "
@@ -247,13 +254,13 @@ CSV_ONLY = {"tile_margin_nm"}
 RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by the release's analysis only
                 "pattern", "calibration", "inner_contours",          # (release/analysis.py, its contour
                 "inner_from_design", "max_edge_noise_px",            # diagnosis)
-                "smooth_window"}
+                "smooth_window", "edges_before_denoise"}
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
                "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px",
-               "smooth_window"}
+               "smooth_window", "edges_before_denoise"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
@@ -360,8 +367,9 @@ def line_options(s: Settings) -> dict:
 
 def any_shape_options(s: Settings) -> dict:
     """The settings that find the contours of any pattern in an SEM image, by name (pipeline.find_contours); with
-    inner contours only (D200), inner_only too, with a limit on the edge noise (D202), max_edge_noise_px too, and
-    with smoothing (D204), smooth_window too (only then, so that the store's keys stay as they were without them)."""
+    inner contours only (D200), inner_only too, with a limit on the edge noise (D202), max_edge_noise_px too, with
+    smoothing (D204), smooth_window too, and with the edges before the denoising (D205), edges_before_denoise too (only
+    then, so that the store's keys stay as they were without them)."""
     options = {name: getattr(s, name) for name in ANY_SHAPE_SETTINGS}
     if uses_inner_contours(s):
         options["inner_only"] = True
@@ -369,6 +377,8 @@ def any_shape_options(s: Settings) -> dict:
         options["max_edge_noise_px"] = s.max_edge_noise_px
     if uses_smoothing(s):
         options["smooth_window"] = s.smooth_window
+    if uses_edges_before_denoise(s):
+        options["edges_before_denoise"] = True
     return options
 
 
@@ -386,6 +396,12 @@ def uses_edge_noise(s: Settings) -> bool:
 def uses_smoothing(s: Settings) -> bool:
     """Whether pattern contours are smoothed (smooth_window, D204)."""
     return s.pattern == "contours" and s.smooth_window > 0
+
+
+def uses_edges_before_denoise(s: Settings) -> bool:
+    """Whether pattern contours refine their edges on the image before the denoising (edges_before_denoise, D205):
+    only with denoising and a refinement."""
+    return s.pattern == "contours" and s.edges_before_denoise and s.denoise != "none" and s.refinement != "none"
 
 
 def uses_design_side(s: Settings) -> bool:

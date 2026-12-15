@@ -42,7 +42,8 @@ from affine_ransac.step_log import StepLog, timed
 METHODS = ("otsu", "otsu3", "band")
 BAND_MIN_SOLIDITY = 0.9
 LEFT_OUT = ("border", "small", "large", "not solid")  # why a region is not a contact (step 4)
-DENOISERS = ("none", "median", "non-local means", "total variation")  # denoised_image methods (D132)
+MEDIAN_NLM = "median + non-local means"  # the median first, then non-local means (D205, DRAC_Delta's Noisy image)
+DENOISERS = ("none", "median", "non-local means", MEDIAN_NLM, "total variation")  # denoised_image methods (D132)
 EQUALIZERS = ("none", "global", "adaptive")  # contact_mask's equalize (D167)
 NLM_PATCH_PX, NLM_SEARCH_PX = 7, 21  # non-local means: patch and search window, OpenCV's recommended sizes
 
@@ -82,6 +83,7 @@ def denoised_image(image: np.ndarray, method: str = "none", median_px: int = 3, 
     spots narrower than half the window, and keeps straight edges where they are.
     "non-local means": each pixel a weighted mean of the pixels whose NLM_PATCH_PX patch looks like its own, within
     NLM_SEARCH_PX (cv2.fastNlMeansDenoising); nlm_h (grey levels) sets how alike: larger removes more noise, and detail.
+    MEDIAN_NLM, "median + non-local means" (D205): "median", then "non-local means" on its result.
     "total variation": the image closest to it with the least total variation (Chambolle's algorithm on the grey
     levels / 255, total_variation_image): flat regions with sharp edges between them; tv_weight: larger is flatter.
     log: if given, gets the time of the denoising (the contour diagnosis log, D157)."""
@@ -92,8 +94,10 @@ def denoised_image(image: np.ndarray, method: str = "none", median_px: int = 3, 
     if method == "total variation":
         return total_variation_image(image, tv_weight, log)
     with timed(log, f"denoise ({method})"):
+        if method in ("median", MEDIAN_NLM):
+            image = cv2.medianBlur(image, median_px)
         if method == "median":
-            return cv2.medianBlur(image, median_px)
+            return image
         return cv2.fastNlMeansDenoising(image, None, h=nlm_h, templateWindowSize=NLM_PATCH_PX,
                                         searchWindowSize=NLM_SEARCH_PX)
 
