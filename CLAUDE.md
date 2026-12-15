@@ -49,6 +49,7 @@ Photomask registration-error measurement: OASIS design vs. stitched SEM images, 
 - Write each piece so a human reviewer can quickly read it and understand what it does: short functions, plain names, straightforward logic, brief comments where the intent isn't obvious.
 - Keep changes small and reviewable. Prefer several small steps over one large one.
 - Build for any dataset, not the one at hand: no tuning to features of the current data. There are two patterns only: contacts, and arbitrary contours (any shape, open where a region leaves the image). Don't add a mode per pattern type (line & space is one case of contours; the existing `lines` pattern stays as it is), and assume no direction, extent or shape: ask before a rule relies on one.
+- Contour extraction must work from the image alone: the design may be an optional aid to it, never the only way to get a result (user, 2026-12-15).
 - A step that drops data (a filter, a threshold) ships off unless its value was checked on the real data, and the log says loudly (`!!`) when it empties a tile.
 
 ## Key rules
