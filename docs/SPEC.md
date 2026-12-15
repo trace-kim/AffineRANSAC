@@ -480,6 +480,22 @@ facing out of its line; a line 30° off the x axis, both edges within 0.1 px; a 
 0.1 px, the inner contour facing the centre; contacts (`render_tile`): the closed contours are the contacts
 `find_contacts` finds (their middles within 0.2 px of its centres), and the contacts it drops as cut give open ones.
 
+**Inner contours only (D200, off by default).** With detection band, the outer contour of a band ring is the boundary of a hole in the
+region around it (the background), and its inner contour is the outer boundary of the pattern's own region. With
+`inner_contours` (release only; `analysis.uses_inner_contours`: pattern contours with detection band; `find_contours` and
+`detect_contours(inner_only)`), a region with another region of at least `min_area_px` inside its outer boundary
+(`contours.encloses_region`: one pixel of each region whose box lies in its box, tested against that boundary) is the
+background: it gives no contour and is counted in `left_out["around others"]`. Every other region gives its outer boundary
+only; the boundaries around holes in it (a speck of band) are dropped. So the merged outer contours round touching
+patterns go, and a shape cut by the image edge keeps its open inner contour, whatever its grey, while the background's
+pieces along it go with the background. No design is used. What it cannot tell: background that surrounds no whole
+pattern (fenced in on all sides by touching bands, or cut off by shapes reaching the image edges) is kept like a
+pattern; a pattern with another inside it (a frame round other shapes) is taken for background. Synthetic band
+image (`tests/test_inner_contours.py`): every hole and the L closed, the two cut bars open, the background left out, the
+background fenced in between four touching holes kept. Off, the options and the store's keys are those of before. A
+run logs one line when it is on (or that it is not used without detection band); *Contour diagnosis* has it in *Detection*,
+greyed unless band, and names the regions left out *around other regions (the background)*.
+
 **Inner side from the design (D199, off by default).** With detection band, pattern contours outlines every region
 between the bands, each pattern's inside and the background alike: every band gives two contours, and where the bands
 of close neighbours touch, the background between them is cut off and its outline runs round several patterns (user,

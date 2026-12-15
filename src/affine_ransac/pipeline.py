@@ -355,6 +355,7 @@ def find_contours(
     log: StepLog | None = None,
     design_shapes: list | None = None,
     design_search_px: float = 0.0,
+    inner_only: bool = False,
 ) -> tuple[Contours, Contours]:
     """The contours of any pattern in one SEM image (uint8), as find_contacts finds contacts (D155): (detected,
     refined), in the image's own pixels (features.contours): the boundary of every region, of any shape, open where
@@ -365,16 +366,19 @@ def find_contours(
     design_shapes (D199, detection band only): the image's design clip as drawn shapes (design_shapes_px); given, only
     the insides of the patterns are kept, the side of each band the clip says (features.design_side), the clip placed
     by a shift up to design_search_px (pixels of the image); both contours carry how (Contours.side). None: both sides
-    of every band, as before."""
+    of every band, as before. inner_only (D200, detection band only): the inner contour of every band, from the image
+    alone (features.contours.detect_contours)."""
     if design_shapes is not None and detection != "band":
         raise ValueError(f"The inner side from the design needs detection band, not {detection!r}")
+    if inner_only and detection != "band":
+        raise ValueError(f"Inner contours only needs detection band, not {detection!r}")
     image = prepared_image(image, background_px, dark_contacts, denoise, median_px, nlm_h, tv_weight, log=log)
     f = upscale
     with timed(log, "upscale"):
         big = upscaled_image(image, f)
     detected, labels = detect_contours(big, dark_contacts, detection_blur_px * f, min_area_px * f ** 2,
                                        max_area_px * f ** 2 or None, detection, normal_span * f, log,
-                                       equalize, clahe_clip, clahe_tiles)
+                                       equalize, clahe_clip, clahe_tiles, inner_only)
     if design_shapes is not None:
         with timed(log, "inner side from the design: place the clip, keep the regions it says are inside"):
             detected, side = inner_side(detected, labels, design_shapes, f, design_search_px)

@@ -46,7 +46,7 @@ GROUPS = (("Pattern", ("pattern",)),
           ("Pre-processing", ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale")),
           ("Detection (thresholding)", ("detection", "dark_contacts", "detection_blur_px", "equalize", "clahe_clip",
                                         "clahe_tiles", "min_area_px", "max_area_px", "min_solidity", "min_contrast",
-                                        "inner_from_design")),
+                                        "inner_contours", "inner_from_design")),
           ("Edge refinement", ("refinement", "search_px", "edge_step_px", "edge_blur_px", "normal_span")))
 REFINEMENT_OPTIONS = ("search_px", "edge_step_px", "edge_blur_px", "normal_span")  # unused with refinement none
 DENOISE_OPTIONS = {"median_px": "median", "nlm_h": "non-local means", "tv_weight": "total variation"}  # each method's
@@ -241,7 +241,8 @@ def summary(d: Diagnosis, s: Settings) -> str:
                 f"({threshold_text(d, horizontal_ls.band_settings(s))}).")
     reasons = {"border": "touching the image border", "small": f"smaller than {s.min_area_px} px",
                "large": f"larger than {s.max_area_px} px", "not solid": f"less solid than {s.min_solidity:g}",
-               "background": "background by the design"}
+               "background": "background by the design",
+               "around others": "around other regions (the background)"}
     left_out = [f"{count} {reasons[why]}" for why, count in d.detected.left_out.items() if count]
     if d.low_contrast:
         left_out.append(f"{d.low_contrast} below the contrast of {s.min_contrast:g} noise σ")
@@ -317,8 +318,9 @@ def applies(name: str, s: Settings) -> bool:
     """Whether a contour setting changes anything, given the others: min_solidity for band only, each denoising
     method's option for that method only, the CLAHE options for adaptive equalization only, the refinement's options
     unless refinement is none; for lines and for contours, only the settings that find them (PATTERN_SETTINGS); the
-    inner side from the design for pattern contours with detection band only (D199)."""
-    if name == "inner_from_design":
+    inner contours only and the inner side from the design for pattern contours with detection band only (D199,
+    D200)."""
+    if name in ("inner_contours", "inner_from_design"):
         return s.pattern == "contours" and s.detection == "band"
     if name != "pattern" and name not in PATTERN_SETTINGS[s.pattern]:
         return False

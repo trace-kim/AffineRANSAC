@@ -75,6 +75,11 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   these tabs or in the Stitching tab reads them once for all; tick *SEM images* to see them behind the maps, each
   image where the run's affine puts its contacts, so every contact's image lies under its dot. *Map opacity* lets
   the image show through the colours. Off at start; the maps are as before while it is off (D198).
+- **Pattern contours, inner contours only** (`inner_contours` in *Analysis → Parameters*, *Contour detection*, and in
+  *Contour diagnosis*; off by default, detection band only): each band gives only its inner contour, from the image
+  alone, no design needed. The background between the patterns, whose outline runs round several of them where bands
+  touch, gives no contour; shapes cut by the image edge keep their inner side. Background fenced in on all sides by
+  touching bands is still outlined (D200).
 - **Pattern contours, inner side from the design** (`inner_from_design` in *Analysis → Parameters*, *Contour
   detection*; off by default, detection band only): each image keeps only the inside of every pattern, the side of
   each white band its `.oas` clip says, also for shapes cut by the image edge and for insides of the background's

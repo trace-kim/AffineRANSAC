@@ -8,7 +8,9 @@ the direction its edge faces: out of its region.
   (area limits as for contacts) gives its whole boundary: its outer one and that of each hole in it. The points on
   the image's outermost rows and columns are not edges (the region runs out of the image there) and are taken out:
   a boundary that never gets there is one closed contour, the others fall into open contours, each ending at the
-  image border.
+  image border. inner_only (detection band, D200): only the inner contour of every band. The outer contour of a band
+  is the boundary of a hole in the region around it, so a region with another region in a hole of it is the
+  background and gives no contour, and every other region gives its outer boundary only.
 - refine_contours(): each point moves along its direction to the edge by the rule used for contacts
   (features.edges: mid-level, steepest gradient, threshold). Mid-level: each region has its own two levels, as each
   contact.
@@ -33,7 +35,8 @@ from affine_ransac.step_log import StepLog, timed
 if TYPE_CHECKING:
     from affine_ransac.features.design_side import DesignSide
 
-LEFT_OUT = ("small", "large")  # why a region gives no contour (and "background": features.design_side, D199)
+LEFT_OUT = ("small", "large")  # why a region gives no contour (and "background": features.design_side, D199;
+#                                  "around others": inner_only, D200)
 
 
 @dataclass
@@ -51,18 +54,21 @@ class Contours:
 def detect_contours(image: np.ndarray, dark: bool = True, blur_sigma: float = 1.5, min_area_px: int = 20,
                     max_area_px: int | None = None, method: str = "otsu",
                     normal_span: int = 3, log: StepLog | None = None, equalize: str = "none",
-                    clahe_clip: float = 2.0, clahe_tiles: int = 8) -> tuple[Contours, np.ndarray]:
+                    clahe_clip: float = 2.0, clahe_tiles: int = 8,
+                    inner_only: bool = False) -> tuple[Contours, np.ndarray]:
     """The contours of a grayscale uint8 image at the pixels of the threshold mask (module docstring), and the region
     number of every pixel (0: none), which refine_contours needs. dark: the regions are the darker side.
     log: if given, gets the time of each step and the counts they depend on: the regions of the mask and those kept,
     the pixels in the kept regions' bounding boxes (each region is traced in its own), the boundaries around holes.
-    equalize, clahe_clip, clahe_tiles: as for contact_mask (D167); the threshold mask only."""
+    equalize, clahe_clip, clahe_tiles: as for contact_mask (D167); the threshold mask only. inner_only: the inner
+    contour of every band only (module docstring; for detection band); the regions left out as the background are
+    counted in left_out["around others"]."""
     with timed(log, "threshold mask"):
         mask, threshold = contact_mask(image, dark, blur_sigma, method, equalize, clahe_clip, clahe_tiles)
     with timed(log, "regions of the mask"):
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4 if method == "band" else 8)
     points, normals, closed, region = [], [], [], []
-    left_out = dict.fromkeys(LEFT_OUT, 0)
+    left_out = dict.fromkeys(LEFT_OUT + (("around others",) if inner_only else ()), 0)
     loop_start = time.perf_counter()
     tracing = cutting = 0.0          # seconds in the two steps of the kept regions
     kept = box_pixels = holes = 0    # kept regions, pixels in their bounding boxes, their boundaries around holes
@@ -78,9 +84,18 @@ def detect_contours(image: np.ndarray, dark: bool = True, blur_sigma: float = 1.
         pixels = (labels[top:top + height, left:left + width] == label).astype(np.uint8)
         boundaries, hierarchy = cv2.findContours(pixels, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
         traced = time.perf_counter()
+        parents = hierarchy[0][:, 3]
+        if inner_only and (parents >= 0).any():
+            outer = boundaries[int(np.flatnonzero(parents < 0)[0])].reshape(-1, 2) + [left, top]
+            if encloses_region(outer, label, labels, stats, min_area_px):
+                left_out["around others"] += 1
+                tracing += traced - start
+                continue
         kept, box_pixels = kept + 1, box_pixels + int(width) * int(height)
-        holes += int((hierarchy[0][:, 3] >= 0).sum())
-        for boundary, (_, _, _, parent) in zip(boundaries, hierarchy[0]):
+        holes += int((parents >= 0).sum())
+        for boundary, parent in zip(boundaries, parents):
+            if inner_only and parent >= 0:
+                continue  # around a hole: the outer side of a band inside this region
             boundary = boundary.reshape(-1, 2).astype(float) + [left, top]  # crop -> image coordinates
             side = out_of_polygon(boundary) * (-1.0 if parent >= 0 else 1.0)  # a hole: out of the region is into it
             for piece, whole in inside_image(boundary, mask.shape):
@@ -95,6 +110,23 @@ def detect_contours(image: np.ndarray, dark: bool = True, blur_sigma: float = 1.
         log.add("cut the boundaries at the image border, direction of every point", cutting)
         log.counts.update(regions=count - 1, kept=kept, box_pixels=box_pixels, holes=holes)
     return Contours(points, normals, np.array(closed, bool), np.array(region, int), float(threshold), left_out), labels
+
+
+def encloses_region(outer: np.ndarray, label: int, labels: np.ndarray, stats: np.ndarray, min_area_px: int) -> bool:
+    """Whether region `label` has another region of at least min_area_px pixels in a hole of it: inside its outer
+    boundary (outer: (M, 2) int, image px), which a region not its own can only be in a hole of it. labels, stats: as
+    cv2.connectedComponentsWithStats gives them. One pixel of each region whose bounding box lies in this one's is
+    tested, until one lies inside."""
+    left, top, width, height = stats[label, :4]
+    x0, y0, w, h, area = stats.T
+    candidates = (x0 >= left) & (y0 >= top) & (x0 + w <= left + width) & (y0 + h <= top + height) & (area >= min_area_px)
+    candidates[[0, label]] = False  # 0: the band
+    polygon = outer.reshape(-1, 1, 2).astype(np.int32)
+    for other in np.flatnonzero(candidates):
+        x = x0[other] + int(np.argmax(labels[y0[other], x0[other]:x0[other] + w[other]] == other))  # in its top row
+        if cv2.pointPolygonTest(polygon, (float(x), float(y0[other])), False) > 0:
+            return True
+    return False
 
 
 def out_of_polygon(boundary: np.ndarray) -> float:

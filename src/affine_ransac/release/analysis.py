@@ -54,7 +54,7 @@ from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HO
                                    ContactSizes, Settings, any_shape_options, check_image_records, check_settings,
                                    checked_overlaps, contour_options, detect_layer, helper_pool, in_image_map,
                                    load_image_tiles, merged_contact_sizes, placement_guide, placement_text,
-                                   report_stitching, tile_options, uses_design_side)
+                                   report_stitching, tile_options, uses_design_side, uses_inner_contours)
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
 from affine_ransac.contour_memory import bounded_results, contour_workers
 from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
@@ -99,7 +99,7 @@ COMMON = ["max_match_nm", "design_max_match_nm", "outlier_factor", "min_matched"
           "moving_window_um", "moving_step_um", "moving_window_per_stripe", "calibration", "stitch_method",
           "overlap_tolerance_nm", "in_image_correction", "in_image_order"]
 PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
-              "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["inner_from_design", "design_search_nm",
+              "images": COMMON + ["pattern"] + list(CONTOUR_SETTINGS) + ["inner_contours", "inner_from_design", "design_search_nm",
                                                                         "design_tolerance_nm", "min_match_fraction",
                                                                         "realign"]}
 LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: by far the longest step)
@@ -546,6 +546,11 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     sizes = np.array([[r.fov_x_nm, r.fov_y_nm] for r in records], dtype=float)
     record("Pattern contours: the images are stitched by their contours; not compared with the design yet")
     scan = measured_scan([Path(r.image_path).stem for r in records], centers, sizes, tile_stripes(centers), s, record)
+    if uses_inner_contours(s):
+        record("Inner contours only: a region with another region inside it is the background and gives no contour; "
+               "every other region gives its outer boundary")
+    elif s.inner_contours:
+        record(f"Inner contours only: not used, it needs detection band (detection is {s.detection})")
     side = uses_design_side(s)
     if s.inner_from_design and not side:
         record(f"Inner side from the design: not used, it needs detection band (detection is {s.detection})")

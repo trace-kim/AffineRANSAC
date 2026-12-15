@@ -57,8 +57,9 @@ def settle(dialog, seconds=30):
 
 def test_the_window_edits_every_contour_setting_in_its_groups():
     edited = tuple(name for _, names in GROUPS for name in names)
-    assert tuple(name for name in edited if name != "inner_from_design") == ("pattern",) + CONTOUR_SETTINGS
-    assert "inner_from_design" in dict(GROUPS)["Detection (thresholding)"]  # release only (D199)
+    release_only = ("inner_contours", "inner_from_design")  # D199, D200
+    assert tuple(name for name in edited if name not in release_only) == ("pattern",) + CONTOUR_SETTINGS
+    assert set(release_only) <= set(dict(GROUPS)["Detection (thresholding)"])
 
 
 def test_the_window_shows_the_contacts_a_run_finds(tmp_path):
@@ -245,8 +246,8 @@ def test_settings_that_change_nothing_are_greyed_out(tmp_path):
     assert dialog.editors["min_solidity"].isEnabled()
     dialog.editors["refinement"].setCurrentText("none")
     assert [name for name, widget in dialog.editors.items() if not widget.isEnabled()] == \
-        ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "inner_from_design", "search_px",
-         "edge_step_px", "edge_blur_px", "normal_span"]
+        ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design",
+         "search_px", "edge_step_px", "edge_blur_px", "normal_span"]
     for method, option in (("median", "median_px"), ("non-local means", "nlm_h"), ("total variation", "tv_weight")):
         dialog.editors["denoise"].setCurrentText(method)  # each method's option only
         assert [name for name in ("median_px", "nlm_h", "tv_weight") if dialog.editors[name].isEnabled()] == [option]
@@ -431,7 +432,7 @@ def test_with_pattern_lines_the_window_shows_the_edges_of_the_lines(tmp_path):
     assert not dialog.boxes["Refined centres"].isEnabled() and not dialog.layers["Refined centres"].isVisible()
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
     assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_area_px", "max_area_px",
-                      "min_solidity", "min_contrast", "inner_from_design", "normal_span"]
+                      "min_solidity", "min_contrast", "inner_contours", "inner_from_design", "normal_span"]
     assert dialog.values() == s
 
     dialog.editors["pattern"].setCurrentText("contacts")  # back: contours and centres again
@@ -459,7 +460,7 @@ def test_with_pattern_contours_the_window_shows_the_contours_of_any_pattern(tmp_
     assert not dialog.boxes["Refined centres"].isEnabled() and not dialog.layers["Refined centres"].isVisible()
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
     assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_solidity", "min_contrast",
-                      "inner_from_design"]  # band only (D199)
+                      "inner_contours", "inner_from_design"]  # band only (D199, D200)
     assert dialog.values() == s
 
     dialog.editors["equalize"].setCurrentText("adaptive")  # D167: the contours a run finds with it
@@ -606,3 +607,21 @@ def test_without_the_folder_s_image_list_the_window_names_the_reason(tmp_path, m
     dialog.search()
     settle(dialog)
     assert "No design clip (the folder's image list could not be read: no metadata reader)" in dialog.summary.text()
+
+
+def test_inner_contours_only_leaves_the_background_out_without_a_design(tmp_path):
+    """D200: from the image alone; the background is named among the regions left out, and the setting is greyed
+    unless detection band."""
+    from test_design_side import band_image
+    s = replace(SETTINGS, pattern="contours", detection="band", dark_contacts=True, min_area_px=5, inner_contours=True)
+    dialog, path = open_dialog(tmp_path, s, band_image())
+    inner = find_contours(load_sem_image(path), **any_shape_options(s))[1]
+    x, y = dialog.layers["Refined contours"].getData()
+    np.testing.assert_array_equal(np.column_stack([x, y]), drawable_contours(inner))
+    assert "Regions left out: 1 around other regions (the background)." in dialog.summary.text()
+    assert not dialog.boxes["Design clip"].isEnabled()  # no design needed
+    dialog.editors["inner_contours"].setChecked(False)
+    settle(dialog)
+    assert len(dialog.layers["Refined contours"].getData()[0]) > len(x)  # the outer contours too
+    dialog.editors["detection"].setCurrentText("otsu")
+    assert not dialog.editors["inner_contours"].isEnabled()

@@ -1,4 +1,5 @@
-"""MaskReg's pattern contours with the inner side from the design (inner_from_design, D199), on a synthetic folder of
+"""MaskReg's pattern contours with the inner side from the design (inner_from_design, D199) and from the images
+alone (inner_contours, D200), on a synthetic folder of
 four overlapping band images with their .oas clips: what the run does with the setting, nothing about the real
 images."""
 
@@ -19,7 +20,8 @@ SIZE, PIXEL = 300, 2.0          # px per side, nm per px
 FOV = SIZE * PIXEL              # 600 nm
 CENTRES = [(-250.0, 250.0), (250.0, 250.0), (-250.0, -250.0), (250.0, -250.0)]  # 100 nm overlaps
 RADIUS, PITCH = 16.0, 40.0      # holes on the left: bands 8 nm wide touch between neighbours
-HOLES = [(x, y) for x in np.arange(-540.0, -60.0, PITCH) for y in np.arange(-540.0, 541.0, PITCH)]
+HOLES = [(x, y) for x in np.arange(-540.0, -60.0, PITCH) for y in np.arange(-540.0, 541.0, PITCH)] + \
+    [(-20.0, 250.0), (-20.0, -250.0), (330.0, 250.0), (330.0, -300.0)]  # one alone inside each image
 BARS = [(40.0, -500.0, 120.0, 600.0), (200.0, -600.0, 280.0, 300.0), (360.0, -100.0, 900.0, -40.0)]  # mask nm, y up
 RUN = Settings(pattern="contours", detection="band", dark_contacts=True, min_area_px=5, max_match_nm=20.0,
                inner_from_design=True)
@@ -157,3 +159,15 @@ def test_the_log_names_the_images_that_kept_nothing_or_whose_clip_lies_off_the_b
     assert lines[2] == "!! Inner side from the design: no region kept in 1 image(s): ['B']"
     assert lines[3].startswith("!! Inner side from the design: under half of the clip's outline lies on the white "
                                "band in 1 image(s)") and lines[3].endswith("['B']")
+
+
+def test_inner_contours_only_needs_no_clip(tmp_path):
+    """D200: the inner contours from the images alone, in a run whose images have no .oas clip."""
+    records = [SimpleNamespace(**{**vars(r), "oas_path": None}) for r in write_folder(tmp_path)]
+    _, text_both = run(tmp_path, records, replace(RUN, inner_from_design=False))
+    _, text = run(tmp_path, records, replace(RUN, inner_from_design=False, inner_contours=True))
+    assert "Inner contours only: a region with another region inside it is the background" in text
+    assert "Inner side from the design" not in text and "!!" not in text
+    closed_both, open_both = contour_count(text_both)
+    closed, opened = contour_count(text)
+    assert closed < closed_both and opened < open_both
