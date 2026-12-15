@@ -460,7 +460,7 @@ def test_with_pattern_contours_the_window_shows_the_contours_of_any_pattern(tmp_
     assert not dialog.boxes["Refined centres"].isEnabled() and not dialog.layers["Refined centres"].isVisible()
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
     assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_solidity", "min_contrast",
-                      "inner_contours", "inner_from_design"]  # band only (D199, D200)
+                      "inner_from_design"]  # band only (D199); inner contours with any detection (D201)
     assert dialog.values() == s
 
     dialog.editors["equalize"].setCurrentText("adaptive")  # D167: the contours a run finds with it
@@ -610,8 +610,8 @@ def test_without_the_folder_s_image_list_the_window_names_the_reason(tmp_path, m
 
 
 def test_inner_contours_only_leaves_the_background_out_without_a_design(tmp_path):
-    """D200: from the image alone; the background is named among the regions left out, and the setting is greyed
-    unless detection band."""
+    """D200: from the image alone; the background is named among the regions left out, and the setting is open with
+    any detection (D201), unlike the inner side from the design."""
     from test_design_side import band_image
     s = replace(SETTINGS, pattern="contours", detection="band", dark_contacts=True, min_area_px=5, inner_contours=True)
     dialog, path = open_dialog(tmp_path, s, band_image())
@@ -624,4 +624,4 @@ def test_inner_contours_only_leaves_the_background_out_without_a_design(tmp_path
     settle(dialog)
     assert len(dialog.layers["Refined contours"].getData()[0]) > len(x)  # the outer contours too
     dialog.editors["detection"].setCurrentText("otsu")
-    assert not dialog.editors["inner_contours"].isEnabled()
+    assert dialog.editors["inner_contours"].isEnabled() and not dialog.editors["inner_from_design"].isEnabled()

@@ -185,9 +185,9 @@ class Settings:
     min_solidity: float = setting(BAND_MIN_SOLIDITY, "Detection, band only: regions less solid than this (area / "
                                                      "convex hull area) are left out. Contacts are ~1, background "
                                                      "pinched off between nearly touching bands 0.7-0.88; 0 = off")
-    inner_contours: bool = setting(False, "Pattern contours, detection band: keep only the inner contour of every "
-                                          "white band, from the image alone. A region with another region inside it "
-                                          "is the background and gives no contour; every other region gives its "
+    inner_contours: bool = setting(False, "Pattern contours: keep only the inner contour of every white band, from "
+                                          "the image alone, with any detection. A region with another region inside "
+                                          "it is the background and gives no contour; every other region gives its "
                                           "outer boundary, so shapes cut by the image edge keep their inner side. "
                                           "Background that surrounds no whole pattern (fenced in by touching bands) "
                                           "is kept like a pattern")
@@ -354,8 +354,8 @@ def any_shape_options(s: Settings) -> dict:
 
 def uses_inner_contours(s: Settings) -> bool:
     """Whether pattern contours keep only the inner contour of every band, from the image (inner_contours, D200):
-    with detection band only."""
-    return s.pattern == "contours" and s.inner_contours and s.detection == "band"
+    with any detection (D201)."""
+    return s.pattern == "contours" and s.inner_contours
 
 
 def uses_design_side(s: Settings) -> bool:

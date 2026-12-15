@@ -549,8 +549,6 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     if uses_inner_contours(s):
         record("Inner contours only: a region with another region inside it is the background and gives no contour; "
                "every other region gives its outer boundary")
-    elif s.inner_contours:
-        record(f"Inner contours only: not used, it needs detection band (detection is {s.detection})")
     side = uses_design_side(s)
     if s.inner_from_design and not side:
         record(f"Inner side from the design: not used, it needs detection band (detection is {s.detection})")

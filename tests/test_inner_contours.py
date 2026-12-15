@@ -68,14 +68,21 @@ def test_upscaled_and_refined_the_same_contours_are_kept():
     assert native.closed.tolist() == upscaled.closed.tolist() and native.left_out == upscaled.left_out
 
 
-def test_only_with_detection_band():
-    with pytest.raises(ValueError, match="needs detection band"):
-        find_contours(band_image(), **dict(OPTIONS, detection="otsu"), inner_only=True)
+def test_with_detection_otsu_the_same_regions_are_kept():
+    """D201: the rule needs no band detection. On this image Otsu's dark side is the band detection's mask, so the
+    same contours are kept, the background left out."""
+    band = find_contours(band_image(), **OPTIONS, inner_only=True)[0]
+    otsu = find_contours(band_image(), **dict(OPTIONS, detection="otsu"), inner_only=True)[0]
+    assert otsu.left_out == band.left_out == {"small": 0, "large": 0, "around others": 1}
+    assert otsu.closed.tolist() == band.closed.tolist()
+    assert (inside_share(otsu)[~otsu.closed] > 0.9).all() and (inside_share(otsu) > 0.9).sum() == CLOSED + 2
 
 
 def test_the_option_reaches_the_extraction_only_when_on():
-    """Off, the options are those of before, so that the store's keys stay the same (D193)."""
+    """Off, the options are those of before, so that the store's keys stay the same (D193); on, with any detection
+    (D201)."""
     s = Settings(pattern="contours", detection="band")
     assert "inner_only" not in any_shape_options(s)
     assert any_shape_options(replace(s, inner_contours=True))["inner_only"] is True
-    assert "inner_only" not in any_shape_options(replace(s, inner_contours=True, detection="otsu"))
+    assert any_shape_options(replace(s, inner_contours=True, detection="otsu"))["inner_only"] is True
+    assert "inner_only" not in any_shape_options(replace(s, inner_contours=True, pattern="contacts"))

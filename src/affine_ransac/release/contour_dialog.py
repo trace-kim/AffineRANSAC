@@ -318,9 +318,11 @@ def applies(name: str, s: Settings) -> bool:
     """Whether a contour setting changes anything, given the others: min_solidity for band only, each denoising
     method's option for that method only, the CLAHE options for adaptive equalization only, the refinement's options
     unless refinement is none; for lines and for contours, only the settings that find them (PATTERN_SETTINGS); the
-    inner contours only and the inner side from the design for pattern contours with detection band only (D199,
-    D200)."""
-    if name in ("inner_contours", "inner_from_design"):
+    inner contours only for pattern contours (D200, D201), the inner side from the design for pattern contours with
+    detection band only (D199)."""
+    if name == "inner_contours":
+        return s.pattern == "contours"
+    if name == "inner_from_design":
         return s.pattern == "contours" and s.detection == "band"
     if name != "pattern" and name not in PATTERN_SETTINGS[s.pattern]:
         return False

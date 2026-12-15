@@ -8,8 +8,8 @@ the direction its edge faces: out of its region.
   (area limits as for contacts) gives its whole boundary: its outer one and that of each hole in it. The points on
   the image's outermost rows and columns are not edges (the region runs out of the image there) and are taken out:
   a boundary that never gets there is one closed contour, the others fall into open contours, each ending at the
-  image border. inner_only (detection band, D200): only the inner contour of every band. The outer contour of a band
-  is the boundary of a hole in the region around it, so a region with another region in a hole of it is the
+  image border. inner_only (D200; any detection, D201): only the inner contour of every band. The outer contour of
+  a band is the boundary of a hole in the region around it, so a region with another region in a hole of it is the
   background and gives no contour, and every other region gives its outer boundary only.
 - refine_contours(): each point moves along its direction to the edge by the rule used for contacts
   (features.edges: mid-level, steepest gradient, threshold). Mid-level: each region has its own two levels, as each
@@ -61,8 +61,8 @@ def detect_contours(image: np.ndarray, dark: bool = True, blur_sigma: float = 1.
     log: if given, gets the time of each step and the counts they depend on: the regions of the mask and those kept,
     the pixels in the kept regions' bounding boxes (each region is traced in its own), the boundaries around holes.
     equalize, clahe_clip, clahe_tiles: as for contact_mask (D167); the threshold mask only. inner_only: the inner
-    contour of every band only (module docstring; for detection band); the regions left out as the background are
-    counted in left_out["around others"]."""
+    contour of every band only (module docstring); the regions left out as the background are counted in
+    left_out["around others"]."""
     with timed(log, "threshold mask"):
         mask, threshold = contact_mask(image, dark, blur_sigma, method, equalize, clahe_clip, clahe_tiles)
     with timed(log, "regions of the mask"):
