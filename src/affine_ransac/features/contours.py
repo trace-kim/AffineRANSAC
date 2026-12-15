@@ -16,6 +16,8 @@ the direction its edge faces: out of its region.
   contact.
 - in_image_contours(): contours found in an upscaled image (features.contact.upscaled_image) in the image's own
   pixels.
+- without_noisy_edges() (D202): the regions whose refined edge scatters across itself by more than a limit
+  (edge_noise) left out, all their contours.
 
 Pixel frame: (x, y) = (column, row), y pointing down, pixel centres at whole numbers (docs/SPEC.md §3).
 """
@@ -36,7 +38,8 @@ if TYPE_CHECKING:
     from affine_ransac.features.design_side import DesignSide
 
 LEFT_OUT = ("small", "large")  # why a region gives no contour (and "background": features.design_side, D199;
-#                                  "around others": inner_only, D200)
+#                                  "around others": inner_only, D200; "noisy edge": without_noisy_edges, D202)
+NOISE_SIGMA = 1.4826  # robust sigma = this × the median absolute deviation (that of a normal distribution)
 
 
 @dataclass
@@ -49,6 +52,8 @@ class Contours:
     threshold: float           # the detection's threshold (grey level)
     left_out: dict[str, int] = field(default_factory=dict)  # regions without a contour, per reason (LEFT_OUT)
     side: "DesignSide | None" = None  # the inner side chosen from the design (D199); None: both sides kept
+    edge_noise: np.ndarray | None = None  # (N,) its region's edge noise, px (D202); None: not measured
+    noisy: "Contours | None" = None       # the contours left out for their noisy edges (D202), as refined
 
 
 def detect_contours(image: np.ndarray, dark: bool = True, blur_sigma: float = 1.5, min_area_px: int = 20,
@@ -233,3 +238,53 @@ def in_image_contours(contours: Contours, factor: int) -> Contours:
     side = contours.side if contours.side is None else \
         replace(contours.side, left_out=in_image_contours(contours.side.left_out, factor))
     return replace(contours, points=points, side=side)
+
+
+def across_edge(points: np.ndarray, normals: np.ndarray, closed: bool, span: int) -> np.ndarray:
+    """How far each point of a contour (M, 2) lies from the mean of the points `span` before and after it (itself
+    included), along its direction (normals (M, 2)). An open contour's points without span points on both sides,
+    and every point of a contour of fewer than 2 span + 1 points, have none: they are not in the result."""
+    span = max(int(span), 1)
+    width = 2 * span + 1
+    if len(points) < width:
+        return np.empty(0)
+    padded = np.concatenate([points[-span:], points, points[:span]]) if closed else points
+    sums = np.cumsum(np.vstack([np.zeros((1, 2)), padded]), axis=0)
+    mean = (sums[width:] - sums[:-width]) / width  # the mean of each run of `width` points, centred on its point
+    middle = slice(None) if closed else slice(span, len(points) - span)
+    return ((points[middle] - mean) * normals[middle]).sum(axis=1)
+
+
+def edge_noise(contours: Contours, span: int) -> np.ndarray:
+    """(N,) per contour, the edge noise of its region (D202): how far the region's edge points scatter across their
+    edge, as the robust sigma (NOISE_SIGMA × the median absolute value) of every point's distance from the mean of
+    its neighbours (across_edge, `span` points on each side), less the median distance on its contour (the steady
+    offset where the edge bends). In the units of the points. NaN: a region without a point that has span neighbours
+    on both sides (not measured)."""
+    distances = defaultdict(list)
+    for points, normals, closed, region in zip(contours.points, contours.normals, contours.closed, contours.region):
+        across = across_edge(points, normals, closed, span)
+        if len(across):
+            distances[region].append(across - np.median(across))
+    noise = {region: NOISE_SIGMA * float(np.median(np.abs(np.concatenate(values))))
+             for region, values in distances.items()}
+    return np.array([noise.get(region, np.nan) for region in contours.region], float)
+
+
+def without_noisy_edges(detected: Contours, refined: Contours, max_noise_px: float,
+                        span: int) -> tuple[Contours, Contours]:
+    """detected and refined (the same contours before and after refinement) without the regions whose refined edge
+    noise (edge_noise, span points on each side) is above max_noise_px, all their contours; how many regions in
+    left_out["noisy edge"]. Both carry the noise of the contours kept (edge_noise) and the contours left out, as
+    refined (noisy, with their noise). A region whose noise cannot be measured (too few points) is kept."""
+    noise = edge_noise(refined, span)
+    noisy = noise > max_noise_px  # NaN: False
+    left_out = dict(refined.left_out, **{"noisy edge": len(np.unique(refined.region[noisy]))})
+
+    def part(contours: Contours, which: np.ndarray) -> Contours:
+        return replace(contours, points=[p for p, keep in zip(contours.points, which) if keep],
+                       normals=[n for n, keep in zip(contours.normals, which) if keep], closed=contours.closed[which],
+                       region=contours.region[which], left_out=left_out, edge_noise=noise[which], noisy=None)
+
+    dropped = part(refined, noisy)
+    return replace(part(detected, ~noisy), noisy=dropped), replace(part(refined, ~noisy), noisy=dropped)

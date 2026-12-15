@@ -80,6 +80,11 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   alone, no design needed. The background between the patterns, whose outline runs round several of them where bands
   touch, gives no contour; shapes cut by the image edge keep their inner side. Background fenced in on all sides by
   touching bands is still outlined (D200). It works with every detection, otsu too, not only band (D201).
+- **Pattern contours, regions with noisy edges left out** (`max_edge_noise_px` in *Analysis → Parameters*, *Contour
+  detection*, and in *Contour diagnosis*, *Edge refinement*; 0 = off, the default): a region whose refined edge
+  points scatter across the edge by more than this many pixels gives no contour, such as the background pinched off
+  between touching bands. The diagnosis window gives the noise of the regions kept and left out, and draws those
+  left out on request; a run logs how many it left out and, with `!!`, the images it left without a contour (D202).
 - **Pattern contours, inner side from the design** (`inner_from_design` in *Analysis → Parameters*, *Contour
   detection*; off by default, detection band only): each image keeps only the inside of every pattern, the side of
   each white band its `.oas` clip says, also for shapes cut by the image edge and for insides of the background's

@@ -497,6 +497,31 @@ background fenced in between four touching holes kept; with detection otsu the s
 store's keys are those of before. A run logs one line when it is on; *Contour diagnosis* has it in *Detection*, greyed
 unless pattern contours, and names the regions left out *around other regions (the background)*.
 
+**Regions with noisy edges left out (D202, off by default).** Background fenced in on all sides by touching bands
+(between staggered holes) surrounds no pattern, so inner contours only keeps it; the user sees these regions with
+noisy edges. `max_edge_noise_px` (release only; `analysis.uses_edge_noise`: pattern contours and above 0;
+`find_contours(max_edge_noise_px)`, `contours.without_noisy_edges`) leaves out every region whose **edge noise** is
+above it, all its contours (closed and open), counted in `left_out["noisy edge"]`. Edge noise (`contours.edge_noise`),
+per region, on the refined contours in the image's own pixels: each point's distance, along its direction, from the
+mean of the points `normal_span` × `upscale` before and after it and itself (`across_edge`; an open contour's points
+without that many on both sides, and contours shorter than the window, not counted), less its contour's median (the
+steady offset of a bending edge); then the robust sigma (1.4826 × the median absolute value) of all its points. A
+region without a counted point is kept. Refinement none: the pixel outline, so its staircase counts as noise. It runs
+after the conversion to the image's pixels (the points are still as many as in the upscaled image). Why it may tell
+them apart (inferred, not measured on the real images): an edge point moves with the noise by about the grey-level
+noise divided by the slope it crosses, and such a region is bounded by the outer slopes of bands, which may be less
+steep than a pattern's own edge; the side of a band nearer a raised edge is not known here. What it cannot tell: a
+pattern whose own edge is that noisy is left out too. The contours left out ride on both results
+(`Contours.noisy`, as refined, with `edge_noise`); the kept ones carry theirs. Synthetic (`tests/test_noisy_edges.py`):
+a circle of points scattered by σ across reads σ √(6/7) (span 3), a smooth one under 0.01 px; on an image with a
+smooth disc, a blob and a bar cut by the image edge whose outlines jump from pixel to pixel, the disc is kept (about
+0.03 px), the blob and the bar's open contour left out (above 0.3 px), the same upscaled 2×. A run logs one line when
+it is on, then the regions left out and in how many images, and `!!` the images it left without a contour.
+*Contour diagnosis* has it last in *Edge refinement*, greyed unless pattern contours; its line names the regions left
+out *with edge noise above …* and gives the noise of the regions kept (largest, median) and of those left out
+(smallest, median); the layer *Left out: noisy edges* (dashed, off at start, offered only with the limit on) draws
+them. *Load contours* uses it as the run did.
+
 **Inner side from the design (D199, off by default).** With detection band, pattern contours outlines every region
 between the bands, each pattern's inside and the background alike: every band gives two contours, and where the bands
 of close neighbours touch, the background between them is cut off and its outline runs round several patterns (user,

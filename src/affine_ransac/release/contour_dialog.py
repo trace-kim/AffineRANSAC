@@ -11,7 +11,8 @@ Original image (D160) shows the image as loaded instead, under the same layers.
 With PATTERN lines (D153) it finds horizontal lines instead (pipeline.find_lines): the contour layers draw their
 detected and refined edges, and the line says how many lines were found, their edge roughness and the noise per column.
 With PATTERN contours (D155) it finds the contours of any pattern (pipeline.find_contours): the contour layers draw
-them, closed or open, and the line says how many were found and how many of them are open.
+them, closed or open, and the line says how many were found and how many of them are open; with a limit on the edge
+noise (D202), the noise of the regions kept and left out, and a layer draws those left out.
 The preview includes detection blur (D169) and EQUALIZE (D167). Image previews update independently of contour
 retrieval (D168).
 
@@ -29,7 +30,7 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from affine_ransac.analysis import (CHOICES, HORIZONTAL_LS, PATTERN_SETTINGS, Settings, any_shape_options, check_settings,
-                                    contour_options, line_options, uses_design_side)
+                                    contour_options, line_options, uses_design_side, uses_edge_noise)
 from affine_ransac.app import editor, editor_value, image_records
 from affine_ransac.features.contact import DetectedContacts, contact_mask_and_image, threshold_image, upscaled_image
 from affine_ransac.features.contours import Contours
@@ -47,16 +48,19 @@ GROUPS = (("Pattern", ("pattern",)),
           ("Detection (thresholding)", ("detection", "dark_contacts", "detection_blur_px", "equalize", "clahe_clip",
                                         "clahe_tiles", "min_area_px", "max_area_px", "min_solidity", "min_contrast",
                                         "inner_contours", "inner_from_design")),
-          ("Edge refinement", ("refinement", "search_px", "edge_step_px", "edge_blur_px", "normal_span")))
+          ("Edge refinement", ("refinement", "search_px", "edge_step_px", "edge_blur_px", "normal_span",
+                               "max_edge_noise_px")))
 REFINEMENT_OPTIONS = ("search_px", "edge_step_px", "edge_blur_px", "normal_span")  # unused with refinement none
 DENOISE_OPTIONS = {"median_px": "median", "nlm_h": "non-local means", "tv_weight": "total variation"}  # each method's
 EQUALIZE_OPTIONS = ("clahe_clip", "clahe_tiles")  # used by adaptive equalization only
 STEPS = {"background_px": 5, "median_px": 2, "tv_weight": 0.01, "detection_blur_px": 0.1, "clahe_clip": 0.5,
          "min_area_px": 5, "max_area_px": 100, "min_solidity": 0.01, "min_contrast": 0.5, "search_px": 0.5,
-         "edge_step_px": 0.05, "edge_blur_px": 0.1}  # spin box steps (the others: 1)
+         "edge_step_px": 0.05, "edge_blur_px": 0.1, "max_edge_noise_px": 0.05}  # spin box steps (the others: 1)
 LAYERS = ("Threshold mask", "Detected contours", "Detected centres", "Refined contours", "Refined centres")
 # pattern contours with the inner side from the design (D199): the contours it left out, and the clip where it lies
 DESIGN_LAYERS = ("Left out by the design", "Design clip")
+NOISY_EDGES = "Left out: noisy edges"  # pattern contours with a limit on the edge noise (D202): those left out
+EXTRA_LAYERS = DESIGN_LAYERS + (NOISY_EDGES,)  # off at start, offered only with their setting
 IMAGE_FILES = "SEM images (*.jpg *.jpeg *.png *.tif *.tiff *.bmp);;All files (*)"
 NO_IMAGE = "Load an SEM image to try the contour settings."
 READY = "Click <i>Get contours</i> to retrieve contours for these settings."
@@ -242,7 +246,8 @@ def summary(d: Diagnosis, s: Settings) -> str:
     reasons = {"border": "touching the image border", "small": f"smaller than {s.min_area_px} px",
                "large": f"larger than {s.max_area_px} px", "not solid": f"less solid than {s.min_solidity:g}",
                "background": "background by the design",
-               "around others": "around other regions (the background)"}
+               "around others": "around other regions (the background)",
+               "noisy edge": f"with edge noise above {s.max_edge_noise_px:g} px"}
     left_out = [f"{count} {reasons[why]}" for why, count in d.detected.left_out.items() if count]
     if d.low_contrast:
         left_out.append(f"{d.low_contrast} below the contrast of {s.min_contrast:g} noise σ")
@@ -254,8 +259,29 @@ def summary(d: Diagnosis, s: Settings) -> str:
         found = f"{len(d.refined.centers)} contacts found</b>"
     text = f"<b>{found} ({threshold_text(d, s)}). "
     text += f"Regions left out: {', '.join(left_out)}." if left_out else ""
-    side = design_side_summary(d, s)
-    return f"{text.rstrip()} {side}" if side else text
+    for more in (edge_noise_summary(d, s), design_side_summary(d, s)):
+        text = f"{text.rstrip()} {more}" if more else text
+    return text
+
+
+def edge_noise_summary(d: Diagnosis, s: Settings) -> str:
+    """The edge noise of the regions kept and of those left out, in words (D202): "" unless the limit is on."""
+    found = d.refined if isinstance(d.refined, Contours) else None
+    if not uses_edge_noise(s) or found is None or found.edge_noise is None:
+        return ""
+    kept, out = region_noise(found), region_noise(found.noisy)
+    parts = [f"the regions kept up to {kept.max():.2f} px (median {np.median(kept):.2f})"] if len(kept) else []
+    parts += [f"those left out from {out.min():.2f} px (median {np.median(out):.2f})"] if len(out) else []
+    return f"Edge noise: {', '.join(parts)}." if parts else ""
+
+
+def region_noise(contours: Contours | None) -> np.ndarray:
+    """The edge noise of each region of these contours, once per region; regions not measured left out."""
+    if contours is None or contours.edge_noise is None or not len(contours.region):
+        return np.empty(0)
+    _, first = np.unique(contours.region, return_index=True)
+    noise = contours.edge_noise[first]
+    return noise[np.isfinite(noise)]
 
 
 def design_side_summary(d: Diagnosis, s: Settings) -> str:
@@ -319,8 +345,8 @@ def applies(name: str, s: Settings) -> bool:
     method's option for that method only, the CLAHE options for adaptive equalization only, the refinement's options
     unless refinement is none; for lines and for contours, only the settings that find them (PATTERN_SETTINGS); the
     inner contours only for pattern contours (D200, D201), the inner side from the design for pattern contours with
-    detection band only (D199)."""
-    if name == "inner_contours":
+    detection band only (D199), the limit on the edge noise for pattern contours (D202)."""
+    if name in ("inner_contours", "max_edge_noise_px"):
         return s.pattern == "contours"
     if name == "inner_from_design":
         return s.pattern == "contours" and s.detection == "band"
@@ -421,6 +447,8 @@ class ContourDialog(QtWidgets.QDialog):
         self.layers["Left out by the design"] = pg.PlotDataItem(
             pen=pg.mkPen(style.LEFT_OUT, width=1.5, style=QtCore.Qt.PenStyle.DashLine), connect="finite")
         self.layers["Design clip"] = pg.PlotDataItem(pen=pg.mkPen(style.DESIGN, width=1.5), connect="finite")
+        self.layers[NOISY_EDGES] = pg.PlotDataItem(
+            pen=pg.mkPen(style.LEFT_OUT, width=1.5, style=QtCore.Qt.PenStyle.DashLine), connect="finite")
         for item in self.layers.values():
             self.plot.addItem(item)
 
@@ -431,7 +459,7 @@ class ContourDialog(QtWidgets.QDialog):
         self.original_box.setToolTip("Show the image as loaded, before preprocessing, smoothing and equalization")
         self.original_box.toggled.connect(self.show_image)
         show.addWidget(self.original_box)
-        for name in LAYERS + DESIGN_LAYERS:
+        for name in LAYERS + EXTRA_LAYERS:
             box = QtWidgets.QCheckBox(name)
             box.setChecked(name in LAYERS[1:])  # the mask covers the image: off at start (D76), the design's too
             box.toggled.connect(self.update_visibility)
@@ -442,6 +470,8 @@ class ContourDialog(QtWidgets.QDialog):
         self.boxes["Left out by the design"].setToolTip("The contours of the regions the design says are "
                                                         "background, left out (inner_from_design)")
         self.boxes["Design clip"].setToolTip("The image's .oas clip where it was placed on the white band")
+        self.boxes[NOISY_EDGES].setToolTip("The refined contours of the regions left out for their noisy edges "
+                                           "(max_edge_noise_px)")
         show.addStretch(1)
 
         # The settings, in two groups; what each does in its tooltip.
@@ -546,7 +576,7 @@ class ContourDialog(QtWidgets.QDialog):
         if self.has_result:
             self.has_result = False
             self.layers["Threshold mask"].clear()
-            for name in LAYERS[1:] + DESIGN_LAYERS:
+            for name in LAYERS[1:] + EXTRA_LAYERS:
                 self.layers[name].setData([], [])
         s = self.values()
         for name, widget in self.editors.items():
@@ -556,7 +586,8 @@ class ContourDialog(QtWidgets.QDialog):
             no_centres = s.pattern in ("lines", "contours") and name.endswith("centres")
             detected = s.refinement == "none" and name.startswith("Refined")  # with none, the detected ones (D124)
             design = name in DESIGN_LAYERS and not uses_design_side(s)
-            box.setEnabled(not (no_centres or detected or design))
+            noisy = name == NOISY_EDGES and not uses_edge_noise(s)
+            box.setEnabled(not (no_centres or detected or design or noisy))
         self.update_visibility()
         self.summary.setText(READY if self.image is not None else NO_IMAGE)
         try:
@@ -702,6 +733,9 @@ class ContourDialog(QtWidgets.QDialog):
         clip = drawable_lines(side.outlines, [True] * len(side.outlines)) if side is not None else np.empty((0, 2))
         self.layers["Left out by the design"].setData(left_out[:, 0], left_out[:, 1], connect="finite")
         self.layers["Design clip"].setData(clip[:, 0], clip[:, 1], connect="finite")
+        noisy = d.refined.noisy if isinstance(d.refined, Contours) else None
+        noisy = drawable_contours(noisy) if noisy is not None else np.empty((0, 2))
+        self.layers[NOISY_EDGES].setData(noisy[:, 0], noisy[:, 1], connect="finite")
         self.summary.setText(summary(d, self.values()))
         self.update_visibility()
 
@@ -716,7 +750,7 @@ class ContourDialog(QtWidgets.QDialog):
             if self.layers[name].isVisible():
                 self.plot.legend.addItem(self.layers[name], f"{layer_name(name, s)} "
                                          f"({s.detection if name.startswith('Detected') else s.refinement})")
-        for name in DESIGN_LAYERS:
+        for name in EXTRA_LAYERS:
             if self.layers[name].isVisible():
                 self.plot.legend.addItem(self.layers[name], name)
 

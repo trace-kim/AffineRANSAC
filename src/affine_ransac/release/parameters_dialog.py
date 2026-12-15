@@ -27,7 +27,8 @@ USER_PARAMETERS = list(dict.fromkeys(PARAMETERS["images"] + PARAMETERS["contour 
 SECTIONS = (("Stitching", ("stitch_method", "overlap_tolerance_nm"), False),
             ("In-image correction", ("in_image_correction",), False),
             ("Registration", ("calibration", "moving_window_um", "moving_step_um", "moving_window_per_stripe"), False),
-            ("Contour detection", ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design"), True),
+            ("Contour detection", ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design",
+                                                                     "max_edge_noise_px"), True),
             ("Advanced", ("max_match_nm", "outlier_factor", "min_matched", "design_max_match_nm", "design_search_nm",
                           "design_tolerance_nm", "min_match_fraction", "realign", "tile_margin_nm", "in_image_order",
                           "group_radius_nm", "row_gap_nm"), True))

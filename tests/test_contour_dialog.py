@@ -57,9 +57,10 @@ def settle(dialog, seconds=30):
 
 def test_the_window_edits_every_contour_setting_in_its_groups():
     edited = tuple(name for _, names in GROUPS for name in names)
-    release_only = ("inner_contours", "inner_from_design")  # D199, D200
+    release_only = ("inner_contours", "inner_from_design", "max_edge_noise_px")  # D199, D200, D202
     assert tuple(name for name in edited if name not in release_only) == ("pattern",) + CONTOUR_SETTINGS
-    assert set(release_only) <= set(dict(GROUPS)["Detection (thresholding)"])
+    assert set(release_only[:2]) <= set(dict(GROUPS)["Detection (thresholding)"])
+    assert dict(GROUPS)["Edge refinement"][-1] == "max_edge_noise_px"  # measured on the refined edges
 
 
 def test_the_window_shows_the_contacts_a_run_finds(tmp_path):
@@ -247,7 +248,7 @@ def test_settings_that_change_nothing_are_greyed_out(tmp_path):
     dialog.editors["refinement"].setCurrentText("none")
     assert [name for name, widget in dialog.editors.items() if not widget.isEnabled()] == \
         ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design",
-         "search_px", "edge_step_px", "edge_blur_px", "normal_span"]
+         "search_px", "edge_step_px", "edge_blur_px", "normal_span", "max_edge_noise_px"]
     for method, option in (("median", "median_px"), ("non-local means", "nlm_h"), ("total variation", "tv_weight")):
         dialog.editors["denoise"].setCurrentText(method)  # each method's option only
         assert [name for name in ("median_px", "nlm_h", "tv_weight") if dialog.editors[name].isEnabled()] == [option]
@@ -432,7 +433,8 @@ def test_with_pattern_lines_the_window_shows_the_edges_of_the_lines(tmp_path):
     assert not dialog.boxes["Refined centres"].isEnabled() and not dialog.layers["Refined centres"].isVisible()
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
     assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_area_px", "max_area_px",
-                      "min_solidity", "min_contrast", "inner_contours", "inner_from_design", "normal_span"]
+                      "min_solidity", "min_contrast", "inner_contours", "inner_from_design", "normal_span",
+                      "max_edge_noise_px"]
     assert dialog.values() == s
 
     dialog.editors["pattern"].setCurrentText("contacts")  # back: contours and centres again
@@ -625,3 +627,29 @@ def test_inner_contours_only_leaves_the_background_out_without_a_design(tmp_path
     assert len(dialog.layers["Refined contours"].getData()[0]) > len(x)  # the outer contours too
     dialog.editors["detection"].setCurrentText("otsu")
     assert dialog.editors["inner_contours"].isEnabled() and not dialog.editors["inner_from_design"].isEnabled()
+
+
+def test_the_regions_with_noisy_edges_are_named_and_drawn_on_request(tmp_path):
+    """D202: the line names the regions left out for their noisy edges and the noise of those kept and left out;
+    the layer of the contours left out is off at start and offered only with the limit on."""
+    from test_noisy_edges import LIMIT, OPTIONS, shapes_image
+    s = replace(SETTINGS, pattern="contours", max_edge_noise_px=LIMIT, **OPTIONS)
+    dialog, path = open_dialog(tmp_path, s, shapes_image())
+    refined = find_contours(load_sem_image(path), **any_shape_options(s))[1]
+    x, y = dialog.layers["Refined contours"].getData()
+    np.testing.assert_array_equal(np.column_stack([x, y]), drawable_contours(refined))
+    text = dialog.summary.text()
+    assert f"Regions left out: 2 with edge noise above {LIMIT:g} px." in text
+    assert (f"Edge noise: the regions kept up to {refined.edge_noise.max():.2f} px (median "
+            f"{refined.edge_noise.max():.2f}), those left out from {refined.noisy.edge_noise.min():.2f} px") in text
+    box, layer = dialog.boxes["Left out: noisy edges"], dialog.layers["Left out: noisy edges"]
+    assert box.isEnabled() and not box.isChecked() and not layer.isVisible()
+    box.setChecked(True)
+    x, y = layer.getData()
+    assert layer.isVisible()
+    np.testing.assert_array_equal(np.column_stack([x, y]), drawable_contours(refined.noisy))
+    dialog.editors["max_edge_noise_px"].setValue(0.0)  # off: nothing left out, the layer not offered
+    settle(dialog)
+    assert not box.isEnabled() and not layer.isVisible() and "noise" not in dialog.summary.text()
+    dialog.editors["pattern"].setCurrentText("contacts")
+    assert not dialog.editors["max_edge_noise_px"].isEnabled()
