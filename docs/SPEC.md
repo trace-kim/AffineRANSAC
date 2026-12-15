@@ -522,6 +522,18 @@ out *with edge noise above …* and gives the noise of the regions kept (largest
 (smallest, median); the layer *Left out: noisy edges* (dashed, off at start, offered only with the limit on) draws
 them. *Load contours* uses it as the run did.
 
+**Smoothed contours (D204, off by default; DRAC_Delta's *Smooth contours*).** `smooth_window` (release only;
+`analysis.uses_smoothing`: pattern contours and above 0; `find_contours(smooth_window)`, `contours.smoothed_contours`)
+smooths the refined contours last, after the noisy edges are left out (so the noise is measured on the edge as
+refined), in the image's own pixels: every point's x and y are those of a cubic fitted to the `smooth_window` ×
+`upscale` points around it (the points are as many as in the upscaled image; an even window taken one more, under 5 as
+5; Savitzky-Golay, `scipy.signal.savgol_filter`, round a closed contour, `interp` at an open one's ends). A cubic
+follows a curved edge where a moving average would shrink a closed contour. Contours shorter than the window, the
+normals, the detected contours and those left out stay as they are. It takes out real roughness shorter than about
+half the window too. Synthetic (`tests/test_smoothed_contours.py`): a circle scattered by 0.3 px keeps its mean
+radius within 0.01 px and loses more than half its scatter; a straight open contour stays where it is, ends too.
+A run logs one line when it is on. *Contour diagnosis*: last in *Edge refinement*, greyed unless pattern contours.
+
 **Inner side from the design (D199, off by default).** With detection band, pattern contours outlines every region
 between the bands, each pattern's inside and the background alike: every band gives two contours, and where the bands
 of close neighbours touch, the background between them is cut off and its outline runs round several patterns (user,

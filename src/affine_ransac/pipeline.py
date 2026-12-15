@@ -44,7 +44,7 @@ from affine_ransac.features.contact import (BAND_MIN_SOLIDITY, DetectedContacts,
                                             detect_contacts, flatten_background, in_image_pixels, keep_contacts,
                                             upscaled_image)
 from affine_ransac.features.contours import (Contours, detect_contours, in_image_contours, refine_contours,
-                                             without_noisy_edges)
+                                             smoothed_contours, without_noisy_edges)
 from affine_ransac.features.design_side import inner_side
 from affine_ransac.features.edges import RULES, refine_edges
 from affine_ransac.features.lines import LineEdges, detect_lines, in_image_lines, refine_line_edges
@@ -358,6 +358,7 @@ def find_contours(
     design_search_px: float = 0.0,
     inner_only: bool = False,
     max_edge_noise_px: float = 0.0,
+    smooth_window: int = 0,
 ) -> tuple[Contours, Contours]:
     """The contours of any pattern in one SEM image (uint8), as find_contacts finds contacts (D155): (detected,
     refined), in the image's own pixels (features.contours): the boundary of every region, of any shape, open where
@@ -371,7 +372,9 @@ def find_contours(
     of every band, as before. inner_only (D200, any detection since D201): the inner contour of every band, from the
     image alone (features.contours.detect_contours). max_edge_noise_px (D202): above 0, the regions whose refined
     edge scatters across itself by more than this (pixels of the image; features.contours.edge_noise over
-    normal_span points on each side) are left out, all their contours; counted in log.counts["noisy edge"]."""
+    normal_span points on each side) are left out, all their contours; counted in log.counts["noisy edge"].
+    smooth_window (D204): above 0, the refined contours kept are smoothed last (features.contours.smoothed_contours),
+    over this many points times `upscale` (the points are as many as in the upscaled image)."""
     if design_shapes is not None and detection != "band":
         raise ValueError(f"The inner side from the design needs detection band, not {detection!r}")
     image = prepared_image(image, background_px, dark_contacts, denoise, median_px, nlm_h, tv_weight, log=log)
@@ -401,6 +404,9 @@ def find_contours(
             detected, refined = without_noisy_edges(detected, refined, max_edge_noise_px, normal_span * f)
         if log is not None:
             log.counts["noisy edge"] = refined.left_out["noisy edge"]
+    if smooth_window > 0:
+        with timed(log, "smooth the contours"):
+            refined = smoothed_contours(refined, smooth_window * f)
     return detected, refined
 
 

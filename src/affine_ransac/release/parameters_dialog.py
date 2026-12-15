@@ -25,7 +25,8 @@ from affine_ransac.release import style
 from affine_ransac.release.analysis import DEFAULTS, PARAMETERS
 
 USER_PARAMETERS = list(dict.fromkeys(PARAMETERS["images"] + PARAMETERS["contour CSV"]))  # both kinds of folder
-CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design", "max_edge_noise_px")
+CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("inner_contours", "inner_from_design", "max_edge_noise_px",
+                                                      "smooth_window")
 # The dialog's sections, in the order the analysis runs (D147): (title, parameters, folded when it opens). Advanced:
 # those set once with enough margin (e.g. the largest offsets the SEM's stage gives) or rarely needed (user). A
 # folded section opens anyway when one of its parameters differs from its default: a changed value is never hidden.

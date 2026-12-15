@@ -57,10 +57,10 @@ def settle(dialog, seconds=30):
 
 def test_the_window_edits_every_contour_setting_in_its_groups():
     edited = tuple(name for _, names in GROUPS for name in names)
-    release_only = ("inner_contours", "inner_from_design", "max_edge_noise_px")  # D199, D200, D202
+    release_only = ("inner_contours", "inner_from_design", "max_edge_noise_px", "smooth_window")  # D199-D202, D204
     assert tuple(name for name in edited if name not in release_only) == ("pattern",) + CONTOUR_SETTINGS
     assert set(release_only[:2]) <= set(dict(GROUPS)["Detection (thresholding)"])
-    assert dict(GROUPS)["Edge refinement"][-1] == "max_edge_noise_px"  # measured on the refined edges
+    assert dict(GROUPS)["Edge refinement"][-2:] == ("max_edge_noise_px", "smooth_window")  # after the refinement
 
 
 def test_the_window_shows_the_contacts_a_run_finds(tmp_path):
@@ -248,7 +248,7 @@ def test_settings_that_change_nothing_are_greyed_out(tmp_path):
     dialog.editors["refinement"].setCurrentText("none")
     assert [name for name, widget in dialog.editors.items() if not widget.isEnabled()] == \
         ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design",
-         "search_px", "edge_step_px", "edge_blur_px", "normal_span", "max_edge_noise_px"]
+         "search_px", "edge_step_px", "edge_blur_px", "normal_span", "max_edge_noise_px", "smooth_window"]
     for method, option in (("median", "median_px"), ("non-local means", "nlm_h"), ("total variation", "tv_weight")):
         dialog.editors["denoise"].setCurrentText(method)  # each method's option only
         assert [name for name in ("median_px", "nlm_h", "tv_weight") if dialog.editors[name].isEnabled()] == [option]
@@ -434,7 +434,7 @@ def test_with_pattern_lines_the_window_shows_the_edges_of_the_lines(tmp_path):
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
     assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_area_px", "max_area_px",
                       "min_solidity", "min_contrast", "inner_contours", "inner_from_design", "normal_span",
-                      "max_edge_noise_px"]
+                      "max_edge_noise_px", "smooth_window"]
     assert dialog.values() == s
 
     dialog.editors["pattern"].setCurrentText("contacts")  # back: contours and centres again

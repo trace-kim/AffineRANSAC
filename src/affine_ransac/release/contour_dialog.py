@@ -49,7 +49,7 @@ GROUPS = (("Pattern", ("pattern",)),
                                         "clahe_tiles", "min_area_px", "max_area_px", "min_solidity", "min_contrast",
                                         "inner_contours", "inner_from_design")),
           ("Edge refinement", ("refinement", "search_px", "edge_step_px", "edge_blur_px", "normal_span",
-                               "max_edge_noise_px")))
+                               "max_edge_noise_px", "smooth_window")))
 REFINEMENT_OPTIONS = ("search_px", "edge_step_px", "edge_blur_px", "normal_span")  # unused with refinement none
 DENOISE_OPTIONS = {"median_px": "median", "nlm_h": "non-local means", "tv_weight": "total variation"}  # each method's
 EQUALIZE_OPTIONS = ("clahe_clip", "clahe_tiles")  # used by adaptive equalization only
@@ -345,8 +345,8 @@ def applies(name: str, s: Settings) -> bool:
     method's option for that method only, the CLAHE options for adaptive equalization only, the refinement's options
     unless refinement is none; for lines and for contours, only the settings that find them (PATTERN_SETTINGS); the
     inner contours only for pattern contours (D200, D201), the inner side from the design for pattern contours with
-    detection band only (D199), the limit on the edge noise for pattern contours (D202)."""
-    if name in ("inner_contours", "max_edge_noise_px"):
+    detection band only (D199), the limit on the edge noise and the smoothing for pattern contours (D202, D204)."""
+    if name in ("inner_contours", "max_edge_noise_px", "smooth_window"):
         return s.pattern == "contours"
     if name == "inner_from_design":
         return s.pattern == "contours" and s.detection == "band"

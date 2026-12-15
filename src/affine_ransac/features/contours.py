@@ -18,6 +18,8 @@ the direction its edge faces: out of its region.
   pixels.
 - without_noisy_edges() (D202): the regions whose refined edge scatters across itself by more than a limit
   (edge_noise) left out, all their contours.
+- smoothed_contours() (D204, DRAC_Delta's Smooth contours): the scatter of the points smoothed out along each
+  contour, by a cubic fitted around each point (Savitzky-Golay).
 
 Pixel frame: (x, y) = (column, row), y pointing down, pixel centres at whole numbers (docs/SPEC.md §3).
 """
@@ -29,6 +31,7 @@ from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
+from scipy.signal import savgol_filter
 
 from affine_ransac.features.contact import contact_mask
 from affine_ransac.features.edges import RULES, crossings, edge_offsets, sample_profiles, without_isolated
@@ -288,3 +291,17 @@ def without_noisy_edges(detected: Contours, refined: Contours, max_noise_px: flo
 
     dropped = part(refined, noisy)
     return replace(part(detected, ~noisy), noisy=dropped), replace(part(refined, ~noisy), noisy=dropped)
+
+
+def smoothed_contours(contours: Contours, window: int) -> Contours:
+    """The contours with the scatter of their points smoothed out along each contour (D204): every point's x and y
+    are those of a cubic fitted to the `window` points around it (Savitzky-Golay; an even window is taken one more,
+    one under 5 as 5), round a closed contour, and at the ends of an open one fitted to the points there are.
+
+    A cubic follows a curved edge, where a moving average cuts the curve short and so shrinks a closed contour (a
+    circle of radius R, averaged with a Gaussian of sigma s points, by about s^2 / 2R). Contours of fewer points than
+    the window stay as they are; the normals are not changed. DRAC_Delta's refine.smoothed_contours."""
+    window = max(int(window), 5) | 1
+    points = [savgol_filter(p, window, 3, axis=0, mode="wrap" if whole else "interp") if len(p) >= window else p
+              for p, whole in zip(contours.points, contours.closed)]
+    return replace(contours, points=points)

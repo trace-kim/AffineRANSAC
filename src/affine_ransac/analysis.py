@@ -205,6 +205,11 @@ class Settings:
                                             "neighbours on either side. For regions bounded by the faint outer slope "
                                             "of white bands, such as background pinched off between touching bands. "
                                             "Refinement none: the pixel outline, its staircase too. 0 = off")
+    smooth_window: int = setting(0, "Pattern contours: smooth the refined contours last: each point put on a cubic "
+                                    "fitted to this many points around it along its contour (Savitzky-Golay; odd, at "
+                                    "least 5; times UPSCALE), which follows a curved edge without shrinking a closed "
+                                    "contour. Takes out the point-to-point scatter, and real roughness shorter than "
+                                    "about half of it: not for measuring roughness. 0 = off")
     search_px: float = setting(5.0, "Edge refinement searches this many pixels in/out along the contour normal")
     refinement: str = setting("mid-level", "Edge of each contact, used for all results. mid-level: where the smoothed "
                                            "image is half-way between the contact's interior and its bright band. "
@@ -241,12 +246,14 @@ class Settings:
 CSV_ONLY = {"tile_margin_nm"}
 RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by the release's analysis only
                 "pattern", "calibration", "inner_contours",          # (release/analysis.py, its contour
-                "inner_from_design", "max_edge_noise_px"}            # diagnosis)
+                "inner_from_design", "max_edge_noise_px",            # diagnosis)
+                "smooth_window"}
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
-               "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px"}
+               "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px",
+               "smooth_window"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
@@ -353,13 +360,15 @@ def line_options(s: Settings) -> dict:
 
 def any_shape_options(s: Settings) -> dict:
     """The settings that find the contours of any pattern in an SEM image, by name (pipeline.find_contours); with
-    inner contours only (D200), inner_only too, and with a limit on the edge noise (D202), max_edge_noise_px too
-    (only then, so that the store's keys stay as they were without them)."""
+    inner contours only (D200), inner_only too, with a limit on the edge noise (D202), max_edge_noise_px too, and
+    with smoothing (D204), smooth_window too (only then, so that the store's keys stay as they were without them)."""
     options = {name: getattr(s, name) for name in ANY_SHAPE_SETTINGS}
     if uses_inner_contours(s):
         options["inner_only"] = True
     if uses_edge_noise(s):
         options["max_edge_noise_px"] = s.max_edge_noise_px
+    if uses_smoothing(s):
+        options["smooth_window"] = s.smooth_window
     return options
 
 
@@ -372,6 +381,11 @@ def uses_inner_contours(s: Settings) -> bool:
 def uses_edge_noise(s: Settings) -> bool:
     """Whether pattern contours leave out the regions with noisy edges (max_edge_noise_px, D202)."""
     return s.pattern == "contours" and s.max_edge_noise_px > 0
+
+
+def uses_smoothing(s: Settings) -> bool:
+    """Whether pattern contours are smoothed (smooth_window, D204)."""
+    return s.pattern == "contours" and s.smooth_window > 0
 
 
 def uses_design_side(s: Settings) -> bool:
