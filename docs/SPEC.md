@@ -480,6 +480,34 @@ facing out of its line; a line 30° off the x axis, both edges within 0.1 px; a 
 0.1 px, the inner contour facing the centre; contacts (`render_tile`): the closed contours are the contacts
 `find_contacts` finds (their middles within 0.2 px of its centres), and the contacts it drops as cut give open ones.
 
+**Inner side from the design (D199, off by default).** With detection band, pattern contours outlines every region
+between the bands, each pattern's inside and the background alike: every band gives two contours, and where the bands
+of close neighbours touch, the background between them is cut off and its outline runs round several patterns (user,
+2026-12-15). The band comes from the edge effect, at every edge whichever side is the pattern, and an inside can have
+the background's grey: where a shape is cut by the image edge, nothing in the image tells its inside. Given the image's
+own `.oas` clip (`design_shapes`, `design_search_px`), `pipeline.find_contours` keeps only the insides
+(`features/design_side.py`, `inner_side`), between the detection and the refinement:
+1. The clip's drawn shapes, touching ones merged, with their holes (`io.design.drawn_shapes`; in the image's pixels:
+   `pipeline.design_shapes_px`), are placed on the image by the whole-pixel shift, up to `design_search_px` each way,
+   at which most of their outline lies on the white band (`cv2.matchTemplate` of the outline, less a margin as wide as
+   the search, on the band at the image's own pixels). The band lies on the design's edges whichever side a clip
+   draws, so this needs no tone. Of shifts that fit equally (a repeating pattern) the smallest.
+2. Each region with contours gets the share of its pixels the placed shapes cover (on the upscaled image).
+3. The regions inside the image (every contour closed: a pattern's inside fenced in by its band) vote: if more of them
+   are covered more than half, the clip draws the patterns and the regions covered more than half are kept; if more
+   are covered less than half, the clip draws the area around them (§4.1) and those are kept. No such region: the
+   drawn shapes are taken as the patterns.
+
+The regions not kept, the background, are counted in `left_out["background"]`. Both contours carry `Contours.side`
+(`DesignSide`): the shift, the share of the outline on the band there, the tone, the votes, the regions kept and left
+out, those covered between a third and two thirds, the contours left out (as detected) and the clip's outlines placed.
+A clip without an outline (nothing drawn, or the whole field) cannot be placed: every region is kept, as without a
+clip. Detection band only. Synthetic (`tests/test_design_side.py`: holes whose bands touch, darker inside; two bars cut
+by the image edge and an L, of the background's grey; the clip (−3, 2) px off): the shift found exactly, the holes,
+the L and the bars' insides kept and every piece of background left out, for either tone of the clip and upscaled 2×.
+Cost on this PC (it depends on the image's size and the number of shapes, not on what the image shows): 0.2 s for a
+2048² image with 2,601 shapes, 0.5 s upscaled 4×.
+
 **Region medians (D165).** Count labels and copy the pixels of requested regions into contiguous groups, then
 select the middle value(s) with in-place partitioning. This replaces the global label/intensity sort used by
 `scipy.ndimage.median`; background and discarded regions are not copied into the value buffer. The median uses

@@ -20,7 +20,8 @@ Pixel frame: (x, y) = (column, row), y pointing down, pixel centres at whole num
 
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -29,7 +30,10 @@ from affine_ransac.features.contact import contact_mask
 from affine_ransac.features.edges import RULES, crossings, edge_offsets, sample_profiles, without_isolated
 from affine_ransac.step_log import StepLog, timed
 
-LEFT_OUT = ("small", "large")  # why a region gives no contour
+if TYPE_CHECKING:
+    from affine_ransac.features.design_side import DesignSide
+
+LEFT_OUT = ("small", "large")  # why a region gives no contour (and "background": features.design_side, D199)
 
 
 @dataclass
@@ -41,6 +45,7 @@ class Contours:
     region: np.ndarray         # (N,) number of the region each contour bounds (with a hole, or cut: several of one)
     threshold: float           # the detection's threshold (grey level)
     left_out: dict[str, int] = field(default_factory=dict)  # regions without a contour, per reason (LEFT_OUT)
+    side: "DesignSide | None" = None  # the inner side chosen from the design (D199); None: both sides kept
 
 
 def detect_contours(image: np.ndarray, dark: bool = True, blur_sigma: float = 1.5, min_area_px: int = 20,
@@ -166,7 +171,7 @@ def refine_contours(image: np.ndarray, contours: Contours, labels: np.ndarray, d
                       for part, level, whole in zip(parts, levels, contours.closed)]
     with timed(log, "move the points to their edges"):
         moved = [p + shift[:, None] * n for p, shift, n in zip(contours.points, shifts, contours.normals)]
-    return Contours(moved, contours.normals, contours.closed, contours.region, contours.threshold, contours.left_out)
+    return replace(contours, points=moved)
 
 
 def mid_levels(signed: np.ndarray, labels: np.ndarray, region: np.ndarray, parts: list[np.ndarray],
@@ -188,8 +193,11 @@ def mid_levels(signed: np.ndarray, labels: np.ndarray, region: np.ndarray, parts
 
 
 def in_image_contours(contours: Contours, factor: int) -> Contours:
-    """Contours found in an image upscaled by `factor` (upscaled_image), in the pixel frame of the image itself."""
+    """Contours found in an image upscaled by `factor` (upscaled_image), in the pixel frame of the image itself; the
+    contours its design side left out too (that side's shift and outlines are in the image's pixels already)."""
     if factor == 1:
         return contours
     points = [(p + 0.5) / factor - 0.5 for p in contours.points]
-    return Contours(points, contours.normals, contours.closed, contours.region, contours.threshold, contours.left_out)
+    side = contours.side if contours.side is None else \
+        replace(contours.side, left_out=in_image_contours(contours.side.left_out, factor))
+    return replace(contours, points=points, side=side)

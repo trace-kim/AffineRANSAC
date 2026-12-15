@@ -33,7 +33,7 @@ module works with any metadata reader.
 
 import time
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -44,11 +44,13 @@ from affine_ransac.features.contact import (BAND_MIN_SOLIDITY, DetectedContacts,
                                             detect_contacts, flatten_background, in_image_pixels, keep_contacts,
                                             upscaled_image)
 from affine_ransac.features.contours import Contours, detect_contours, in_image_contours, refine_contours
+from affine_ransac.features.design_side import inner_side
 from affine_ransac.features.edges import RULES, refine_edges
 from affine_ransac.features.lines import LineEdges, detect_lines, in_image_lines, refine_line_edges
-from affine_ransac.geometry.frames import pixel_to_tile_nm
+from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
 from affine_ransac.geometry.polygon import contact_sizes, polygon_centroid
-from affine_ransac.io.design import contact_outlines, load_layout, read_contacts, read_contacts_tone_reversed
+from affine_ransac.io.design import (contact_outlines, drawn_shapes, load_layout, read_contacts,
+                                     read_contacts_tone_reversed)
 from affine_ransac.io.sem_image import load_sem_image
 from affine_ransac.matching import candidate_shifts, match_points_tree, match_with_shift
 from affine_ransac.overlap import match_overlap, overlap_box, overlapping_pairs, points_in_box
@@ -143,6 +145,15 @@ def design_outlines(layout, layer: tuple[int, int], fov_nm, tone_reversed: bool)
     if tone_reversed:
         return contact_outlines(layout, *layer, tone_reversed=True, frame_nm=tuple(fov_nm))
     return outlines_inside_frame(contact_outlines(layout, *layer), fov_nm)
+
+
+def design_shapes_px(oas_path, layer: tuple[int, int], image_shape: tuple[int, int], pixel_nm: float) -> list | None:
+    """An image's design clip as its drawn shapes (io.design.drawn_shapes: rings) in the image's pixel frame, for
+    find_contours' design_shapes (D199); None without a clip (no file named, or no such file)."""
+    if not oas_path or not Path(oas_path).is_file():
+        return None
+    return [[tile_nm_to_pixel(ring, image_shape, pixel_nm) for ring in rings]
+            for rings in drawn_shapes(load_layout(oas_path), *layer)]
 
 
 def outlines_inside_frame(outlines: list[np.ndarray], fov_nm) -> list[np.ndarray]:
@@ -342,13 +353,21 @@ def find_contours(
     edge_blur_px: float = 1.0,
     normal_span: int = 3,
     log: StepLog | None = None,
+    design_shapes: list | None = None,
+    design_search_px: float = 0.0,
 ) -> tuple[Contours, Contours]:
     """The contours of any pattern in one SEM image (uint8), as find_contacts finds contacts (D155): (detected,
     refined), in the image's own pixels (features.contours): the boundary of every region, of any shape, open where
     the region runs out of the image. The options are the contour settings of the same names
     (analysis.ANY_SHAPE_SETTINGS); dark_contacts: the regions are the darker side. On prepared_image, upscaled
     `upscale` times, the options in pixels multiplied by it (areas by its square), as for contacts; refinement
-    "none": the detected contours. log: if given, gets the time of every step (the contour diagnosis log, D157)."""
+    "none": the detected contours. log: if given, gets the time of every step (the contour diagnosis log, D157).
+    design_shapes (D199, detection band only): the image's design clip as drawn shapes (design_shapes_px); given, only
+    the insides of the patterns are kept, the side of each band the clip says (features.design_side), the clip placed
+    by a shift up to design_search_px (pixels of the image); both contours carry how (Contours.side). None: both sides
+    of every band, as before."""
+    if design_shapes is not None and detection != "band":
+        raise ValueError(f"The inner side from the design needs detection band, not {detection!r}")
     image = prepared_image(image, background_px, dark_contacts, denoise, median_px, nlm_h, tv_weight, log=log)
     f = upscale
     with timed(log, "upscale"):
@@ -356,6 +375,10 @@ def find_contours(
     detected, labels = detect_contours(big, dark_contacts, detection_blur_px * f, min_area_px * f ** 2,
                                        max_area_px * f ** 2 or None, detection, normal_span * f, log,
                                        equalize, clahe_clip, clahe_tiles)
+    if design_shapes is not None:
+        with timed(log, "inner side from the design: place the clip, keep the regions it says are inside"):
+            detected, side = inner_side(detected, labels, design_shapes, f, design_search_px)
+        detected = replace(detected, side=side)
     try:
         refined = detected if refinement == "none" else refine_contours(
             big, detected, labels, dark_contacts, search_px * f, edge_step_px * f, edge_blur_px * f, refinement, log)

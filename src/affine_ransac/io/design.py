@@ -220,6 +220,21 @@ def contact_outlines(
     return [_polygon_vertices(p) * nm_per_dbu for p in polygons]
 
 
+def drawn_shapes(layout: kdb.Layout, layer: int, datatype: int) -> list[list[np.ndarray]]:
+    """Every drawn shape on (layer, datatype), the shapes that touch or overlap merged into one, as its rings in nm:
+    its outline first, then the outline of each hole in it. For filling the drawn area: cv2.fillPoly given a shape's
+    rings together leaves its holes empty. A clip without the layer (a blank clip) has none."""
+    if layout.find_layer(layer, datatype) is None:
+        return []
+    nm_per_dbu = layout.dbu * 1000.0
+    shapes = []
+    for polygon in _merged_polygons(layout, layer, datatype, None):
+        holes = [np.array([(p.x, p.y) for p in polygon.each_point_hole(i)], dtype=np.float64)
+                 for i in range(polygon.holes())]
+        shapes.append([ring * nm_per_dbu for ring in [_polygon_vertices(polygon)] + holes])
+    return shapes
+
+
 def read_polygons(
     layout: kdb.Layout,
     layer: int,
