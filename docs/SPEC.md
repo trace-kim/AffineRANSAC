@@ -2134,6 +2134,27 @@ set is read in today's names (`current_names`); a parameter it does not have (ad
 takes its default (`DEFAULTS`), as remembered parameters do; names unknown to MaskReg are ignored, and the settings
 users cannot change keep their values.
 
+**DRAC's examples as saved parameters (D203).** After the user's sets (and a separator) the list holds the examples
+of the contour extraction project DRAC_Delta (its `workflow.PRESETS`, the workflows its viewer starts from), named
+`DRAC: ` and the example's name, in DRAC's order, each with what it is for as its tooltip
+(`parameters_dialog.EXAMPLES`). Each is MaskReg's *Contour detection* parameters (`CONTOUR_DETECTION`: `pattern`,
+`CONTOUR_SETTINGS` and the options MaskReg adds): those the example names, the others at DRAC's defaults, which are
+`DEFAULTS` but detection otsu, with what MaskReg adds off (`example_values`). *Contact holes*: contacts. *Contact holes
+by their bright band*: contacts, band, `min_solidity` 0.9. *Holes without a bright band*: contacts, refinement
+threshold. *Any pattern*: contours. *Small features (upscaled)*: contours, `upscale` 4, `min_area_px` 5, refinement
+threshold. *Uneven background*: contours, `background_px` 60. *Load* puts an example's contour detection parameters in
+the dialog and keeps the others as they are in it; an example cannot be deleted, and *Save as...* refuses a name
+beginning with `DRAC: ` (and proposes no name when an example is chosen), so a changed example is kept under a name of
+the user's. The dialog still opens on the user's set in use, else on the first in the list. Measured here, synthetic
+images (dark holes with bright bands, the same with a brightness ramp, `test_design_side.band_image`), against
+DRAC's own `workflow_contours` with each preset: the refined points identical to the bit for every example on every
+image, but *Contact holes by their bright band* on the ramp image, where DRAC's example keeps 123 contacts and MaskReg
+130. DRAC's example leaves out the dented regions with its *Filter contours* module, which measures the solidity on the
+outline through the pixel centres (smaller than the pixel count), MaskReg's band detection on the pixel count, as
+DRAC's own fixed pipeline (`extract_contours`, detection band: the same 130, identical). Not copied: DRAC's two
+examples MaskReg cannot do yet (*Noisy image*, *Edges without a threshold (Canny)*), and its single modules outside
+the examples.
+
 - For every matched pair: `r = G(stitched SEM point) − design point` → `(dx, dy, |r|)`, plus
   the inlier/outlier flag, tile id(s) and quality metrics.
 - **Reported registration error = residuals after the full affine is removed** (decision D4).

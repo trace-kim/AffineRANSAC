@@ -11,9 +11,10 @@ from dataclasses import replace
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 
-from affine_ransac.analysis import CONTOUR_SETTINGS
+from affine_ransac.analysis import CONTOUR_SETTINGS, check_settings
 from affine_ransac.release.analysis import DEFAULTS, PARAMETERS
-from affine_ransac.release.parameters_dialog import SECTIONS, USER_PARAMETERS, ParametersDialog, read_sets
+from affine_ransac.release.parameters_dialog import (CONTOUR_DETECTION, DRAC, EXAMPLES, SECTIONS, USER_PARAMETERS,
+                                                     ParametersDialog, example_values, read_sets)
 from test_release import make_window
 
 
@@ -33,7 +34,8 @@ def test_parameters_saved_under_a_name_load_again_with_those_of_the_other_kind_o
     saved_in = preferences(tmp_path)
     settings = replace(DEFAULTS, max_match_nm=40.0, detection="otsu", tile_margin_nm=7.0)
     dialog = ParametersDialog(settings, PARAMETERS["images"], saved_in)
-    assert not dialog.load_button.isEnabled() and not dialog.delete_button.isEnabled()  # none saved yet
+    assert dialog.saved.currentText() == DRAC + "Contact holes"  # none saved yet: DRAC's examples only (D203)
+    assert dialog.load_button.isEnabled() and not dialog.delete_button.isEnabled()
     dialog.editors["moving_window_um"].setValue(3.0)
     answer(monkeypatch, "  ADI wafer ")
     dialog.save_button.click()
@@ -72,7 +74,8 @@ def test_a_name_is_replaced_only_if_the_user_agrees_and_sets_can_be_deleted(tmp_
     assert read_sets(saved_in)["b"]["max_match_nm"] == 50.0
     answer(monkeypatch, "A")
     dialog.save_button.click()
-    assert [dialog.saved.itemText(k) for k in range(dialog.saved.count())] == ["A", "b"]  # by name, any case
+    assert [dialog.saved.itemText(k) for k in range(dialog.saved.count())] == ["A", "b", ""] + [  # by name, any case
+        DRAC + name for name in EXAMPLES]  # then, after a separator, DRAC's examples (D203)
 
     # The dialog opens on the set the parameters in use come from.
     reopened = ParametersDialog(replace(DEFAULTS, max_match_nm=50.0), PARAMETERS["images"], saved_in)
@@ -121,3 +124,39 @@ def test_the_parameters_are_shown_in_sections_the_rarely_changed_ones_folded(tmp
     changed = ParametersDialog(replace(DEFAULTS, row_gap_nm=7.0), PARAMETERS["contour CSV"], preferences(tmp_path))
     assert list(changed.headings) == ["Stitching", "In-image correction", "Registration", "Advanced"]
     assert not changed.editors["row_gap_nm"].isHidden()  # Advanced open: a changed value is never hidden
+
+
+def test_every_example_of_drac_gives_all_the_contour_detection_parameters_and_valid_settings():
+    """D203: each example sets every contour detection parameter, DRAC's defaults (detection otsu) where it names none,
+    and the settings it gives are valid for an image folder."""
+    assert CONTOUR_DETECTION == SECTIONS[3][1]
+    for name in EXAMPLES:
+        values = example_values(name)
+        assert list(values) == list(CONTOUR_DETECTION)
+        check_settings(replace(DEFAULTS, **values), "images")
+    assert example_values("Any pattern") == {**{n: getattr(DEFAULTS, n) for n in CONTOUR_DETECTION},
+                                             "pattern": "contours", "detection": "otsu"}
+
+
+def test_an_example_of_drac_loads_the_contour_detection_only_and_is_neither_deleted_nor_saved_over(tmp_path,
+                                                                                                     monkeypatch):
+    saved_in = preferences(tmp_path)
+    saved_in.setValue("parameter_sets", json.dumps({"mine": {"max_match_nm": 30.0}}))
+    dialog = ParametersDialog(replace(DEFAULTS, upscale=2), PARAMETERS["images"], saved_in)
+    assert dialog.saved.currentText() == "mine" and dialog.delete_button.isEnabled()
+    dialog.saved.setCurrentText(DRAC + "Uneven background")
+    assert not dialog.delete_button.isEnabled()
+    assert dialog.saved.itemData(dialog.saved.currentIndex(), QtCore.Qt.ItemDataRole.ToolTipRole) == \
+        EXAMPLES["Uneven background"][0]  # what it is for
+
+    dialog.editors["moving_window_um"].setValue(3.0)  # changed in the dialog before loading: kept
+    dialog.load_button.click()
+    assert dialog.values() == replace(DEFAULTS, moving_window_um=3.0, **example_values("Uneven background"))
+    assert dialog.values().upscale == 1 and "contour detection parameters only" in dialog.note.text()
+
+    answer(monkeypatch, DRAC + "Uneven background")
+    dialog.save_button.click()
+    assert sorted(read_sets(saved_in)) == ["mine"] and "choose another name" in dialog.note.text()
+    answer(monkeypatch, "shaded")
+    dialog.save_button.click()
+    assert read_sets(saved_in)["shaded"]["background_px"] == 60.0

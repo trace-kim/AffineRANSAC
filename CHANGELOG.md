@@ -85,6 +85,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   points scatter across the edge by more than this many pixels gives no contour, such as the background pinched off
   between touching bands. The diagnosis window gives the noise of the regions kept and left out, and draws those
   left out on request; a run logs how many it left out and, with `!!`, the images it left without a contour (D202).
+- **DRAC's examples in *Saved parameters*** (*Analysis → Parameters*): after your own sets, `DRAC: Contact holes`,
+  `DRAC: Any pattern` and the other examples of DRAC_Delta that MaskReg can run. *Load* sets the contour detection
+  parameters as the example has them and keeps the others; hover one to see what it is for. Change it and *Save as...*
+  under your own name to keep it (D203).
 - **Pattern contours, inner side from the design** (`inner_from_design` in *Analysis → Parameters*, *Contour
   detection*; off by default, detection band only): each image keeps only the inside of every pattern, the side of
   each white band its `.oas` clip says, also for shapes cut by the image edge and for insides of the background's
