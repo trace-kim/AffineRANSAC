@@ -24,6 +24,7 @@ OK, CAUTION = "#14804a", "#b06f00"   # status texts: nothing wrong; worth knowin
 PROBLEM, PROBLEM_BAND, HEADING_BAND = "#b3261e", "#fdeceb", "#e8e8e4"  # log: problem text and its band; a step's band
 DETECTED, REFINED = "#c2189b", "#00a8c8"  # contours and centres from the detection and after edge refinement
 THRESHOLD = "#e8b500"  # contour diagnosis: the pixels the threshold takes as contact (translucent, over the image)
+LEFT_OUT = "#eb6834"  # contour diagnosis: the contours the design says are background, left out (D199)
 STRIPES = ["#2a78d6", "#9b4dca", "#1baf7a", "#c7951a"]  # design pattern: one colour per stripe, in turn
 ALL_ROWS, RAMP, MANUAL = "#7d7d79", "#9b4dca", TEXT  # min and max lines of a mean per row: all rows, ramp, by hand
 LIMIT, IMAGE_STEP = "#c7951a", "#7d7d79"  # spectrum markers: limit of the row spacing, image step and its multiples

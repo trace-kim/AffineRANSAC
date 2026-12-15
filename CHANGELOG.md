@@ -82,7 +82,8 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   is placed where its outline lies on the white band, up to `design_search_nm` away; it may draw the patterns or the
   area around them. The log says how many images were placed and names, with `!!`, those without a clip (both sides
   kept there), those that kept nothing and those whose clip may be placed wrong. *Load contours* shows the contours
-  the run kept (D199).
+  the run kept. *Contour diagnosis* finds the image's clip in its folder and says where it placed it; the layers *Left
+  out by the design* and *Design clip* (off at start) show what was dropped and where the clip lies (D199).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

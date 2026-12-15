@@ -56,7 +56,9 @@ def settle(dialog, seconds=30):
 
 
 def test_the_window_edits_every_contour_setting_in_its_groups():
-    assert tuple(name for _, names in GROUPS for name in names) == ("pattern",) + CONTOUR_SETTINGS
+    edited = tuple(name for _, names in GROUPS for name in names)
+    assert tuple(name for name in edited if name != "inner_from_design") == ("pattern",) + CONTOUR_SETTINGS
+    assert "inner_from_design" in dict(GROUPS)["Detection (thresholding)"]  # release only (D199)
 
 
 def test_the_window_shows_the_contacts_a_run_finds(tmp_path):
@@ -243,8 +245,8 @@ def test_settings_that_change_nothing_are_greyed_out(tmp_path):
     assert dialog.editors["min_solidity"].isEnabled()
     dialog.editors["refinement"].setCurrentText("none")
     assert [name for name, widget in dialog.editors.items() if not widget.isEnabled()] == \
-        ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "search_px", "edge_step_px", "edge_blur_px",
-         "normal_span"]
+        ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "inner_from_design", "search_px",
+         "edge_step_px", "edge_blur_px", "normal_span"]
     for method, option in (("median", "median_px"), ("non-local means", "nlm_h"), ("total variation", "tv_weight")):
         dialog.editors["denoise"].setCurrentText(method)  # each method's option only
         assert [name for name in ("median_px", "nlm_h", "tv_weight") if dialog.editors[name].isEnabled()] == [option]
@@ -429,7 +431,7 @@ def test_with_pattern_lines_the_window_shows_the_edges_of_the_lines(tmp_path):
     assert not dialog.boxes["Refined centres"].isEnabled() and not dialog.layers["Refined centres"].isVisible()
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
     assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_area_px", "max_area_px",
-                      "min_solidity", "min_contrast", "normal_span"]
+                      "min_solidity", "min_contrast", "inner_from_design", "normal_span"]
     assert dialog.values() == s
 
     dialog.editors["pattern"].setCurrentText("contacts")  # back: contours and centres again
@@ -456,7 +458,8 @@ def test_with_pattern_contours_the_window_shows_the_contours_of_any_pattern(tmp_
     assert dialog.boxes["Refined contours"].text() == "Refined contours" and dialog.layers["Refined contours"].isVisible()
     assert not dialog.boxes["Refined centres"].isEnabled() and not dialog.layers["Refined centres"].isVisible()
     greyed = [name for name, widget in dialog.editors.items() if not widget.isEnabled()]
-    assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_solidity", "min_contrast"]
+    assert greyed == ["median_px", "nlm_h", "tv_weight", "clahe_clip", "clahe_tiles", "min_solidity", "min_contrast",
+                      "inner_from_design"]  # band only (D199)
     assert dialog.values() == s
 
     dialog.editors["equalize"].setCurrentText("adaptive")  # D167: the contours a run finds with it
@@ -534,3 +537,72 @@ def test_apply_keeps_the_settings_for_the_next_run_and_cancel_does_not(tmp_path,
     window.diagnose_contours()
     assert (window.settings().min_area_px, window.settings().edge_blur_px) == (50, 0.5)
     window.close()
+
+
+def open_band_image(tmp_path, monkeypatch, oas: bool = True, settings=None):
+    """The window on a band image of holes and bars (test_release_design_side) whose folder lists its .oas clip
+    (or none); pattern contours, detection band, the inner side from the design on."""
+    from types import SimpleNamespace
+    from affine_ransac.release import contour_dialog
+    from test_release_design_side import CENTRES, FOV, write_clip, write_image
+    image, clip = tmp_path / "CD000000.png", tmp_path / "SA000000.oas"
+    write_image(image, CENTRES[0], seed=0)
+    write_clip(clip, CENTRES[0])
+    record = SimpleNamespace(tile_id="T0", image_path=image, oas_path=clip if oas else None, center_x_nm=0.0,
+                             center_y_nm=0.0, fov_x_nm=FOV, fov_y_nm=FOV)
+    monkeypatch.setattr(contour_dialog, "image_records", lambda folder: [record])
+    style.setup()
+    pg.mkQApp()
+    s = settings or replace(SETTINGS, pattern="contours", detection="band", dark_contacts=True, min_area_px=5,
+                            inner_from_design=True)
+    dialog = ContourDialog(s, str(tmp_path))
+    dialog.auto_box.setChecked(True)
+    dialog.load_image(str(image))
+    settle(dialog)
+    return dialog
+
+
+def test_with_the_inner_side_from_the_design_the_window_places_the_clip_and_keeps_one_side(tmp_path, monkeypatch):
+    """D199: the window finds the image's clip in its folder's list as a run does, keeps the inside of every
+    pattern and says where the clip lies; the contours left out and the clip are layers, off at start."""
+    dialog = open_band_image(tmp_path, monkeypatch)
+    text = dialog.summary.text()
+    assert "background by the design" in text and "Inner side from the design: the clip placed" in text
+    assert "of its outline on the white band; it draws the patterns." in text and "placed wrong" not in text
+    with_side = len(dialog.layers["Refined contours"].getData()[0])
+    for name in ("Left out by the design", "Design clip"):
+        assert dialog.boxes[name].isEnabled() and not dialog.boxes[name].isChecked()
+        assert not dialog.layers[name].isVisible()
+        dialog.boxes[name].setChecked(True)
+        assert dialog.layers[name].isVisible() and len(dialog.layers[name].getData()[0]) > 100
+    entry = dialog.log_box.toPlainText().strip().split("\n\n")[-1]
+    assert "inner side from the design: place the clip, keep the regions it says are inside" in entry
+    assert "regions kept" in entry and "left out as background" in entry
+
+    dialog.editors["inner_from_design"].setChecked(False)  # both sides of every band: more contours
+    settle(dialog)
+    assert len(dialog.layers["Refined contours"].getData()[0]) > with_side
+    assert "Inner side" not in dialog.summary.text() and "background by the design" not in dialog.summary.text()
+    assert not dialog.boxes["Design clip"].isEnabled() and not dialog.layers["Design clip"].isVisible()
+    dialog.editors["inner_from_design"].setChecked(True)
+    dialog.editors["detection"].setCurrentText("otsu")  # band only
+    assert not dialog.editors["inner_from_design"].isEnabled() and not dialog.boxes["Design clip"].isEnabled()
+
+
+def test_without_a_clip_the_window_keeps_both_sides_and_says_why(tmp_path, monkeypatch):
+    dialog = open_band_image(tmp_path, monkeypatch, oas=False)
+    assert dialog.summary.text().endswith(" No design clip (the image has no .oas clip): both sides of every band "
+                                          "kept.")
+    assert dialog.layers["Design clip"].getData()[0] is None  # nothing to draw
+
+
+def test_without_the_folder_s_image_list_the_window_names_the_reason(tmp_path, monkeypatch):
+    from affine_ransac.release import contour_dialog
+    dialog = open_band_image(tmp_path, monkeypatch)
+    def no_reader(folder):
+        raise RuntimeError("no metadata reader")
+    monkeypatch.setattr(contour_dialog, "image_records", no_reader)
+    dialog.clips.clear()
+    dialog.search()
+    settle(dialog)
+    assert "No design clip (the folder's image list could not be read: no metadata reader)" in dialog.summary.text()

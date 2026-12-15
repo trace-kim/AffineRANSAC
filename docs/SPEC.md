@@ -2028,6 +2028,18 @@ Below the image, the cursor shows x, y and the grey level of the displayed pixel
 remembered parameters, and a restart offered when they differ from those of the analysis shown); **Cancel** leaves them.
 Enter in a setting closes nothing (no default button).
 
+**Inner side from the design in the window (D199).** `inner_from_design` is the last of *Detection*, greyed unless
+pattern contours with detection band. With it on, the first search of an image looks up its clip as a run finds it
+(`contour_dialog.image_clip`: the folder's image list from the metadata reader, the image's `.oas`, its one layer with
+shapes, the field from the list; once per image) and `diagnose` keeps the inner side as a run does. Without a clip
+(no image list, the image not in it, no `.oas`, a clip with several layers) both sides are kept and the line in words
+ends with *No design clip (why): both sides of every band kept.* With one it ends with where the clip lies (its shift
+in px, the share of its outline on the white band, whether it draws the patterns or the area around them, a red
+*may be placed wrong* under half), and the regions left out name *background by the design*. Two layers, **off at
+start** and offered only with the setting on: *Left out by the design* (the contours of the regions dropped, dashed
+orange) and *Design clip* (the clip's rings where it was placed, blue). The log entry adds the regions kept, left out
+and only partly covered.
+
 **Its log (D157).** Under the figure (a splitter, to resize or close it), a read-only text box: **every search
 adds an entry, the newest last** (`contour_dialog.log_entry`): the time, the file and its size, the settings that
 decide the time (pattern, detection, refinement, upscale, denoise, background_px, min_area_px); the seconds from the
