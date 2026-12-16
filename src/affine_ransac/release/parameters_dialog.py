@@ -35,9 +35,9 @@ SECTIONS = (("Stitching", ("stitch_method", "overlap_tolerance_nm"), False),
             ("In-image correction", ("in_image_correction",), False),
             ("Registration", ("calibration", "moving_window_um", "moving_step_um", "moving_window_per_stripe"), False),
             ("Contour detection", CONTOUR_DETECTION, True),
-            ("Advanced", ("max_match_nm", "outlier_factor", "min_matched", "design_max_match_nm", "design_search_nm",
-                          "design_tolerance_nm", "corner_margin_nm", "min_match_fraction", "realign", "tile_margin_nm",
-                          "in_image_order", "group_radius_nm", "row_gap_nm"), True))
+            ("Advanced", ("max_match_nm", "coarse_search_px", "outlier_factor", "min_matched", "design_max_match_nm",
+                          "design_search_nm", "design_tolerance_nm", "corner_margin_nm", "min_match_fraction",
+                          "realign", "tile_margin_nm", "in_image_order", "group_radius_nm", "row_gap_nm"), True))
 DRAC = "DRAC: "  # the start of an example's name in the list
 # DRAC's examples (D203): name -> (what it is for, its contour detection parameters that differ from DRAC's defaults).
 # DRAC's defaults are MaskReg's (DEFAULTS) but detection otsu, with what MaskReg adds to them off (example_values).

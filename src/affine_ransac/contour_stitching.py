@@ -6,7 +6,8 @@ position across them, any other shape both ways.
 
 - edge_points(): the contours of one image (features.contours) as edge points in nm, each with the way it faces.
 - mismatch(): for every shift of an image in the search window, how far its edges then lie from a placed
-  neighbour's (one FFT per facing direction).
+  neighbour's (one FFT per facing direction). mismatch_at(): the same at some shifts only, for the search coarse to
+  fine (near_passing: the shifts of the pixel grid near those a coarse grid picks).
 - coarse_fit(), exact_fit(), as_good(): of those shifts, the ones that fit as well as the best one, up to the
   noise: picked on the pixel grid, then compared exactly.
 - lined_up(): a shift made exact, moved only the ways the edges measure.
@@ -33,6 +34,12 @@ MIN_POINTS = 40        # an image is placed against at least this many edge poin
 MIN_SHARE = 0.25       # a shift is tried only if it keeps this share of the most edge points any shift compares
 WELL_MEASURED = 0.1    # lined_up moves a direction only if the edges measure it this well, relative to the best one
 FIT_BATCH = 64         # bound the memory of exact candidate queries (at most 600 points per shift)
+# Coarse to fine: the fine level is used only where its sums at single shifts (mismatch_at) number at most this many
+# per grid cell and facing sector of the whole window's search. Measured on the development PC at 2263 x 794 cells,
+# one cell and sector costs as much as 5 to 11 such sums (10.6 to 17 ns against 1.6 to 2 ns); half the lowest is
+# taken, so the fine level is used where it costs at most about half the whole window's search, and elsewhere the
+# whole window gives the full search's result for little more time.
+FINE_WORK = 2.5
 
 
 @dataclass
@@ -88,6 +95,64 @@ def covered_counts(image: np.ndarray, covered_x: np.ndarray, covered_y: np.ndarr
     return sums[np.ix_(y1, x1)] - sums[np.ix_(y0, x1)] - sums[np.ix_(y1, x0)] + sums[np.ix_(y0, x0)]
 
 
+@dataclass
+class SearchGrid:
+    """mismatch()'s grid for my image against a placed one: my edge points on the part of my image that some shift
+    brings into theirs (shape: h, w cells), theirs on that part grown by the reach each way (high, wide)."""
+    shape: tuple[int, int]
+    rows: np.ndarray            # my points inside that part, and the sector each faces
+    columns: np.ndarray
+    sectors: np.ndarray
+    their_rows: np.ndarray      # their points on the grown grid, the sector each faces and the one beside it
+    their_columns: np.ndarray
+    their_sectors: np.ndarray
+    their_other: np.ndarray
+    covered_x: np.ndarray       # the columns and rows of the grown grid inside their image
+    covered_y: np.ndarray
+
+    @property
+    def grown(self) -> tuple[int, int]:
+        return len(self.covered_y), len(self.covered_x)
+
+    def fft_work(self) -> int:
+        """The grown grid's cells times my facing sectors: what mismatch() transforms, at most."""
+        return self.grown[0] * self.grown[1] * len(np.unique(self.sectors))
+
+    def lookups(self) -> int:
+        """The distinct cells of my points, per facing sector: what mismatch_at() adds up for each shift."""
+        h, w = self.shape
+        return len(np.unique((self.sectors * h + self.rows) * w + self.columns))
+
+
+def search_grid(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int, bin_nm: float
+                ) -> SearchGrid | None:
+    """The grid mismatch() compares two images' edges on, shifts up to `reach` bins each way; None where no shift
+    brings my image into theirs, or they have no edge point. The grid's origin depends on the reach, so the points
+    fall into the same cells only for the same reach."""
+    grown = reach * bin_nm
+    # the part of my image that some shift brings into theirs
+    x0, x1 = max(my_box[0], their_box[0] - grown), min(my_box[1], their_box[1] + grown)
+    y0, y1 = max(my_box[2], their_box[2] - grown), min(my_box[3], their_box[3] + grown)
+    if x1 <= x0 or y1 <= y0 or len(theirs.xy) == 0:
+        return None
+    w, h = int(np.ceil((x1 - x0) / bin_nm)) + 1, int(np.ceil((y1 - y0) / bin_nm)) + 1
+    wide, high = w + 2 * reach, h + 2 * reach  # their grid: that part grown by the reach
+
+    # The points that can fall into a cell first (a cell reaches 1.5 bins beyond the part at most), in their order
+    mine = mine.inside((x0, x1, y0, y1), 2 * bin_nm)
+    theirs = theirs.inside((x0 - grown, x1 + grown, y0 - grown, y1 + grown), 2 * bin_nm)
+    ix, iy = np.round((mine.xy - [x0, y0]) / bin_nm).astype(int).T
+    inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+    jx, jy = np.round((theirs.xy - [x0, y0]) / bin_nm).astype(int).T + reach
+    there = (jx >= 0) & (jx < wide) & (jy >= 0) & (jy < high)
+    their_sector, their_other = facing_sectors(theirs.normals[there])
+    cell_x, cell_y = x0 + (np.arange(wide) - reach) * bin_nm, y0 + (np.arange(high) - reach) * bin_nm
+    return SearchGrid((h, w), iy[inside], ix[inside], facing_sectors(mine.normals[inside])[0],
+                      jy[there], jx[there], their_sector, their_other,
+                      (cell_x >= their_box[0]) & (cell_x <= their_box[1]),
+                      (cell_y >= their_box[2]) & (cell_y <= their_box[3]))
+
+
 def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int, bin_nm: float,
              *, log: StepLog | None = None, gate_px: float = GATE_PX
              ) -> tuple[np.ndarray, np.ndarray]:
@@ -103,45 +168,34 @@ def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int
     The total comes from correlations by facing direction: my points as an image, against the image of the distance
     to their edges (chamfer matching). Compact point runs use row sums; other sectors share an FFT. Every point
     contributes a rectangle to the small search grid for the coverage counts. No point or shift is dropped."""
-    size = 2 * reach + 1
+    return correlated(search_grid(theirs, their_box, mine, my_box, reach, bin_nm), 2 * reach + 1, bin_nm, log=log,
+                      gate_px=gate_px)
+
+
+def correlated(grid: SearchGrid | None, size: int, bin_nm: float, *, log: StepLog | None = None,
+               gate_px: float = GATE_PX) -> tuple[np.ndarray, np.ndarray]:
+    """mismatch() on a grid already made (search_grid); size: 2 reach + 1."""
     total, count = np.zeros((size, size)), np.zeros((size, size))
-    grown = reach * bin_nm
-    # the part of my image that some shift brings into theirs
-    x0, x1 = max(my_box[0], their_box[0] - grown), min(my_box[1], their_box[1] + grown)
-    y0, y1 = max(my_box[2], their_box[2] - grown), min(my_box[3], their_box[3] + grown)
-    if x1 <= x0 or y1 <= y0 or len(theirs.xy) == 0:
+    if grid is None:
         return total, count
-    w, h = int(np.ceil((x1 - x0) / bin_nm)) + 1, int(np.ceil((y1 - y0) / bin_nm)) + 1
-    wide, high = w + 2 * reach, h + 2 * reach  # their grid: that part grown by the reach
+    (h, w), (high, wide) = grid.shape, grid.grown
     if log is not None:  # the grid's size sets the work of every sector's correlation
         log.counts["grid_cells"] = log.counts.get("grid_cells", 0) + high * wide
-
-    ix, iy = np.round((mine.xy - [x0, y0]) / bin_nm).astype(int).T
-    inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
-    if not inside.any():
+    if not len(grid.rows):
         return total, count
     from affine_ransac.contour_grid import capped_cost, compact_runs, correlate_runs, point_coverage
-    ix, iy, my_sector = ix[inside], iy[inside], facing_sectors(mine.normals[inside])[0]
-    jx, jy = np.round((theirs.xy - [x0, y0]) / bin_nm).astype(int).T + reach
-    there = (jx >= 0) & (jx < wide) & (jy >= 0) & (jy < high)
-    jx, jy = jx[there], jy[there]
-    their_sector, their_other = facing_sectors(theirs.normals[there])
+    covered = np.outer(grid.covered_y, grid.covered_x).astype(np.float32)
 
-    cell_x, cell_y = x0 + (np.arange(wide) - reach) * bin_nm, y0 + (np.arange(high) - reach) * bin_nm
-    covered_x = (cell_x >= their_box[0]) & (cell_x <= their_box[1])
-    covered_y = (cell_y >= their_box[2]) & (cell_y <= their_box[3])
-    covered = np.outer(covered_y, covered_x).astype(np.float32)
-
-    count = point_coverage(iy, ix, covered_x, covered_y, size)
+    count = point_coverage(grid.rows, grid.columns, grid.covered_x, grid.covered_y, size)
     # Only valid shifts are needed: no point wraps at these shifts, so padding to the larger image
     # is sufficient. Full linear correlation pads to the SUM of the two image sizes instead.
     shape = tuple(fft.next_fast_len(n, real=True) for n in (high, wide))
     spectrum = None
-    for sector in np.unique(my_sector):
-        facing = (their_sector == sector) | (their_other == sector)
-        cost = capped_cost(jy[facing], jx[facing], (high, wide), bin_nm, gate_px)
+    for sector in np.unique(grid.sectors):
+        facing = (grid.their_sectors == sector) | (grid.their_other == sector)
+        cost = capped_cost(grid.their_rows[facing], grid.their_columns[facing], (high, wide), bin_nm, gate_px)
         cost *= covered
-        rows, columns = iy[my_sector == sector], ix[my_sector == sector]
+        rows, columns = grid.rows[grid.sectors == sector], grid.columns[grid.sectors == sector]
         runs, weights, transposed = compact_runs(rows, columns, (h, w))
         # Bound direct work by the grid area; fragmented contours retain the dense FFT path.
         if len(runs) * size * size <= 4 * high * wide:
@@ -163,7 +217,54 @@ def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int
     return np.maximum(total, 0), count
 
 
-def coarse_fit(total: np.ndarray, count: np.ndarray, bin_nm: float, step_nm: float) -> np.ndarray:
+def mismatch_at(grid: SearchGrid | None, at: np.ndarray, bin_nm: float, *, gate_px: float = GATE_PX
+                ) -> tuple[np.ndarray, np.ndarray]:
+    """mismatch() on its grid (search_grid at the same reach), its total computed at the shifts `at` only (bool,
+    (2 reach + 1)²; 0 elsewhere): the same cost maps summed directly at those shifts, so the same values up to
+    rounding (mismatch() sums float32 FFTs). The count, cheap, over the whole window, as mismatch() gives it."""
+    total, count = np.zeros(at.shape), np.zeros(at.shape)
+    if grid is None or not len(grid.rows):
+        return total, count
+    from affine_ransac.contour_grid import capped_cost, point_coverage, sums_at
+    count = point_coverage(grid.rows, grid.columns, grid.covered_x, grid.covered_y, len(at))
+    at_rows, at_columns = np.nonzero(at)
+    for sector in np.unique(grid.sectors) if len(at_rows) else []:
+        facing = (grid.their_sectors == sector) | (grid.their_other == sector)
+        cost = capped_cost(grid.their_rows[facing], grid.their_columns[facing], grid.grown, bin_nm, gate_px)
+        mine = grid.sectors == sector
+        total[at_rows, at_columns] += sums_at(cost, grid.rows[mine], grid.columns[mine], grid.covered_y,
+                                              grid.covered_x, at_rows, at_columns)
+    return total, count
+
+
+@dataclass
+class FineSurface:
+    """mismatch() of an image against a placed one on the pixel grid, for the search coarse to fine: its total at
+    the shifts computed so far (NaN at the others), its count everywhere, and what computing it costs."""
+    total: np.ndarray
+    count: np.ndarray
+    lookups: int   # SearchGrid.lookups(): the sums each further shift costs
+    fft_work: int  # SearchGrid.fft_work(): what mismatch() over the whole window costs instead
+
+    @classmethod
+    def of(cls, grid: SearchGrid | None, size: int, bin_nm: float) -> "FineSurface":
+        nothing = np.zeros((size, size), bool)
+        return cls(np.full((size, size), np.nan), mismatch_at(grid, nothing, bin_nm)[1],
+                   0 if grid is None else grid.lookups(), 0 if grid is None else grid.fft_work())
+
+
+def near_passing(passing: np.ndarray, factor: int, reach: int) -> np.ndarray:
+    """The shifts of the pixel grid, up to `reach` pixels each way, whose nearest shift on a coarse grid of bins
+    `factor` pixels wide passes there (passing: a coarse_fit() on that grid) or lies beside one that passes (its 8
+    neighbours): a bool array (2 reach + 1)²."""
+    beside = ndimage.binary_dilation(passing, structure=np.ones((3, 3), bool))
+    coarse_reach = (len(passing) - 1) // 2
+    nearest = np.clip(np.rint(np.arange(-reach, reach + 1) / factor).astype(int) + coarse_reach, 0, 2 * coarse_reach)
+    return beside[np.ix_(nearest, nearest)]
+
+
+def coarse_fit(total: np.ndarray, count: np.ndarray, bin_nm: float, step_nm: float,
+               within: np.ndarray | None = None, allowance: float = 0.0) -> np.ndarray:
     """Of the shifts of mismatch() (total, count summed over the placed neighbours), those whose edges fit as well as
     the best one's on the search grid: a bool array of their shape.
 
@@ -171,21 +272,26 @@ def coarse_fit(total: np.ndarray, count: np.ndarray, bin_nm: float, step_nm: flo
     as the best if their mean squared distances differ by less than three times the spread of that difference
     (as_good; n: its edge points counted as independent, one per SHARED_NOISE_PX pixels of edge; the rounding to
     bins, bin²/12, added to both). The grid is a pixel wide, so this test is blind to what is smaller: it only
-    picks the shifts that exact_fit then compares."""
+    picks the shifts that exact_fit then compares.
+    within: the only shifts whose total was computed (mismatch_at); the others are not tried. The most any shift
+    keeps is still taken over the whole count. allowance: as_good's, nm²."""
     valid = count >= max(MIN_POINTS, MIN_SHARE * count.max())
+    if within is not None:
+        valid &= within
     if not valid.any():
         return valid
     mean = np.where(valid, total / np.maximum(count, 1), np.inf) + bin_nm ** 2 / 12
     independent = np.maximum(count * step_nm / (SHARED_NOISE_PX * bin_nm), 1)
-    return valid & as_good(mean, independent)
+    return valid & as_good(mean, independent, allowance)
 
 
-def as_good(mean_squared: np.ndarray, n: np.ndarray) -> np.ndarray:
+def as_good(mean_squared: np.ndarray, n: np.ndarray, allowance: float = 0.0) -> np.ndarray:
     """Which fits are as good as the best one, up to their noise: the log of the ratio of their mean squared
-    distances within three times its spread (2 / n for each, n its independent points)."""
+    distances within three times its spread (2 / n for each, n its independent points). allowance (nm²): taken off
+    each fit's mean square before it is compared with the best's (what a coarse grid's rounding of the shift may add)."""
     best = np.unravel_index(np.argmin(mean_squared), mean_squared.shape)
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.log(mean_squared / mean_squared[best])
+        ratio = np.log((mean_squared - allowance) / mean_squared[best])
     return np.nan_to_num(ratio, nan=0.0) < 3 * np.sqrt(2 / n[best] + 2 / n)
 
 
@@ -347,8 +453,8 @@ class ContourChoice:
 
 
 def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.ndarray, search_nm: float,
-                       bin_nm: float, progress=lambda placed, total: None, *, log: StepLog | None = None
-                       ) -> tuple[np.ndarray, list[ContourChoice]]:
+                       bin_nm: float, progress=lambda placed, total: None, *, log: StepLog | None = None,
+                       coarse_px: int = 1) -> tuple[np.ndarray, list[ContourChoice]]:
     """(n_tiles, 2) corrections that place the images one at a time by their contours, and how each was placed.
 
     edges: per tile, its edge points in mask nm at the stage position; centers, fovs: (n_tiles, 2), nm; search_nm:
@@ -364,12 +470,19 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
     pipeline.placed_image_by_image); either way the one sharing the most edge points with the placed ones goes
     first. An image never placed (no placed neighbour with MIN_POINTS edge points to compare) gets NaN.
     progress(placed, total) is called after every image placed. log optionally records the work and time of each
-    stitching phase; it does not change placement."""
+    stitching phase; it does not change placement.
+    coarse_px > 1: the search coarse to fine (D213). The window is searched first on a grid coarse_px pixels apart,
+    then on the pixel grid only near the shifts that fit as well as the best there (near_passing, mismatch_at), the
+    rest as above. The result is the full search's wherever every shift that search would pick lies near one the
+    coarse grid picks. Where that would cost more than searching the whole window (FINE_WORK; a pattern repeating
+    many times within it), the whole window is searched for that choice."""
     n = len(edges)
     corrections, choices = np.full((n, 2), np.nan), []
     if n == 0:
         return corrections, choices
     reach, gate = int(np.ceil(search_nm / bin_nm)), GATE_PX * bin_nm
+    coarse_bin = coarse_px * bin_nm
+    coarse_reach = int(np.ceil(search_nm / coarse_bin))
     boxes = [tile_box(c, f) for c, f in zip(centers, fovs)]
     neighbours, shared = [[] for _ in range(n)], {}
     with timed(log, "find overlaps and count shared edges"):
@@ -382,7 +495,11 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         log.counts.update(images=n, overlaps=len(shared) // 2, edge_points=sum(len(e.xy) for e in edges),
                           search_shifts=(2 * reach + 1) ** 2, surfaces=0, choices=0, exact_shifts=0,
                           run_sum_sectors=0, fft_sectors=0, refinements=0)
+        if coarse_px > 1:
+            log.counts.update(coarse_search_shifts=(2 * coarse_reach + 1) ** 2, coarse_grid_cells=0, fine_shifts=0,
+                              full_window_searches=0)
     surfaces = {}  # (k, o): mismatch of tile k against the placed tile o
+    coarse_surfaces, fine_surfaces = {}, {}  # the same coarse to fine (coarse_px > 1): coarse grid; FineSurface
     options = {}   # tile -> (its placed neighbours when its choice was found, the choice or None)
     gain = np.zeros(n)  # edge points each tile shares with the placed tiles
     placed_edges, placed_boxes = {}, {}
@@ -395,6 +512,8 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         for o in neighbours[k]:
             gain[o] += shared[k, o]
             surfaces.pop((k, o), None)  # a placed tile is never a candidate again
+            coarse_surfaces.pop((k, o), None)
+            fine_surfaces.pop((k, o), None)
         for o in [k] + neighbours[k]:
             if all(np.isfinite(corrections[j, 0]) for j in neighbours[o]):
                 placed_edges.pop(o, None)
@@ -410,16 +529,70 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
                               edges[k].step_nm)
             return theirs, mine, their_boxes, facing_tree(theirs, gate)
 
-    def choice(k, placed) -> ContourChoice | None:
+    def whole_window(k, placed, grids=None):
+        """The placed neighbours' mismatch() summed, every shift of the window (kept until k is placed); grids: those
+        already made, by neighbour."""
         total, count = 0.0, 0.0
+        for o in placed:
+            if (k, o) not in surfaces:
+                grid = grids[o] if grids and o in grids else search_grid(placed_edges[o], placed_boxes[o], edges[k],
+                                                                         boxes[k], reach, bin_nm)
+                surfaces[k, o] = correlated(grid, 2 * reach + 1, bin_nm, log=log)
+                if log is not None:
+                    log.counts["surfaces"] += 1
+            total, count = total + surfaces[k, o][0], count + surfaces[k, o][1]
+        return total, count
+
+    def near_best(k, placed) -> np.ndarray:
+        """The coarse level: the shifts of the pixel grid near those that fit as well as the best on the coarse grid
+        (its surfaces kept until k is placed). The coarse grid rounds every position by up to half a bin each way,
+        which adds up to bin²/2 to its mean square and differs from one copy of a repeating pattern to the next:
+        that much is allowed, so that no copy the pixel grid would pass is left out for its rounding."""
+        total, count = 0.0, 0.0
+        for o in placed:
+            if (k, o) not in coarse_surfaces:
+                work = StepLog()
+                coarse_surfaces[k, o] = mismatch(placed_edges[o], placed_boxes[o], edges[k], boxes[k], coarse_reach,
+                                                 coarse_bin, log=work)
+                if log is not None:
+                    log.counts["coarse_grid_cells"] += work.counts.get("grid_cells", 0)
+            total, count = total + coarse_surfaces[k, o][0], count + coarse_surfaces[k, o][1]
+        passing = coarse_fit(total, count, coarse_bin, edges[k].step_nm, allowance=coarse_bin ** 2 / 2)
+        return near_passing(passing, coarse_px, reach)
+
+    def searched(k, placed):
+        """The placed neighbours' (total, count) summed, and the shifts the total was computed at (None: all)."""
+        if coarse_px == 1:
+            return (*whole_window(k, placed), None)
+        at = near_best(k, placed)
+        grids = {}  # built now, used again below; not kept (their points take more memory than the surfaces)
+        for o in placed:
+            if (k, o) not in fine_surfaces:
+                grids[o] = search_grid(placed_edges[o], placed_boxes[o], edges[k], boxes[k], reach, bin_nm)
+                fine_surfaces[k, o] = FineSurface.of(grids[o], len(at), bin_nm)
+        todo = {o: at & np.isnan(fine_surfaces[k, o].total) for o in placed}  # shifts not computed before
+        fine = sum(int(todo[o].sum()) * fine_surfaces[k, o].lookups for o in placed)
+        whole = sum(fine_surfaces[k, o].fft_work for o in placed if (k, o) not in surfaces)
+        if fine > FINE_WORK * whole:  # cheaper to search the whole window, as with coarse_px 1
+            if log is not None:
+                log.counts["full_window_searches"] += 1
+            return (*whole_window(k, placed, grids), None)
+        total, count = 0.0, 0.0
+        for o in placed:
+            surface = fine_surfaces[k, o]
+            if todo[o].any():
+                if o not in grids:
+                    grids[o] = search_grid(placed_edges[o], placed_boxes[o], edges[k], boxes[k], reach, bin_nm)
+                surface.total[todo[o]] = mismatch_at(grids[o], todo[o], bin_nm)[0][todo[o]]
+                if log is not None:
+                    log.counts["fine_shifts"] += int(todo[o].sum())
+            total, count = total + np.where(at, surface.total, 0.0), count + surface.count
+        return total, count, at
+
+    def choice(k, placed) -> ContourChoice | None:
         with timed(log, "grid search against placed neighbours"):
-            for o in placed:
-                if (k, o) not in surfaces:
-                    surfaces[k, o] = mismatch(placed_edges[o], placed_boxes[o], edges[k], boxes[k], reach, bin_nm, log=log)
-                    if log is not None:
-                        log.counts["surfaces"] += 1
-                total, count = total + surfaces[k, o][0], count + surfaces[k, o][1]
-            coarse = coarse_fit(total, count, bin_nm, edges[k].step_nm)
+            total, count, within = searched(k, placed)
+            coarse = coarse_fit(total, count, bin_nm, edges[k].step_nm, within)
         if log is not None:
             log.counts["choices"] += 1
         if not coarse.any():

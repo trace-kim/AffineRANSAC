@@ -1122,6 +1122,46 @@ scalar scores, including empty samples, straight/slanted/rough edges and mask-sc
 establish the computation, not real-image stitching quality or a measured speedup on the remote PC. The later
 requested comparison with TV denoising and 4× upscaling, including timings and output checks, is recorded in
 `docs/notes/2026-11-17-contour-tv4-comparison.md`; the earlier estimate omitting preprocessing remains withdrawn.
+`mismatch` builds its grid with `search_grid` (`SearchGrid`: the points kept within two bins of the part searched
+first, then rounded as before; the same cells), and `correlated` correlates on it.
+
+**Coarse to fine (D213; MaskReg `coarse_search_px`, 1 = off, by default).** The images' stitching only; the design
+clips' stitching and `best_offset` search every pixel. With f = `coarse_search_px` > 1, each choice searches the
+window in two levels, then goes on as above:
+1. *Coarse* (`near_best`): per placed neighbour, `mismatch` with the bin f · pixel and the reach
+   ⌈`max_match_nm` / (f · pixel)⌉, the gate `GATE_PX` coarse bins, kept per (image, neighbour) as the pixel
+   surfaces are and dropped when the image is placed. Summed over the neighbours, `coarse_fit` at the coarse bin,
+   each shift's mean square lowered by bin²/2 before it is compared with the best's (`as_good`'s `allowance`): the
+   most the coarse grid's rounding of a shift, half a bin each way, adds across an edge. Each copy of a repeating
+   pattern is rounded differently there; without the allowance a copy the pixel grid passes could be left out.
+2. *Candidates* (`near_passing`): the pixel shifts whose nearest coarse shift passes or lies beside one that does
+   (its 8 neighbours), within the window.
+3. *Fine:* on `mismatch`'s own grid (`search_grid` at the full reach: the same origin, so the same cells), the count
+   over the whole window and the total at the candidates only (`mismatch_at`: the same cost maps summed directly in
+   float64; `mismatch` sums float32 FFTs, so equal up to that rounding). Kept per pair (`FineSurface`, NaN where not
+   summed yet), so a shift is summed once while the image waits. `coarse_fit` tries the candidates only (`within`),
+   the most points any shift keeps still taken over the whole count; `exact_fits` and the rest unchanged.
+4. *Fallback:* where the sums still to do (candidates × `SearchGrid.lookups`, the distinct cells of the image's
+   points per facing sector) exceed `FINE_WORK` (2.5) × the grid cells × facing sectors of the neighbours whose
+   whole-window surface is not computed yet, that choice searches the whole window as with f = 1. On the development
+   PC at 2263 × 794 cells one cell and sector of the whole search costs 5 to 11 such sums: half the lowest is taken,
+   so the fine level runs where it costs at most about half, and elsewhere the full search's own result is taken.
+
+The result is the full search's wherever every shift the full search's `coarse_fit` passes is among the candidates:
+the totals there are its own up to rounding, so `exact_fits`, the nearest shift and `lined_up` give the same
+correction. Synthetic (`tests/test_contour_stitching.py`): jittered holes, shifts half a coarse bin off, 150 nm in a
+160 nm window, a repeating array (with and without the fallback), straight lines, an image without shared edges:
+identical corrections and choices. A shift the full search passes was missed only in choices where nothing in the
+window lines up (best mean square near the gate's square); there both searches pass many equally bad shifts and the
+exact comparison decides. On a pattern repeating within the window, or straight lines (a run of shifts along them),
+most choices fall back, and the coarse level is time spent for nothing. Logged: `coarse_search_shifts`,
+`coarse_grid_cells`, `fine_shifts` (totals summed at the fine level, a shift against one neighbour each) and
+`full_window_searches` on *Contour stitching work*, where `grid_cells` and `surfaces` count the whole-window searches
+only; and the line "Stitching by contours searched the ±… nm window on a f-pixel grid first, then pixel by pixel near
+the best positions: … shifts compared on the pixel grid …, … searches over the full window". On every run, f = 1
+too: "Placement fingerprint: …", the first 8 hex digits of the sha1 of the corrections rounded to 0.01 nm (NaN for an
+image not placed): two runs with the same fingerprint placed every image the same to 0.01 nm (a correction on a
+rounding boundary can make them differ, rarely). `coarse_search_px` is checked ≥ 1 by the release.
 
 So one rule covers the cases: **shapes** fix one position both ways; **straight lines** fix it across them, and
 along them the image stays at its stage position, for lack of anything else (§13 question 14), unless the **edge

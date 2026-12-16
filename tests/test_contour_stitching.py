@@ -17,12 +17,12 @@ PITCH = 60.0   # nm
 NOISE = 0.3    # nm, per edge point
 
 
-def vertical_lines(rng, roughness_nm: float = 0.0) -> list[tuple[np.ndarray, np.ndarray]]:
+def vertical_lines(rng, roughness_nm: float = 0.0, extent: float = 600.0) -> list[tuple[np.ndarray, np.ndarray]]:
     """The edges of vertical lines PITCH apart, half a pitch wide, as (points, normals) per edge, a point every
-    pixel along y; roughness_nm: each edge's own smooth wiggle (rms)."""
-    y = np.arange(-600.0, 600.0, PIXEL)
+    pixel along y, within `extent` nm each way; roughness_nm: each edge's own smooth wiggle (rms)."""
+    y = np.arange(-extent, extent, PIXEL)
     edges = []
-    for centre in np.arange(-600.0, 600.0, PITCH):
+    for centre in np.arange(-extent, extent, PITCH):
         for side in (-1.0, 1.0):
             wiggle = np.zeros_like(y)
             if roughness_nm:
@@ -43,13 +43,13 @@ def circles(rng) -> list[tuple[np.ndarray, np.ndarray]]:
     return edges
 
 
-def seen(edges, center, error, rng) -> EdgePoints:
+def seen(edges, center, error, rng, fov: float = FOV, noise: float = NOISE) -> EdgePoints:
     """What an image at `center` (stage position), really lying at center + error, reports of the edges: their
     points inside its field, with noise across the edge, in mask nm at the stage position."""
     xy, normals = np.concatenate([e[0] for e in edges]), np.concatenate([e[1] for e in edges])
-    inside = (np.abs(xy - (np.asarray(center) + error)) < FOV / 2 - PIXEL).all(axis=1)
+    inside = (np.abs(xy - (np.asarray(center) + error)) < fov / 2 - PIXEL).all(axis=1)
     xy, normals = xy[inside], normals[inside]
-    return EdgePoints(xy - error + rng.normal(0, NOISE, (len(xy), 1)) * normals, normals, PIXEL)
+    return EdgePoints(xy - error + rng.normal(0, noise, (len(xy), 1)) * normals, normals, PIXEL)
 
 
 def column(edges, errors, rng):
@@ -305,3 +305,145 @@ def test_failed_lazy_refinement_defers_the_tile_until_it_has_another_neighbour(m
     np.testing.assert_allclose(corrections, 0, atol=1e-10)
     assert [c.tile for c in choices] == [2, 1]
     assert log.counts["refinements"] == 3  # first tile fails, other placed, first succeeds against both
+
+
+# The search coarse to fine (coarse_px > 1, D213): it must place every image as the search of every pixel shift does.
+WIDE_FOV = 1000.0  # nm: images of 500 px, a 160 nm window (80 px each way)
+WINDOW = 160.0
+
+
+def holes(rng, pitch: float, jitter: float, radius: float = 18.0, extent: float = 1800.0):
+    """The edges of round holes on a square array `pitch` nm apart, each moved at random by up to `jitter` nm each
+    way: with a jitter no shift repeats them, without one they repeat every pitch. A point every half pixel."""
+    angle = np.arange(0, 2 * np.pi, PIXEL / 2 / radius)
+    normal = np.column_stack([np.cos(angle), np.sin(angle)])
+    centres = np.stack(np.meshgrid(*[np.arange(-extent, extent, pitch)] * 2), axis=-1).reshape(-1, 2)
+    return [(c + radius * normal, normal) for c in centres + rng.uniform(-jitter, jitter, centres.shape)]
+
+
+def wide_mosaic(outline, errors, rng, columns: int, noise: float = 0.4):
+    """Images of WIDE_FOV in rows of `columns`, overlapping by 40 % of the field, with these stage errors."""
+    step = 0.6 * WIDE_FOV
+    centers = np.array([[k % columns * step, k // columns * step] for k in range(len(errors))])
+    edges = [seen(outline, c, e, rng, WIDE_FOV, noise) for c, e in zip(centers, np.asarray(errors, float))]
+    return edges, centers, np.full(centers.shape, WIDE_FOV)
+
+
+def both_searches(edges, centers, fovs, coarse_px: int = 4):
+    """The placement by the search of every pixel shift and coarse to fine: (corrections, choices, log) of each."""
+    found = []
+    for factor in (1, coarse_px):
+        log = StepLog()
+        found.append((*placed_by_contours(edges, centers, fovs, WINDOW, PIXEL, log=log, coarse_px=factor), log))
+    return found
+
+
+def assert_same_placement(full, coarse):
+    """The same corrections bit for bit and the same choices, from the same shifts compared exactly."""
+    assert np.array_equal(full[0], coarse[0], equal_nan=True)
+    assert [(c.tile, c.correction.tolist(), c.pairs, c.rms_nm, c.positions, c.directions) for c in full[1]] == [
+        (c.tile, c.correction.tolist(), c.pairs, c.rms_nm, c.positions, c.directions) for c in coarse[1]]
+    assert full[2].counts["exact_shifts"] == coarse[2].counts["exact_shifts"]
+
+
+@pytest.mark.parametrize("noise", [0.3, 0.5])
+def test_coarse_to_fine_places_shapes_as_the_full_search_with_a_fraction_of_its_grid(noise):
+    rng = np.random.default_rng(90)
+    errors = rng.uniform(-50, 50, (9, 2))
+    errors[4] = [100.0, -100.0]  # every neighbour within 150 nm of it, inside the window
+    full, coarse = both_searches(*wide_mosaic(holes(rng, 80.0, 15.0), errors, rng, 3, noise))
+    assert_same_placement(full, coarse)
+    assert not np.isnan(full[0]).any()
+    work = coarse[2].counts
+    assert work["coarse_grid_cells"] + work.get("grid_cells", 0) < full[2].counts["grid_cells"] / 4
+    assert work["coarse_search_shifts"] == (2 * 20 + 1) ** 2 and work["fine_shifts"] > 0  # 160 nm in 8 nm bins
+    assert "coarse_grid_cells" not in full[2].counts  # the log of the full search is as it was
+
+
+def test_coarse_to_fine_finds_shifts_half_a_coarse_bin_off_its_grid():
+    """Each image's neighbours lie a whole number of coarse bins and a half from it, both ways: on the coarse grid
+    the true shift falls between four shifts, the worst rounding."""
+    rng = np.random.default_rng(91)
+    coarse_bin = 4 * PIXEL
+    half_off = (rng.integers(-6, 6, (9, 2)) + 0.5) * coarse_bin
+    errors = np.where((np.arange(9) % 2 == 1)[:, None], half_off, 0.0)  # side neighbours of different parity
+    edges, centers, fovs = wide_mosaic(holes(rng, 80.0, 15.0), errors, rng, 3)
+    full, coarse = both_searches(edges, centers, fovs)
+    assert_same_placement(full, coarse)
+    moved, stayed = relative(*coarse[:2])
+    assert np.abs(moved - (errors - errors[stayed])).max() < 0.5
+
+
+def test_coarse_to_fine_finds_a_shift_near_the_edge_of_the_window():
+    rng = np.random.default_rng(92)
+    errors = [[0.0, 0.0], [150.0, -150.0]]  # 150 nm both ways in a 160 nm window
+    edges, centers, fovs = wide_mosaic(holes(rng, 80.0, 15.0), errors, rng, 1)
+    full, coarse = both_searches(edges, centers, fovs)
+    assert_same_placement(full, coarse)
+    moved, stayed = relative(*coarse[:2])
+    assert np.abs(moved - (np.array(errors) - errors[stayed])).max() < 0.5
+
+
+@pytest.mark.parametrize("fine_work", [0.0, np.inf, stitching.FINE_WORK])
+def test_coarse_to_fine_on_a_repeating_pattern_takes_the_same_copy(monkeypatch, fine_work):
+    """Holes repeating every 70 nm in a 160 nm window: every copy within reach fits. Searched over the whole window
+    (fine_work 0) or only near what the coarse grid picks (inf, the coarse grid rounding each copy differently),
+    the same copy is taken and the same number of positions is said to fit; each search of the whole window is
+    counted."""
+    monkeypatch.setattr(stitching, "FINE_WORK", fine_work)
+    rng = np.random.default_rng(93)
+    edges, centers, fovs = wide_mosaic(holes(rng, 70.0, 0.0), rng.uniform(-20, 20, (4, 2)), rng, 2)
+    full, coarse = both_searches(edges, centers, fovs)
+    assert_same_placement(full, coarse)
+    assert any(c.positions > 1 for c in coarse[1])
+    searches = coarse[2].counts["full_window_searches"]
+    if fine_work == 0:
+        assert searches == coarse[2].counts["choices"] and coarse[2].counts["fine_shifts"] == 0
+    elif fine_work == np.inf:
+        assert searches == 0 and "grid_cells" not in coarse[2].counts  # no whole window searched
+    assert (coarse[2].counts.get("grid_cells", 0) > 0) == (searches > 0)
+
+
+def test_coarse_to_fine_places_straight_lines_across_them_as_the_full_search():
+    rng = np.random.default_rng(94)
+    errors = rng.uniform(-20, 20, (3, 2))
+    edges, centers, fovs = wide_mosaic(vertical_lines(rng, extent=2000.0), errors, rng, 1)
+    full, coarse = both_searches(edges, centers, fovs)
+    assert_same_placement(full, coarse)
+    assert all(c.directions == 1 for c in coarse[1]) and len(coarse[1]) == 2
+
+
+def test_coarse_to_fine_leaves_an_image_without_shared_edges_unplaced():
+    rng = np.random.default_rng(95)
+    edges, centers, fovs = wide_mosaic(holes(rng, 80.0, 15.0), np.zeros((3, 2)), rng, 1)
+    edges[2] = EdgePoints(np.empty((0, 2)), np.empty((0, 2)), PIXEL)
+    full, coarse = both_searches(edges, centers, fovs)
+    assert_same_placement(full, coarse)
+    assert np.isnan(coarse[0][2]).all() and not np.isnan(coarse[0][:2]).any()
+
+
+@pytest.mark.parametrize("reach,bin_nm", [(0, 1.0), (3, 1.7), (5, 0.8)])
+def test_mismatch_at_some_shifts_equals_the_full_mismatch_there(reach, bin_nm):
+    rng = np.random.default_rng(96)
+    normals = np.column_stack([np.cos(np.arange(8) * np.pi / 4), np.sin(np.arange(8) * np.pi / 4)])
+    mine = EdgePoints(rng.uniform(-8, 8, (40, 2)), normals[np.arange(40) % 8], bin_nm)
+    theirs = EdgePoints(rng.uniform(-5, 9, (25, 2)), normals[np.arange(25) % 3], bin_nm)
+    my_box, their_box = (-8.1, 8.3, -8.2, 8.4), (-4.7, 9.1, -4.6, 9.2)
+    total, count = mismatch(theirs, their_box, mine, my_box, reach, bin_nm)
+    at = rng.random(total.shape) < 0.4
+    found, found_count = stitching.mismatch_at(stitching.search_grid(theirs, their_box, mine, my_box, reach, bin_nm),
+                                               at, bin_nm)
+    np.testing.assert_array_equal(found_count, count)  # the whole window's, wherever the totals are computed
+    np.testing.assert_allclose(found[at], total[at], rtol=2e-6, atol=2e-4)
+    assert not found[~at].any()
+
+
+def test_the_pixel_shifts_near_the_coarse_ones_that_pass():
+    passing = np.zeros((5, 5), bool)  # a coarse grid of 4-pixel bins, reach 2 bins
+    passing[2, 4] = True              # passes at (8, 0) px: x = +2 bins, y = 0
+    near = stitching.near_passing(passing, 4, 8)  # 17 x 17 pixel shifts, -8 .. 8 px
+    rows, columns = np.nonzero(near)
+    # nearest bin +1 or +2 (it or its neighbour; +3 is beyond the grid): x from 3 to 8 px (2 px lies halfway to bin 0
+    # and rounds to it); nearest bin -1 .. 1: y from -5 to 5 px (+-6 px lie halfway and round to +-2)
+    assert (columns.min() - 8, columns.max() - 8, rows.min() - 8, rows.max() - 8) == (3, 8, -5, 5)
+    assert near.sum() == 6 * 11

@@ -88,3 +88,22 @@ def correlate_runs(cost: np.ndarray, runs: np.ndarray, weights: np.ndarray, size
     sums = np.zeros((cost.shape[0], cost.shape[1] + 1))
     np.cumsum(cost, axis=1, dtype=float, out=sums[:, 1:])
     return _correlate_runs(sums, runs, weights, size)
+
+
+@numba.njit(cache=True, nogil=True)
+def _sums_at(cost, rows, columns, weights, covered_y, covered_x, at_rows, at_columns):
+    found = np.zeros(len(at_rows))
+    for p in range(len(rows)):
+        for s in range(len(at_rows)):
+            row, column = rows[p] + at_rows[s], columns[p] + at_columns[s]
+            if covered_y[row] and covered_x[column]:
+                found[s] += cost[row, column] * weights[p]
+    return found
+
+
+def sums_at(cost, rows, columns, covered_y, covered_x, at_rows, at_columns) -> np.ndarray:
+    """The correlation of the points with cost, counted only on the covered cells, at these shifts only (float64
+    accumulation; duplicate points count): what the full correlation gives there, up to its rounding."""
+    flat, weights = np.unique(rows * cost.shape[1] + columns, return_counts=True)
+    return _sums_at(cost, flat // cost.shape[1], flat % cost.shape[1], weights.astype(float), covered_y, covered_x,
+                    at_rows, at_columns)

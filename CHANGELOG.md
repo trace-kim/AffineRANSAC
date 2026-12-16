@@ -138,6 +138,12 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
 - Pattern contours: `max_edge_noise_px` is **0.35 px by default** (was 0, off). Parameters you used before keep their
   value; type 0.35 once if yours shows 0. Runs saved before the setting existed still read as off, and the `DRAC: …`
   examples set 0 (D212).
+- Pattern contours, **coarse-to-fine stitching** (`coarse_search_px` in *Analysis → Parameters*, *Advanced*; 1, off,
+  by default): the images' `max_match_nm` window is searched first on a grid that many pixels apart, then pixel by
+  pixel only near the positions that fit best there. Faster on a wide window; it could, rarely, place an image
+  differently. Where a pattern repeats within the window it searches the whole window instead and is then slower
+  than off; the log says how often. Every pattern-contours run now logs a *Placement fingerprint*: the same in two
+  runs means every image was placed the same to 0.01 nm. Saved runs are not affected (D213).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

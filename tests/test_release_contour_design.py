@@ -78,6 +78,21 @@ def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_
     assert np.allclose(nominal_offsets(result), SHIFT, atol=0.6)
 
 
+def test_the_images_stitched_coarse_to_fine_are_placed_as_by_every_pixel_and_the_log_says_how(tmp_path):
+    records = write_folder(tmp_path)
+    _, full = run(tmp_path, records)
+    _, coarse = run(tmp_path, records, replace(ON_DESIGN, coarse_search_px=4))
+    fingerprint = re.compile(r"Placement fingerprint: ([0-9a-f]{8})")
+    assert fingerprint.search(full).group(1) == fingerprint.search(coarse).group(1)
+    assert re.search(r"Stitching by contours searched the ±\S+ nm window on a 4-pixel grid first, then pixel by pixel "
+                     r"near the best positions: \d+ shifts compared on the pixel grid \(each against one placed "
+                     r"neighbour\), \d+ searches over the full window \(a pattern repeating within it\)", coarse)
+    assert "coarse_grid_cells=" in coarse and "searched the ±" not in full and "coarse_grid_cells" not in full
+    assert coarse.count("coarse_grid_cells") == 1  # the design clips' stitching searches every pixel, as before
+    with pytest.raises(ValueError, match="coarse_search_px must be >= 1"):
+        analyse_folder(tmp_path, "images", replace(ON_DESIGN, coarse_search_px=0), records)
+
+
 def nominal_offsets(result) -> np.ndarray:
     """Every image's offset SEM − design without the two stitchings' corrections: the pattern's shift on the mask
     (within 0.6 nm: T1 sees y on two holes and the rounded end of a bar alone, whose design end is square; the offset

@@ -39,6 +39,7 @@ stitched in measurement order, the slipped-pair check and the guide start from t
 from the stage positions again.
 """
 
+import hashlib
 import re
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -112,7 +113,8 @@ PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
                                                                         "edges_before_denoise", "max_edge_noise_px",
                                                                         "smooth_window", "design_search_nm",
                                                                         "design_tolerance_nm", "corner_margin_nm",
-                                                                        "min_match_fraction", "realign"]}
+                                                                        "min_match_fraction", "realign",
+                                                                        "coarse_search_px"]}
 LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: by far the longest step)
 DESIGN_SHARE = 0.9  # pattern contours: where the progress bar stands when the design is placed on the contours
 CALIBRATION_SHARE = 0.97  # pattern contours: and when the calibration starts
@@ -249,6 +251,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     check_settings(s, kind)
     if s.calibration not in CALIBRATIONS:  # a release setting (D195), so not among those check_settings checks
         raise ValueError(f"Invalid settings: calibration must be one of {CALIBRATIONS} (is {s.calibration!r})")
+    if kind == "images" and s.coarse_search_px < 1:  # a release setting too (D213)
+        raise ValueError(f"Invalid settings: coarse_search_px must be >= 1 (1: off) (is {s.coarse_search_px})")
     if kind == "images" and s.pattern == "lines":  # only the contour diagnosis finds them (D153)
         raise ValueError("Lines can only be tried in the contour diagnosis window. Choose horizontal L/S, "
                          "contours or contacts to run.")
@@ -559,7 +563,8 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
                        pool: ProcessPoolExecutor | None = None, store=None) -> ReleaseResult | AnalysisFailed:
     """The run of an image folder with pattern contours (D156): every image's contours of any pattern (worker
     processes, as the tiles of a contact run), the images placed by them one at a time
-    (contour_stitching.placed_by_contours; search up to max_match_nm from the stage position, on the pixel grid),
+    (contour_stitching.placed_by_contours; search up to max_match_nm from the stage position, on the pixel grid, or
+    coarse to fine with coarse_search_px > 1, D213; the placement's fingerprint logged either way),
     and how far the edges of every overlap then lie apart (overlap_distances), then each image's design placed on its
     contours and every design outline measured (placed_on_design, D207, D208), the whole outlines measured both ways
     merged as a contact run merges its contacts and calibrated as they are (outline_observations, calibrated, D209),
@@ -675,8 +680,16 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     corrections, choices = placed_by_contours(
         edges, centers, sizes, s.max_match_nm, pixel_nm,
         lambda placed, total: progress(LOAD_SHARE + (DESIGN_SHARE - LOAD_SHARE) * placed / total,
-                                       f"Placing image {placed} of {total} by its contours"), log=timing)
+                                       f"Placing image {placed} of {total} by its contours"), log=timing,
+        coarse_px=s.coarse_search_px)
     record(contour_stitching_text(choices, corrections, tile_ids, s.max_match_nm, time.perf_counter() - start))
+    if s.coarse_search_px > 1:
+        record(f"Stitching by contours searched the ±{s.max_match_nm:g} nm window on a {s.coarse_search_px}-pixel "
+               f"grid first, then pixel by pixel near the best positions: {timing.counts['fine_shifts']} shifts "
+               f"compared on the pixel grid (each against one placed neighbour), "
+               f"{timing.counts['full_window_searches']} searches over the full window (a pattern repeating within "
+               f"it)")
+    record(f"Placement fingerprint: {placement_fingerprint(corrections)}")
     with timed(timing, "check overlaps after placement"):
         distances = overlap_distances(edges, centers, sizes, corrections, pixel_nm)
     record(overlap_distance_text(distances, tile_ids))
@@ -1012,6 +1025,13 @@ def contour_stitching_text(choices: list, corrections: np.ndarray, tile_ids: lis
         text += (f"\n!! {len(unplaced)} image(s) NOT PLACED (too few edges shared with a placed neighbour): "
                  f"{unplaced[:20]}{' ...' if len(unplaced) > 20 else ''}")
     return text
+
+
+def placement_fingerprint(corrections: np.ndarray) -> str:
+    """8 hex digits that two placements share when they place every image the same to 0.01 nm (NaN: not placed): the
+    corrections rounded, hashed. Two corrections either side of a rounding boundary differ in it, rarely."""
+    rounded = np.where(np.isnan(corrections), np.nan, np.round(corrections, 2) + 0.0)  # + 0.0: no -0.0
+    return hashlib.sha1(np.ascontiguousarray(rounded, dtype=float).tobytes()).hexdigest()[:8]
 
 
 def overlap_distance_text(distances: list, tile_ids: list[str]) -> str:

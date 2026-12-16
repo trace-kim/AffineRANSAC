@@ -1,6 +1,9 @@
 # Coarse-to-fine search for the stitching by contours: brief for the session that builds it
 
-**Status:** approved by the user on 2026-12-16, not built. This brief was written by the session that diagnosed the
+**Status:** approved by the user on 2026-12-16; **built (D213)**, with four changes from this brief, each found by a
+synthetic check and listed in D213: the coarse level allows for its own rounding of the shift (without it a repeating
+array was placed two pitches off), the fine totals are kept per pair, `FINE_WORK` is 2.5, and the setting is checked
+in the release (`check_settings` skips release-only settings). This brief was written by the session that diagnosed the
 slow run. The session that builds it follows `CLAUDE.md` as always: it reads the spec parts it touches
 (S5 *Stitching by contours*; the rows D156, D157, D164), commits and pushes, and tells the user what to check.
 

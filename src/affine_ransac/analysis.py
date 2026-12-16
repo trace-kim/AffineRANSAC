@@ -65,6 +65,11 @@ class Settings:
     max_match_nm: float = setting(25.0, "SEM overlaps: pair contacts closer than this, the largest B - A stage "
                                         "offset (< pitch / 2). Stitching image by image or fingerprint: the largest "
                                         "offset between neighbouring images, any size")
+    coarse_search_px: int = setting(1, "Stitching by contours: search the max_match_nm window first on a grid this "
+                                       "many pixels apart, then pixel by pixel only near the positions that fit as "
+                                       "well as the best there. 1 = every pixel (off). Faster on a wide window; it "
+                                       "could, rarely, place an image differently. Where a pattern repeats within the "
+                                       "window, it searches the whole window instead (the log says how often)")
     overlap_tolerance_nm: float = setting(2.0, "Stitching image by image or fingerprint: after the stitching, an "
                                                 "overlap whose two images lie further apart than this is an error. "
                                                 "(The stitching pairs contacts within a quarter of the contact "
@@ -270,14 +275,14 @@ RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by th
                 "pattern", "calibration", "inner_contours",          # (release/analysis.py, its contour
                 "inner_from_design", "max_edge_noise_px",            # diagnosis)
                 "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px",
-                "corner_margin_nm"}
+                "corner_margin_nm", "coarse_search_px"}
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
                "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px",
                "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px",
-               "corner_margin_nm"}
+               "corner_margin_nm", "coarse_search_px"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
