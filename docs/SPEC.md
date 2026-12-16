@@ -1319,6 +1319,12 @@ is not added to a contour run. `ANALYSIS` stays 11: a contact run gives the same
 before. Synthetic (`tests/test_release_contour_design.py`): the four images' 313 outlines measured both ways merge
 into 290 patterns; the pattern moved as a whole, so the calibration leaves under 0.2 nm rms; saved and opened again
 with every image's offset; in the window, Stitching and Registration tabs and no Contact size tab.
+Time (D210): every step of the comparison logs its time as soon as it is done (*Design comparison time: step: s*:
+read the clips, tell which way the clips draw, stitch the clips, place every image's design, measure the outlines;
+the clips' line counts their outlines), the status bar counts the images while the design is placed and the patterns
+measured, and the run's last line gives each stage's time (contour extraction, stitching, design comparison, merging
+the patterns, calibration) and names the slowest. Each outline's pairs are taken by one sort of the image's pairs,
+not one pass over them per outline (the same rows; that pass grew with the outlines times the pairs).
 Not yet built: the outlines measured across only in the calibrations (one-direction observations, map arrows across
 only), and the growth shown.
 

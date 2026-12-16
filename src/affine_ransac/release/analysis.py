@@ -657,7 +657,8 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
         if emptied:
             record(f"!! {len(emptied)} image(s) left without a contour by the noisy-edge limit: {emptied}")
     record(f"Contour edge arrays retained: {sum(e.xy.nbytes + e.normals.nbytes for e in edges) / 2 ** 30:.3f} GiB")
-    record(f"Contour extraction: {time.perf_counter() - extraction_started:.3f} s elapsed; "
+    stages = {"contour extraction": time.perf_counter() - extraction_started}  # each stage's seconds, for the last line
+    record(f"Contour extraction: {stages['contour extraction']:.3f} s elapsed; "
            f"denoise={s.denoise}, upscale={s.upscale}")
     for name, elapsed in extraction_work.seconds.items():
         record(f"Contour extraction work: {name}: {elapsed:.3f} s summed across workers (not run elapsed time)")
@@ -684,11 +685,14 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     record("Contour stitching work: " + ", ".join(f"{name}={value}" for name, value in timing.counts.items()))
     longest = max(timing.seconds, key=timing.seconds.get)
     record(f"Contour stitching slowest step: {longest} ({timing.seconds[longest]:.3f} s)")
+    stages["stitching"] = time.perf_counter() - start
 
     progress(DESIGN_SHARE, "Placing the design on the contours")
+    start = time.perf_counter()
     on_design = placed_on_design(records, s, edges, centers, sizes, corrections, pixel_nm, record,
                                  lambda fraction, stage: progress(DESIGN_SHARE + (CALIBRATION_SHARE - DESIGN_SHARE)
                                                                   * fraction, stage))
+    stages["design comparison"] = time.perf_counter() - start
     image_paths, none = [str(r.image_path) for r in records], [np.empty((0, 2)) for _ in range(n)]
     if on_design is None:  # nothing to compare with: the stitching alone (D156)
         result = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, scan.stripe, none, list(none),
@@ -700,9 +704,12 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
                               "the design (the log says why).", result, {}, stitched_only=True)
 
     s, design_corrections, placement, fits = on_design
+    progress(CALIBRATION_SHARE, "Merging the patterns seen by several images")
+    start = time.perf_counter()
     observations, sem_points, design_points = outline_observations(fits, corrections, design_corrections,
                                                                    placement.skipped)
     patterns = merge_observations(observations, design_corrections, s.group_radius_nm)
+    stages["merging the patterns"] = time.perf_counter() - start
     cut = int(((fits.directions == 2) & ~fits.whole).sum())
     record(f"{len(observations.tile)} patterns measured both ways and whole in their clip -> {len(patterns.count)} "
            f"patterns (those seen by several images merged within group_radius_nm), the calibration's points; "
@@ -722,9 +729,14 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
         return AnalysisFailed(f"Only {len(patterns.count)} pattern(s) measured both ways against the design. The "
                               f"Stitching tab shows the images, their contours and design, and why each image was "
                               f"not placed", found, placement.skipped)
+    start = time.perf_counter()
     found.moving = calibrated(found, record, placement.skipped,
                               lambda fraction, stage: progress(CALIBRATION_SHARE + (1 - CALIBRATION_SHARE) * fraction,
                                                                stage))
+    stages["calibration"] = time.perf_counter() - start
+    slowest = max(stages, key=stages.get)
+    record("Pattern contours run time: " + ", ".join(f"{name} {seconds:.1f} s" for name, seconds in stages.items())
+           + f"; slowest: {slowest}")
     progress(1.0, "Done")
     return found
 
@@ -760,7 +772,12 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
             progress(0.2 * (k + 1) / n, f"Reading the design clip of image {k + 1} of {n}")
     record(f"Design clips: {sum(c is not None for c in clips)} of {n} images have one (layer {layer[0]}/{layer[1]}, "
            f"the only layer with shapes); their outlines give {sum(len(c.points.xy) for c in clips if c)} edge "
-           f"points, those along the clips' frames left out")
+           f"points, those along the clips' frames left out; {sum(len(c.centroids) for c in clips if c)} outlines")
+
+    def took(step):  # each step's time as soon as it is done, so that a run stopped later still says it
+        record(f"Design comparison time: {step}: {timing.seconds[step]:.1f} s")
+
+    took("read the clips")
 
     with_clip = [k for k in range(n) if clips[k] is not None and not np.isnan(corrections[k]).any()]
     known = {}
@@ -771,6 +788,7 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
             tone, fit = clip_tone(clips[k], edges[k].moved(-centers[k]), sizes[k], s.design_search_nm, pixel_nm,
                                   s.design_tolerance_nm)
         record(tone_text(tone, fit, tile_ids[k]))
+        took("tell which way the clips draw")
         if tone == -1:
             clips = [None if c is None else c.reversed() for c in clips]
         if fit is not None:
@@ -784,22 +802,28 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
             s.design_max_match_nm, pixel_nm,
             lambda placed, total: progress(0.3 + 0.5 * placed / total, f"Placing design clip {placed} of {total}"))
     record(design_stitching_text(design_corrections, choices, clips, tile_ids, s.design_max_match_nm))
+    took("stitch the clips")
 
     progress(0.8, "Placing every image's design on its contours")
     neighbours = tile_neighbours(centers, sizes)
     with timed(timing, "place every image's design"):
         placement = design_offsets(edges, clips, corrections, design_corrections, centers, sizes, neighbours,
-                                   s.design_search_nm, s.design_tolerance_nm, pixel_nm, known)
+                                   s.design_search_nm, s.design_tolerance_nm, pixel_nm, known,
+                                   lambda done, total: progress(0.8 + 0.1 * done / total,
+                                                                f"Placing the design of image {done + 1} of {total}"))
     for line in design_placement_text(placement, tile_ids, neighbours, s):
         record(line)
+    took("place every image's design")
 
     progress(0.9, "Measuring every pattern against its design")
     with timed(timing, "measure the outlines"):
         fits = outline_fits(edges, clips, corrections, design_corrections, centers, sizes, placement,
-                            s.design_tolerance_nm, s.corner_margin_nm)
+                            s.design_tolerance_nm, s.corner_margin_nm,
+                            lambda done, total: progress(0.9 + 0.1 * done / total,
+                                                         f"Measuring the patterns of image {done + 1} of {total}"))
     for line in outline_text(fits, placement.offsets, tile_ids, s):
         record(line)
-    record("Design comparison time: " + ", ".join(f"{name} {seconds:.1f} s" for name, seconds in timing.seconds.items()))
+    took("measure the outlines")
     return s, design_corrections, placement, fits
 
 

@@ -100,6 +100,10 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   (D209)**: whole outlines measured both ways calibrated as contacts, the run saved; outlines cut by their clip's
   frame left out (the user's line-like patterns that run past one image may give no point: their run will show how
   many). None of the three run on the real data. Steps 4 (across only) and 5 (growth shown) wait for that run.
+  **Slow (user, 2026-12-16):** a test run of 67 images, about a minute before D207 (stitching only), ran 9 minutes
+  without finishing after the contour stitching was done, so in the design steps. One cause found in the code and
+  fixed (D210, same results); every stage now logs its time. Waiting for: *Pattern contours run time* (each stage
+  and the slowest), the *Design comparison time* lines, and the outline count of the *Design clips* line.
 - **Parameters tidy-up**, agreed 2026-10-30, one at a time: (a) `min_matched` default 2 (code checked: still 5;
   check whether `ANALYSIS` must rise); (b) a "Default" set that can be restored (not settled whether an entry in the
   saved-parameters list or a restore button: ask); (c) options that do nothing with the current choices greyed out;

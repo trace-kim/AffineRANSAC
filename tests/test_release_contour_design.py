@@ -99,6 +99,13 @@ def test_the_whole_patterns_measured_both_ways_are_calibrated_and_the_run_saved(
     assert sum(len(p) for p in result.sem_points) == len(result.observations.tile)  # per image, at the stage position
     k = result.observations.tile == 1
     assert np.allclose(result.sem_points[1], result.observations.sem_nm[k] - result.stitch.corrections[1])
+    # each design step's time as soon as it is done, and every stage's at the end with the slowest named
+    for step in ("read the clips", "stitch the clips", "place every image's design", "measure the outlines"):
+        assert f"Design comparison time: {step}: " in text
+    stages = re.search(r"Pattern contours run time: contour extraction [\d.]+ s, stitching [\d.]+ s, design "
+                       r"comparison [\d.]+ s, merging the patterns [\d.]+ s, calibration [\d.]+ s; slowest: (.+)", text)
+    assert stages and stages[1] in ("contour extraction", "stitching", "design comparison", "merging the patterns",
+                                    "calibration")
 
     save_cache(result, tmp_path / "user")
     opened, _ = load_cache(tmp_path / "data", tmp_path / "user")

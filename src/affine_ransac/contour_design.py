@@ -211,7 +211,7 @@ class DesignPlacement:
 def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_corrections: np.ndarray,
                    design_corrections: np.ndarray, centers: np.ndarray, fovs: np.ndarray,
                    neighbours: list[tuple[int, int]], search_nm: float, gate_nm: float, bin_nm: float,
-                   known: dict | None = None) -> DesignPlacement:
+                   known: dict | None = None, progress=lambda done, total: None) -> DesignPlacement:
     """Every image's offset SEM − design where the stitchings put them (D207).
 
     sem: per image its edge points, mask nm at its stage position (as placed_by_contours takes them); design: per image
@@ -231,7 +231,8 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
     An image following its neighbours that pairs fewer than MIN_FOLLOWED of its edge points where its design is
     complete waits for other neighbours, and is matched on its own as in 2 if none come. So on a repeating pattern
     every image of a group lies on the same copy of the pattern (any copy will do against the design, D105; neighbours
-    a copy apart would not). An image placed with fewer than MIN_POINTS edge points paired is not placed."""
+    a copy apart would not). An image placed with fewer than MIN_POINTS edge points paired is not placed.
+    progress(done, total) after every image tried: the images no longer waiting, of all."""
     n, known = len(sem), dict(known or {})
     found = DesignPlacement(np.full((n, 2), np.nan), np.zeros(n, int), np.zeros(n, int), np.zeros(n, int),
                             np.full(n, np.nan), np.zeros(n, int), np.zeros(n, bool), np.ones(n, int), {})
@@ -265,6 +266,7 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
     support = np.zeros(n)  # placed neighbours of each waiting image
     points = np.array([len(e.xy) for e in sem])
     while waiting.any():
+        progress(int(n - waiting.sum()), n)
         first = not (support[waiting] > 0).any()  # no waiting image has a placed neighbour: a new group starts
         k = int(np.argmax(np.where(waiting, points if first else support, -1)))
         waiting[k] = False
@@ -355,18 +357,21 @@ class OutlineFits:
 
 def outline_fits(sem: list[EdgePoints], design: list[DesignEdges | None], sem_corrections: np.ndarray,
                  design_corrections: np.ndarray, centers: np.ndarray, fovs: np.ndarray, placed: DesignPlacement,
-                 gate_nm: float, corner_margin_nm: float = 0.0) -> OutlineFits:
+                 gate_nm: float, corner_margin_nm: float = 0.0, progress=lambda done, total: None) -> OutlineFits:
     """Every design outline of every placed image measured against the image's contours (D208). Each contour edge
     point, moved onto the design by its image's offset (design_offsets), is paired with the nearest design edge point
     of its image's clip within gate_nm that faces the same way, once, there: an outline is not looked for elsewhere.
     Only where the image's design is complete (two gates inside its clip's field). With corner_margin_nm > 0, the
     pairs whose design point lies closer than it to a corner (corner_distances) are left out: the mask rounds corners.
     Each outline with at least MIN_OUTLINE_PAIRS pairs is fitted with a move and a growth (outline_shift); its shift
-    SEM − design is its image's offset less that move, given only along the ways its edges face both ways."""
+    SEM − design is its image's offset less that move, given only along the ways its edges face both ways.
+    progress(done, total) before each placed image is measured."""
     rows = []
     n = len(sem)
     edge_points, on_design, near_corner = np.zeros(n, int), np.zeros(n, int), np.zeros(n, int)
-    for k in np.flatnonzero(~np.isnan(placed.offsets[:, 0])):
+    measured = np.flatnonzero(~np.isnan(placed.offsets[:, 0]))
+    for done, k in enumerate(measured):
+        progress(done, len(measured))
         origin = centers[k] + design_corrections[k]
         box = tile_box(origin, fovs[k])
         clip = design[k].moved(origin)
@@ -391,10 +396,15 @@ def outline_fits(sem: list[EdgePoints], design: list[DesignEdges | None], sem_co
             index, xy = index[away], xy[away]
         normals = theirs.normals[index]
         apart = ((theirs.xy[index] - xy) * normals).sum(axis=1)
-        for r, any_edge in zip(np.unique(outline), seen):
-            mask = outline[index] == r
+        # each outline's pairs, in their order, found by one sort rather than a pass over all pairs per outline
+        owner, names = outline[index], np.unique(outline)
+        order = np.argsort(owner, kind="stable")
+        starts = np.searchsorted(owner, names, side="left", sorter=order)
+        ends = np.searchsorted(owner, names, side="right", sorter=order)
+        for r, any_edge, start, end in zip(names, seen, starts, ends):
+            own = order[start:end]
             rows.append(outline_row(k, r, origin + design[k].centroids[r], design[k].whole[r], any_edge,
-                                    apart[mask], normals[mask], placed.offsets[k]))
+                                    apart[own], normals[own], placed.offsets[k]))
     if not rows:
         empty = np.empty(0)
         return OutlineFits(empty.astype(int), empty.astype(int), np.empty((0, 2)), empty.astype(bool),
