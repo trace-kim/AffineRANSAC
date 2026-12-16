@@ -101,9 +101,11 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   frame left out (the user's line-like patterns that run past one image may give no point: their run will show how
   many). None of the three run on the real data. Steps 4 (across only) and 5 (growth shown) wait for that run.
   **Slow (user, 2026-12-16):** a test run of 67 images, about a minute before D207 (stitching only), ran 9 minutes
-  without finishing after the contour stitching was done, so in the design steps. One cause found in the code and
-  fixed (D210, same results); every stage now logs its time. Waiting for: *Pattern contours run time* (each stage
-  and the slowest), the *Design comparison time* lines, and the outline count of the *Design clips* line.
+  without finishing. The image placement (80 to 90 % of the bar; code unchanged since 2026-11-16) took 3 to 4
+  minutes of it, the design steps the rest. 100 to 200 patterns per image, so the one cost fixed in D210 is not the
+  cause. Every stage now logs its time and its searches' work. Waiting for: *Pattern contours run time*, the
+  *Design comparison time* lines with their brackets, the images' *Contour stitching work* (`grid_cells`,
+  `fft_sectors`, `edge_points`), and what differed from the run of about a minute (settings, PC).
 - **Parameters tidy-up**, agreed 2026-10-30, one at a time: (a) `min_matched` default 2 (code checked: still 5;
   check whether `ANALYSIS` must rise); (b) a "Default" set that can be restored (not settled whether an entry in the
   saved-parameters list or a restore button: ask); (c) options that do nothing with the current choices greyed out;

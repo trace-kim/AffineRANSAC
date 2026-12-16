@@ -1321,7 +1321,10 @@ into 290 patterns; the pattern moved as a whole, so the calibration leaves under
 with every image's offset; in the window, Stitching and Registration tabs and no Contact size tab.
 Time (D210): every step of the comparison logs its time as soon as it is done (*Design comparison time: step: s*:
 read the clips, tell which way the clips draw, stitch the clips, place every image's design, measure the outlines;
-the clips' line counts their outlines), the status bar counts the images while the design is placed and the patterns
+the clips' line counts their outlines; the searches add where their time went and their work in brackets: the clips'
+stitching as the images', the image-on-its-own-clip searches their offsets on the grid, grid cells and candidate
+offsets compared, the placement its lining up; the stitching's work, the images' too, counts its `grid_cells`),
+the status bar counts the images while the design is placed and the patterns
 measured, and the run's last line gives each stage's time (contour extraction, stitching, design comparison, merging
 the patterns, calibration) and names the slowest. Each outline's pairs are taken by one sort of the image's pairs,
 not one pass over them per outline (the same rows; that pass grew with the outlines times the pairs).

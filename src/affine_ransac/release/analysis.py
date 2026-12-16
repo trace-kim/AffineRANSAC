@@ -774,8 +774,12 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
            f"the only layer with shapes); their outlines give {sum(len(c.points.xy) for c in clips if c)} edge "
            f"points, those along the clips' frames left out; {sum(len(c.centroids) for c in clips if c)} outlines")
 
-    def took(step):  # each step's time as soon as it is done, so that a run stopped later still says it
-        record(f"Design comparison time: {step}: {timing.seconds[step]:.1f} s")
+    def took(step, work: StepLog | None = None):  # each step's time as soon as it is done, so that a run stopped
+        detail = ""                                   # later still says it; with work, where it went
+        if work is not None and work.seconds:
+            detail = (" (" + ", ".join(f"{name} {seconds:.1f} s" for name, seconds in work.seconds.items()) + "; "
+                      + ", ".join(f"{name}={value}" for name, value in work.counts.items()) + ")")
+        record(f"Design comparison time: {step}: {timing.seconds[step]:.1f} s{detail}")
 
     took("read the clips")
 
@@ -784,36 +788,40 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     if with_clip:  # which way the clips draw, told on the image with the most edge points
         k = max(with_clip, key=lambda t: len(edges[t].xy))
         progress(0.25, "Telling which way the design clips draw")
+        tone_work = StepLog()
         with timed(timing, "tell which way the clips draw"):
             tone, fit = clip_tone(clips[k], edges[k].moved(-centers[k]), sizes[k], s.design_search_nm, pixel_nm,
-                                  s.design_tolerance_nm)
+                                  s.design_tolerance_nm, tone_work)
         record(tone_text(tone, fit, tile_ids[k]))
-        took("tell which way the clips draw")
+        took("tell which way the clips draw", tone_work)
         if tone == -1:
             clips = [None if c is None else c.reversed() for c in clips]
         if fit is not None:
             known[k] = fit
 
     progress(0.3, "Stitching the design clips")
+    clip_work = StepLog()
     with timed(timing, "stitch the clips"):
         empty = EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm)
         design_corrections, choices = placed_by_contours(
             [empty if c is None else c.moved(centers[k]) for k, c in enumerate(clips)], centers, sizes,
             s.design_max_match_nm, pixel_nm,
-            lambda placed, total: progress(0.3 + 0.5 * placed / total, f"Placing design clip {placed} of {total}"))
+            lambda placed, total: progress(0.3 + 0.5 * placed / total, f"Placing design clip {placed} of {total}"),
+            log=clip_work)
     record(design_stitching_text(design_corrections, choices, clips, tile_ids, s.design_max_match_nm))
-    took("stitch the clips")
+    took("stitch the clips", clip_work)
 
     progress(0.8, "Placing every image's design on its contours")
-    neighbours = tile_neighbours(centers, sizes)
+    neighbours, placement_work = tile_neighbours(centers, sizes), StepLog()
     with timed(timing, "place every image's design"):
         placement = design_offsets(edges, clips, corrections, design_corrections, centers, sizes, neighbours,
                                    s.design_search_nm, s.design_tolerance_nm, pixel_nm, known,
                                    lambda done, total: progress(0.8 + 0.1 * done / total,
-                                                                f"Placing the design of image {done + 1} of {total}"))
+                                                                f"Placing the design of image {done + 1} of {total}"),
+                                   placement_work)
     for line in design_placement_text(placement, tile_ids, neighbours, s):
         record(line)
-    took("place every image's design")
+    took("place every image's design", placement_work)
 
     progress(0.9, "Measuring every pattern against its design")
     with timed(timing, "measure the outlines"):

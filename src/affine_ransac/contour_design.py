@@ -28,6 +28,7 @@ from affine_ransac.contour_stitching import (GATE_PX, MIN_POINTS, SHARED_NOISE_P
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.overlap import points_in_box
 from affine_ransac.registration import MIN_FOLLOWED, DesignErrors, registration_error
+from affine_ransac.step_log import StepLog, timed
 
 FRAME_PX = GATE_PX  # design edge points closer than this many pixels to the field's border are left out (the clip's frame)
 CORNER_DEG = 45.0   # a design outline has a corner where it turns by at least this much (corner_margin_nm)
@@ -153,38 +154,48 @@ class Fit:
 
 
 def best_offset(design: EdgePoints, sem: EdgePoints, fov_nm, search_nm: float, bin_nm: float,
-                gate_nm: float) -> Fit | None:
+                gate_nm: float, log: StepLog | None = None) -> Fit | None:
     """Where an image's contours (sem) lie on its clip's edges (design), both tile-local nm at the image's nominal
     place: the search of the stitching by contours for one neighbour (contour_stitching.placed_by_contours), with the
     gate gate_nm. Every offset on the pixel grid up to search_nm each way (mismatch, coarse_fit), those that fit as well
     as the best compared exactly (exact_fits, as_good), the smallest of them made exact (lined_up_grown). None if no
-    offset compares enough edge points."""
+    offset compares enough edge points. log optionally records the time of each part and the work: searches, offsets
+    on the grid, candidate offsets compared exactly, grid cells (mismatch)."""
     box = tile_box((0.0, 0.0), fov_nm)
-    total, count = mismatch(design, box, sem, box, int(np.ceil(search_nm / bin_nm)), bin_nm, gate_px=gate_nm / bin_nm)
-    coarse = coarse_fit(total, count, bin_nm, sem.step_nm)
+    reach = int(np.ceil(search_nm / bin_nm))
+    if log is not None:
+        for name, value in (("searches", 1), ("search_shifts", (2 * reach + 1) ** 2)):
+            log.counts[name] = log.counts.get(name, 0) + value
+    with timed(log, "image on its own clip: grid search"):
+        total, count = mismatch(design, box, sem, box, reach, bin_nm, log=log, gate_px=gate_nm / bin_nm)
+        coarse = coarse_fit(total, count, bin_nm, sem.step_nm)
     if not coarse.any():
         return None
-    tree = facing_tree(design, gate_nm)
-    fits = exact_fits(tree, design, thinned(sem, bin_nm), [box], grid_shifts(coarse, bin_nm), gate_nm)
-    exact = np.zeros_like(coarse)
-    exact[coarse] = as_good(fits[:, 0], np.maximum(fits[:, 1], 1))
-    shifts = grid_shifts(exact, bin_nm)
-    nearest = shifts[np.argmin(np.linalg.norm(shifts, axis=1))]
-    shift, pairs, rms, directions = lined_up_grown(design, sem, nearest, gate_nm, tree)  # moves sem onto design
+    with timed(log, "image on its own clip: compare candidate shifts exactly"):
+        tree = facing_tree(design, gate_nm)
+        fits = exact_fits(tree, design, thinned(sem, bin_nm), [box], grid_shifts(coarse, bin_nm), gate_nm)
+        if log is not None:
+            log.counts["candidate_shifts"] = log.counts.get("candidate_shifts", 0) + len(fits)
+        exact = np.zeros_like(coarse)
+        exact[coarse] = as_good(fits[:, 0], np.maximum(fits[:, 1], 1))
+        shifts = grid_shifts(exact, bin_nm)
+        nearest = shifts[np.argmin(np.linalg.norm(shifts, axis=1))]
+    with timed(log, "image on its own clip: line up"):
+        shift, pairs, rms, directions = lined_up_grown(design, sem, nearest, gate_nm, tree)  # moves sem onto design
     return Fit(-shift, pairs, rms, directions, separate_groups(exact))
 
 
 def clip_tone(design: DesignEdges, sem: EdgePoints, fov_nm, search_nm: float, bin_nm: float,
-              gate_nm: float) -> tuple[int, Fit | None]:
+              gate_nm: float, log: StepLog | None = None) -> tuple[int, Fit | None]:
     """Which way a clip draws, from its image's contours (best_offset with the clip's edges facing either way): 1, the
     patterns (its edges face as the contours'); -1, the area around them; 0, not told. The way that pairs clearly more
     of the image's edge points at its best offset is taken (the wrong way pairs one side of a shape at most): the
     difference above three times its spread, counting one point per SHARED_NOISE_PX pixels of edge, as points closer
     along an edge share their noise. Not told: no clear difference (a pattern whose two sides look alike, as equal
     lines and spaces), or neither fits. Returns the way and the fit of the way taken (that of 1 if not told; None if
-    neither fits)."""
-    drawn = best_offset(design.points, sem, fov_nm, search_nm, bin_nm, gate_nm)
-    around = best_offset(design.reversed().points, sem, fov_nm, search_nm, bin_nm, gate_nm)
+    neither fits). log: as best_offset's, for both searches."""
+    drawn = best_offset(design.points, sem, fov_nm, search_nm, bin_nm, gate_nm, log)
+    around = best_offset(design.reversed().points, sem, fov_nm, search_nm, bin_nm, gate_nm, log)
     if drawn is None or around is None:
         return (0, None) if drawn is around else (1, drawn) if around is None else (-1, around)
     a, b = (fit.pairs * sem.step_nm / (SHARED_NOISE_PX * bin_nm) for fit in (drawn, around))
@@ -211,7 +222,8 @@ class DesignPlacement:
 def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_corrections: np.ndarray,
                    design_corrections: np.ndarray, centers: np.ndarray, fovs: np.ndarray,
                    neighbours: list[tuple[int, int]], search_nm: float, gate_nm: float, bin_nm: float,
-                   known: dict | None = None, progress=lambda done, total: None) -> DesignPlacement:
+                   known: dict | None = None, progress=lambda done, total: None,
+                   log: StepLog | None = None) -> DesignPlacement:
     """Every image's offset SEM − design where the stitchings put them (D207).
 
     sem: per image its edge points, mask nm at its stage position (as placed_by_contours takes them); design: per image
@@ -232,7 +244,8 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
     complete waits for other neighbours, and is matched on its own as in 2 if none come. So on a repeating pattern
     every image of a group lies on the same copy of the pattern (any copy will do against the design, D105; neighbours
     a copy apart would not). An image placed with fewer than MIN_POINTS edge points paired is not placed.
-    progress(done, total) after every image tried: the images no longer waiting, of all."""
+    progress(done, total) after every image tried: the images no longer waiting, of all. log optionally records the
+    time and work of each part: the searches on its own (best_offset's) and the lining up with the stitched design."""
     n, known = len(sem), dict(known or {})
     found = DesignPlacement(np.full((n, 2), np.nan), np.zeros(n, int), np.zeros(n, int), np.zeros(n, int),
                             np.full(n, np.nan), np.zeros(n, int), np.zeros(n, bool), np.ones(n, int), {})
@@ -272,19 +285,22 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
         waiting[k] = False
         if first:  # matched on its own, at the nominal placement
             fit = known.pop(k) if k in known else best_offset(design[k].points, sem[k].moved(-centers[k]), fovs[k],
-                                                              search_nm, bin_nm, gate_nm)
+                                                              search_nm, bin_nm, gate_nm, log)
             if fit is None:
                 found.skipped[k] = f"its contours lie on its design clip nowhere within {search_nm:g} nm"
                 continue
             start = fit.offset + sem_corrections[k] - design_corrections[k]
         else:
             start = np.median([found.offsets[j] for j in adjacent[k] if not np.isnan(found.offsets[j, 0])], axis=0)
-        theirs, mine = around(k), sem[k].moved(sem_corrections[k])
-        tree = facing_tree(theirs, gate_nm)
-        shift, pairs, rms, directions = lined_up_grown(theirs, mine, -start, gate_nm, tree)  # moves mine onto theirs
-        complete = points_in_box(mine.xy + shift, boxes[k], -2 * gate_nm)
-        paired = len(across_distances(tree, theirs, EdgePoints(mine.xy[complete], mine.normals[complete], bin_nm),
-                                      shift, gate_nm)[0])
+        with timed(log, "line up with the stitched design"):
+            theirs, mine = around(k), sem[k].moved(sem_corrections[k])
+            tree = facing_tree(theirs, gate_nm)
+            shift, pairs, rms, directions = lined_up_grown(theirs, mine, -start, gate_nm, tree)  # mine onto theirs
+            complete = points_in_box(mine.xy + shift, boxes[k], -2 * gate_nm)
+            paired = len(across_distances(tree, theirs, EdgePoints(mine.xy[complete], mine.normals[complete], bin_nm),
+                                          shift, gate_nm)[0])
+        if log is not None:
+            log.counts["lined_up"] = log.counts.get("lined_up", 0) + 1
         if not first and paired < MIN_FOLLOWED * len(complete):  # stitched off the neighbours it followed (or they
             support[k], waiting[k] = 0, True                     # off it): again with others, or on its own
             continue

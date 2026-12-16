@@ -132,7 +132,7 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
 - **Pattern contours against the design, faster and timed**: measuring every pattern no longer slows down with the
   square of the patterns per image (same results). Every step of the comparison logs its time as it finishes, the
   status bar counts the images while the design is placed and the patterns measured, and the run's last line gives
-  each stage's time and the slowest (D210).
+  each stage's time and the slowest. The searches also log where their time went and how much they compared (D210).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

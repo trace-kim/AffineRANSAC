@@ -113,6 +113,8 @@ def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int
         return total, count
     w, h = int(np.ceil((x1 - x0) / bin_nm)) + 1, int(np.ceil((y1 - y0) / bin_nm)) + 1
     wide, high = w + 2 * reach, h + 2 * reach  # their grid: that part grown by the reach
+    if log is not None:  # the grid's size sets the work of every sector's correlation
+        log.counts["grid_cells"] = log.counts.get("grid_cells", 0) + high * wide
 
     ix, iy = np.round((mine.xy - [x0, y0]) / bin_nm).astype(int).T
     inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
