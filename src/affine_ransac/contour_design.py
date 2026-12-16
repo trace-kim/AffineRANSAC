@@ -12,6 +12,8 @@ edges lie apart across the edges, edges facing the same way only. Two things dif
   which way the clip draws.
 - design_offsets(): every image's offset SEM − design where the stitchings put it, each image following its placed
   neighbours (as registration.design_errors_after_stitching does for contacts, D143).
+- outline_fits(): every design outline of every placed image measured against the image's contours: its shift and
+  growth, the shift only along the ways its edges face both ways (D208).
 """
 
 from dataclasses import dataclass
@@ -26,19 +28,22 @@ from affine_ransac.overlap import points_in_box
 from affine_ransac.registration import MIN_FOLLOWED
 
 FRAME_PX = GATE_PX  # design edge points closer than this many pixels to the field's border are left out (the clip's frame)
+CORNER_DEG = 45.0   # a design outline has a corner where it turns by at least this much (corner_margin_nm)
 
 
 @dataclass
 class DesignEdges:
-    """A clip's outline as edge points (design_edges)."""
+    """A clip's outlines as edge points (design_edges): every closed outline, a drawn shape's or one of its holes'."""
     points: EdgePoints     # tile-local nm, each facing out of its drawn shape (into a hole on a hole's outline)
-    shape: np.ndarray      # (M,) the drawn shape of each point: its row in centroids
-    centroids: np.ndarray  # (S, 2) area centroid of each drawn shape, its holes left out, tile-local nm
+    outline: np.ndarray    # (M,) the outline of each point: its row in centroids
+    centroids: np.ndarray  # (R, 2) area centroid of each outline, tile-local nm
+    whole: np.ndarray      # (R,) bool: none of the outline cut by the clip's frame (no point of it left out)
+    to_corner: np.ndarray  # (M,) nm from each point along its side to the nearest corner (CORNER_DEG) at its ends
 
     def reversed(self) -> "DesignEdges":
         """The same edges facing the other way: those of a clip that draws the area around the patterns."""
-        return DesignEdges(EdgePoints(self.points.xy, -self.points.normals, self.points.step_nm), self.shape,
-                           self.centroids)
+        return DesignEdges(EdgePoints(self.points.xy, -self.points.normals, self.points.step_nm), self.outline,
+                           self.centroids, self.whole, self.to_corner)
 
     def moved(self, shift) -> EdgePoints:
         return self.points.moved(shift)
@@ -50,41 +55,52 @@ def signed_area(ring: np.ndarray) -> float:
     return float((x * np.roll(y, -1) - np.roll(x, -1) * y).sum() / 2)
 
 
+def corner_distances(side: np.ndarray, length: np.ndarray, which: np.ndarray, along: np.ndarray) -> np.ndarray:
+    """For points on a ring's sides (side, length: per side; which: each point's side; along: how far along it, 0 to 1),
+    the distance along the side to the nearer of its two ends that is a corner (the ring turns there by CORNER_DEG
+    or more); inf if neither is."""
+    before = np.roll(side, 1, axis=0)  # the side ending where each side starts
+    turn = np.arctan2(before[:, 0] * side[:, 1] - before[:, 1] * side[:, 0], (before * side).sum(axis=1))
+    corner = np.abs(turn) >= np.radians(CORNER_DEG) - 1e-9  # at the start of each side
+    to_start = np.where(corner[which], along * length[which], np.inf)
+    to_end = np.where(np.roll(corner, -1)[which], (1 - along) * length[which], np.inf)
+    return np.minimum(to_start, to_end)
+
+
 def design_edges(shapes: list[list[np.ndarray]], fov_nm, pixel_nm: float) -> DesignEdges:
     """A clip's drawn shapes (io.design.drawn_shapes: per shape its outline, then the outline of each hole; tile-local
     nm) as edge points at most a pixel apart along each side, each facing out of its shape. A point sits inside its side,
     never on a corner, so the way it faces is that of its side. The points closer than FRAME_PX pixels to the field's
     border, or outside the field, are left out: a shape cut by the clip's frame ends there, which is no edge on the mask
     (as an image's contours leave out its outermost pixels)."""
-    xy, normals, owner, centroids = [], [], [], []
-    for s, rings in enumerate(shapes):
-        weighted, total = np.zeros(2), 0.0
+    xy, normals, owner, corners, centroids = [], [], [], [], []
+    for rings in shapes:
         for r, ring in enumerate(rings):
             ring = np.asarray(ring, dtype=float)
-            area = signed_area(ring)
-            if len(ring) < 3 or area == 0:
+            if len(ring) < 3 or signed_area(ring) == 0:
                 continue
-            part = abs(area) if r == 0 else -abs(area)  # a hole takes its area off the shape
-            weighted, total = weighted + part * polygon_centroid(ring), total + part
             side = np.roll(ring, -1, axis=0) - ring
             length = np.hypot(side[:, 0], side[:, 1])
             ring, side, length = ring[length > 0], side[length > 0], length[length > 0]
-            out = np.column_stack([side[:, 1], -side[:, 0]]) / length[:, None] * np.sign(area)  # out of the ring
+            out = np.column_stack([side[:, 1], -side[:, 0]]) / length[:, None] * np.sign(signed_area(ring))
             if r > 0:
                 out = -out  # out of the drawn shape is into its hole
             count = np.ceil(length / pixel_nm).astype(int)
             which = np.repeat(np.arange(len(side)), count)
-            within = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
-            xy.append(ring[which] + ((within + 0.5) / count[which])[:, None] * side[which])
+            along = (np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count) + 0.5) / count[which]
+            xy.append(ring[which] + along[:, None] * side[which])
             normals.append(out[which])
-            owner.append(np.full(len(which), s))
-        centroids.append(weighted / total if total > 0 else np.full(2, np.nan))
+            owner.append(np.full(len(which), len(centroids)))
+            corners.append(corner_distances(side, length, which, along))
+            centroids.append(polygon_centroid(ring))
     if not xy:
         return DesignEdges(EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm), np.empty(0, int),
-                           np.array(centroids).reshape(-1, 2))
-    xy, normals, owner = np.concatenate(xy), np.concatenate(normals), np.concatenate(owner)
+                           np.empty((0, 2)), np.empty(0, bool), np.empty(0))
+    xy, normals, owner, corners = (np.concatenate(part) for part in (xy, normals, owner, corners))
     keep = points_in_box(xy, tile_box((0.0, 0.0), fov_nm), -FRAME_PX * pixel_nm)
-    return DesignEdges(EdgePoints(xy[keep], normals[keep], pixel_nm), owner[keep], np.array(centroids).reshape(-1, 2))
+    whole = np.bincount(owner[keep], minlength=len(centroids)) == np.bincount(owner, minlength=len(centroids))
+    return DesignEdges(EdgePoints(xy[keep], normals[keep], pixel_nm), owner[keep], np.array(centroids), whole,
+                       corners[keep])
 
 
 def shift_and_growth(apart: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray, float, int]:
@@ -278,3 +294,127 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
             support[u] += waiting[u]
     found.skipped = dict(sorted(found.skipped.items()))
     return found
+
+
+MIN_OUTLINE_PAIRS = 6  # an outline is measured from at least this many paired edge points: twice its three unknowns
+
+
+def facing_both_ways(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The two ways the edges face most (the axes of their normals, (2, 2) as columns) and whether each is measured:
+    edges face both ways along it (the lesser of the two sides' weight at least WELL_MEASURED of the largest weight
+    along an axis), so that a move along it is told from a size change. A straight edge alone, or an outline cut so
+    that only one side of it is left, measures nothing along its normal."""
+    _, axes = np.linalg.eigh(normals.T @ normals)
+    facing = normals @ axes
+    forth, back = (np.clip(sign * facing, 0, None) ** 2 for sign in (1, -1))
+    weight = (facing ** 2).sum(axis=0)
+    return axes, np.minimum(forth.sum(axis=0), back.sum(axis=0)) >= max(WELL_MEASURED * weight.max(), 1e-12)
+
+
+def outline_shift(apart: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray, float, np.ndarray, np.ndarray, int]:
+    """One outline's paired edges (apart: how far its design edge lies beyond the contour edge, along the way they
+    face; normals) fitted with a move and a growth shared by its edges, in the least squares sense, then again without
+    the pairs beyond three robust spreads of what the fit leaves. Returns (move (2,) that brings the contour onto
+    the design, the growth of the design beyond the contour, the axes (facing_both_ways), which are measured, pairs
+    kept). Along an axis not measured the move is whatever the fit gives (none if nothing tells it): not a result."""
+    rows = np.column_stack([normals, np.ones(len(apart))])
+    solution = np.linalg.lstsq(rows, apart, rcond=None)[0]
+    left = apart - rows @ solution
+    keep = np.abs(left - np.median(left)) <= 3 * 1.4826 * np.median(np.abs(left - np.median(left))) + 1e-9
+    solution = np.linalg.lstsq(rows[keep], apart[keep], rcond=None)[0]
+    axes, measured = facing_both_ways(normals[keep])
+    return solution[:2], float(solution[2]), axes, measured, int(keep.sum())
+
+
+@dataclass
+class OutlineFits:
+    """Every design outline of the placed images measured against the image's contours (outline_fits, D208). Rows:
+    the outlines with any design edge point where the image's design is complete, image by image."""
+    image: np.ndarray         # (R,) the image the outline was measured in
+    outline: np.ndarray       # (R,) its row in that image's clip (DesignEdges.centroids)
+    centroid: np.ndarray      # (R, 2) its design centroid where the design was stitched, mask nm
+    whole: np.ndarray         # (R,) bool: none of it cut by the clip's frame
+    seen: np.ndarray          # (R,) bool: a contour edge point lies on it (within the gate, near a corner or not);
+                              # whole and not seen: missing in the image
+    pairs: np.ndarray         # (R,) contour edge points paired with its design edges (within the gate), those near a
+                              # corner left out on request
+    used: np.ndarray          # (R,) of those, the ones the fit kept
+    directions: np.ndarray    # (R,) ways measured (edges facing both ways along them): 2, 1 or 0
+    shift: np.ndarray         # (R, 2) SEM − design, nm; NaN unless measured both ways
+    across: np.ndarray        # (R, 2) the one way measured (unit vector); NaN unless directions == 1
+    shift_across: np.ndarray  # (R,) the shift SEM − design along `across`, nm; NaN unless directions == 1
+    growth: np.ndarray        # (R,) how far its contour edges lie out of its design edges (the way they face), nm;
+                              # NaN if nothing is measured
+    rms_nm: np.ndarray        # (R,) the distance left across its edges after the fit, nm
+    edge_points: np.ndarray   # (n,) per image: its contour edge points where its design is complete
+    on_design: np.ndarray     # (n,) of those, paired with a design edge
+    near_corner: np.ndarray   # (n,) of those, paired with a design edge near a corner, left out (corner_margin_nm)
+
+
+def outline_fits(sem: list[EdgePoints], design: list[DesignEdges | None], sem_corrections: np.ndarray,
+                 design_corrections: np.ndarray, centers: np.ndarray, fovs: np.ndarray, placed: DesignPlacement,
+                 gate_nm: float, corner_margin_nm: float = 0.0) -> OutlineFits:
+    """Every design outline of every placed image measured against the image's contours (D208). Each contour edge
+    point, moved onto the design by its image's offset (design_offsets), is paired with the nearest design edge point
+    of its image's clip within gate_nm that faces the same way, once, there: an outline is not looked for elsewhere.
+    Only where the image's design is complete (two gates inside its clip's field). With corner_margin_nm > 0, the
+    pairs whose design point lies closer than it to a corner (corner_distances) are left out: the mask rounds corners.
+    Each outline with at least MIN_OUTLINE_PAIRS pairs is fitted with a move and a growth (outline_shift); its shift
+    SEM − design is its image's offset less that move, given only along the ways its edges face both ways."""
+    rows = []
+    n = len(sem)
+    edge_points, on_design, near_corner = np.zeros(n, int), np.zeros(n, int), np.zeros(n, int)
+    for k in np.flatnonzero(~np.isnan(placed.offsets[:, 0])):
+        origin = centers[k] + design_corrections[k]
+        box = tile_box(origin, fovs[k])
+        clip = design[k].moved(origin)
+        compared = points_in_box(clip.xy, box, -2 * gate_nm)
+        theirs = EdgePoints(clip.xy[compared], clip.normals[compared], clip.step_nm)
+        outline, to_corner = design[k].outline[compared], design[k].to_corner[compared]
+        mine = sem[k].moved(sem_corrections[k] - placed.offsets[k])  # on the design
+        inside = points_in_box(mine.xy, box, -2 * gate_nm)
+        xy, facing = mine.xy[inside], mine.normals[inside]
+        edge_points[k] = len(xy)
+        if len(theirs.xy) == 0 or len(xy) == 0:
+            continue
+        distance, index = facing_tree(theirs, gate_nm).query(np.hstack([xy, 2 * gate_nm * facing]),
+                                                             distance_upper_bound=gate_nm)
+        found = np.isfinite(distance)
+        index, xy = index[found], xy[found]
+        on_design[k] = len(index)
+        seen = np.isin(np.unique(outline), outline[index])  # any contour edge on it, corners or not
+        if corner_margin_nm > 0:
+            away = to_corner[index] >= corner_margin_nm
+            near_corner[k] = int((~away).sum())
+            index, xy = index[away], xy[away]
+        normals = theirs.normals[index]
+        apart = ((theirs.xy[index] - xy) * normals).sum(axis=1)
+        for r, any_edge in zip(np.unique(outline), seen):
+            mask = outline[index] == r
+            rows.append(outline_row(k, r, origin + design[k].centroids[r], design[k].whole[r], any_edge,
+                                    apart[mask], normals[mask], placed.offsets[k]))
+    if not rows:
+        empty = np.empty(0)
+        return OutlineFits(empty.astype(int), empty.astype(int), np.empty((0, 2)), empty.astype(bool),
+                           empty.astype(bool), empty.astype(int), empty.astype(int), empty.astype(int),
+                           np.empty((0, 2)), np.empty((0, 2)), empty, empty, empty, edge_points, on_design,
+                           near_corner)
+    columns = list(zip(*rows))
+    return OutlineFits(*(np.array(column) for column in columns), edge_points, on_design, near_corner)
+
+
+def outline_row(image: int, outline: int, centroid, whole: bool, seen: bool, apart: np.ndarray, normals: np.ndarray,
+                offset: np.ndarray) -> tuple:
+    """One OutlineFits row: the outline's fit (outline_shift) from its pairs, its shift SEM − design the image's
+    offset less the fit's move, only along the ways measured."""
+    nan2 = np.full(2, np.nan)
+    if len(apart) < MIN_OUTLINE_PAIRS:
+        return image, outline, centroid, whole, seen, len(apart), 0, 0, nan2, nan2, np.nan, np.nan, np.nan
+    move, growth, axes, measured, used = outline_shift(apart, normals)
+    shift = offset - move
+    rms = capped_rms(apart - normals @ move - growth)
+    directions = int(measured.sum())
+    across = axes[:, measured][:, 0] if directions == 1 else nan2
+    return (image, outline, centroid, whole, seen, len(apart), used, directions,
+            shift if directions == 2 else nan2, across, float(across @ shift) if directions == 1 else np.nan,
+            -growth if directions else np.nan, rms)

@@ -3,6 +3,7 @@ overlapping images of holes and bars with their .oas clips), the pattern moved a
 the run does, nothing about the real images."""
 
 import os
+import re
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt starts
 
@@ -24,13 +25,16 @@ SHIFT = np.array([2.5, -1.5])  # the pattern on the mask, from its design (nm)
 ON_DESIGN = replace(RUN, inner_from_design=False, inner_contours=True)
 
 
-def write_folder(folder: Path, without_clip: int | None = None, reversed_tone: bool = False) -> list:
+def write_folder(folder: Path, without_clip: int | None = None, reversed_tone: bool = False,
+                 extra_hole: int | None = None) -> list:
+    """The four images and their clips, the pattern SHIFT from its design. extra_hole: that image's clip also draws a
+    hole where its image has none (at 450, -400 nm, inside T3 only)."""
     folder.mkdir(parents=True, exist_ok=True)
     records = []
     for k, centre in enumerate(CENTRES):
         image, clip = folder / f"CD{k:06d}.png", folder / f"SA{k:06d}.oas"
         write_image(image, np.array(centre) - SHIFT, seed=k)  # the field of the moved pattern around centre
-        write_clip(clip, centre, reversed_tone)
+        write_clip(clip, centre, reversed_tone, [(450.0, -400.0)] if k == extra_hole else ())
         records.append(SimpleNamespace(tile_id=f"T{k}", image_path=image,
                                        oas_path=None if k == without_clip else clip, center_x_nm=centre[0],
                                        center_y_nm=centre[1], fov_x_nm=FOV, fov_y_nm=FOV))
@@ -54,6 +58,12 @@ def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_
     assert "Design clips stitched by their outlines: 4 of 4 placed" in text
     assert "Design placed on the contours: 4 of 4 images, 3 following their neighbours, 1 matched on their own" in text
     assert "!!" not in text
+    # every outline (D208): the pattern moved as a whole, so each one's shift is its image's offset
+    assert re.search(r"Patterns against their design: \d+ design outlines in 4 images: \d+ measured both ways", text)
+    assert "; 0 whole outlines with no contour edge within 10 nm" in text
+    x, y = (float(v) for v in re.search(r"less the image's offset x (\S+) ± \S+ nm, y (\S+) ±", text).groups())
+    assert abs(x) < 0.1 and abs(y) < 0.1
+    assert "Contour edge points where the design is complete: median" in text and "Corners:" not in text
     assert result.oas_paths == [str(r.oas_path) for r in records] and np.allclose(result.oas_centers, CENTRES)
     assert np.allclose(result.design_stitch.corrections, 0, atol=0.05)  # the clips agree
     assert np.allclose(nominal_offsets(result), SHIFT, atol=0.6)
@@ -86,6 +96,17 @@ def test_an_image_without_a_clip_is_named_and_a_folder_without_clips_stops_after
     assert "!! Not compared with the design: no image has an .oas clip" in text
     assert "The images are stitched by their contours (Stitching tab)" in str(stopped)
     assert stopped.result.oas_paths == [] and len(stopped.result.design_offsets) == 0
+
+
+def test_a_pattern_the_image_does_not_have_is_named_and_corners_can_be_left_out(tmp_path):
+    """T3's clip draws a hole its image does not have: named with !!. With corner_margin_nm the log says how many
+    contour edge points it left out."""
+    records = write_folder(tmp_path, extra_hole=3)
+    _, text = run(tmp_path, records, replace(ON_DESIGN, corner_margin_nm=10.0))
+    assert ("!! 1 image(s) with whole design outlines that have no contour (a pattern missing, or not found): "
+            "{'T3': 1}") in text
+    assert re.search(r"Corners: [1-9]\d* of \d+ contour edge points lie on a design edge within corner_margin_nm 10 nm",
+                     text)
 
 
 def replace_clip(record):

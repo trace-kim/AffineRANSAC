@@ -51,15 +51,16 @@ def write_image(path: Path, centre, seed: int):
     encoded.tofile(str(path))
 
 
-def write_clip(path: Path, centre, around: bool = False):
+def write_clip(path: Path, centre, around: bool = False, extra_holes=()):
     """The clip of the field around centre, tile-local nm, the shapes cut at the field (layer 1/0, dbu 0.1 nm). around:
-    it draws the area around the patterns instead (the field less the shapes)."""
+    it draws the area around the patterns instead (the field less the shapes). extra_holes: holes (mask nm) the clip
+    draws and the image does not have."""
     layout = kdb.Layout()
     layout.dbu = 0.0001
     top = layout.create_cell("TOP")
     shapes = kdb.Region()
     angle = np.linspace(0, 2 * np.pi, 48, endpoint=False)
-    for cx, cy in HOLES:
+    for cx, cy in HOLES + list(extra_holes):
         ring = np.column_stack([cx - centre[0] + RADIUS * np.cos(angle), cy - centre[1] + RADIUS * np.sin(angle)])
         shapes.insert(kdb.Polygon([kdb.Point(round(x * 10), round(y * 10)) for x, y in ring]))
     for x0, y0, x1, y1 in BARS:

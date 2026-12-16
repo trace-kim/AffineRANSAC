@@ -117,6 +117,13 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   `design_search_nm`; edges within `design_tolerance_nm`). The log says how, and names with `!!` the images not
   placed, those whose edges lie on their design for less than half, and neighbours whose offsets step. *Load
   contours* adds the layer *Design outlines* (off at start). The run still stops there (D207).
+- **Every pattern measured against its design** (step 2): each closed outline of the clips gets a shift and a size
+  change (how far its contour edges lie outside the design's) from the distances across its edges, the shift only
+  along the ways its edges face both ways (a contact both ways, a line across only, a straight edge alone not at
+  all). The log says how many were measured each way, their shifts within their images and their size change, and
+  names with `!!` the images with design patterns that have no contour. *corner_margin_nm* (*Parameters*, Advanced;
+  0, off, by default) leaves out the edges near the design's corners, which the mask rounds. The run still stops
+  there, nothing saved (D208).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a
