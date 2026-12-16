@@ -124,6 +124,11 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   names with `!!` the images with design patterns that have no contour. *corner_margin_nm* (*Parameters*, Advanced;
   0, off, by default) leaves out the edges near the design's corners, which the mask rounds. The run still stops
   there, nothing saved (D208).
+- **Pattern contours calibrated** (step 3): the patterns measured both ways, whole in their clip, are the run's
+  points, those seen by several images merged as contacts are; the moving window or the RANSAC affine calibrates
+  them, the Registration tab shows them, and the run is saved. Patterns cut by their clip's frame are left out (the
+  log counts them). A folder without `.oas` clips still stops after the stitching. The Contact size tab is not added
+  to a contour run. Saved runs of contacts are not affected (D209).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

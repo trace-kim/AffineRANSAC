@@ -95,9 +95,11 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   points through the existing calibrations and tabs (merged over overlaps by `group_radius_nm`); (4) shapes measured
   across only, as one-direction observations in both calibrations, map arrows across only; (5) the size change shown.
   User, 2026-12-16: "Okay go ahead" (steps 1 to 3, one commit each, then their run). **Step 1 built (D207)**, with
-  the clips stitched too (D30) and one tone per run; **step 2 built (D208)**, per closed outline, the log only; joined
-  and split not counted (would need contour ids in the store: `EXTRACTION` raised, every image extracted again).
-  Neither run on the real data.
+  the clips stitched too (D30) and one tone per run; **step 2 built (D208)**, per closed outline; joined and split not
+  counted (would need contour ids in the store: `EXTRACTION` raised, every image extracted again); **step 3 built
+  (D209)**: whole outlines measured both ways calibrated as contacts, the run saved; outlines cut by their clip's
+  frame left out (the user's line-like patterns that run past one image may give no point: their run will show how
+  many). None of the three run on the real data. Steps 4 (across only) and 5 (growth shown) wait for that run.
 - **Parameters tidy-up**, agreed 2026-10-30, one at a time: (a) `min_matched` default 2 (code checked: still 5;
   check whether `ANALYSIS` must rise); (b) a "Default" set that can be restored (not settled whether an entry in the
   saved-parameters list or a restore button: ask); (c) options that do nothing with the current choices greyed out;

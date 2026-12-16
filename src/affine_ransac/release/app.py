@@ -733,6 +733,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.preferences.setValue("contact_size_tab", "true" if on else "false")
         if self.result is None or self.failure is not None:  # a failed run measured no contact
             return
+        if self.result.settings.pattern == "contours":  # it measures contacts; a contour run has patterns (D209)
+            return
         if on:
             self._add_size_tab(self.result, self.gpu_action.isChecked())
             self.tabs.setCurrentWidget(self.size_tab)
@@ -895,7 +897,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             if self.images is not None:
                 self.registration_view.set_images(self.images, show=False)
             tabs.addTab(self.registration_view, "Registration")
-            if self.size_action.isChecked():
+            if self.size_action.isChecked() and result.settings.pattern != "contours":  # contacts only (D209)
                 self._add_size_tab(result, use_opengl)
             tabs.setCurrentIndex(1)
         self.setCentralWidget(tabs)
@@ -905,7 +907,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         titled, said = (f"{name} - {mark}", f"{name}: {mark}, ") if mark else (name, f"{name}: ")
         if failure is None:
             self.setWindowTitle(f"{TITLE} - {titled}")
-            features = "L/S centres" if result.horizontal_ls else "contacts"
+            features = ("L/S centres" if result.horizontal_ls else
+                        "patterns" if result.settings.pattern == "contours" else "contacts")
             self.status.set_idle(said + ("not saved  |  " if mark else "") +
                                  f"{len(result.tile_ids)} tiles, {len(result.design_nm)} {features} "
                                  f"({result.kind} folder)  |  {drawing}" + run_note(result))

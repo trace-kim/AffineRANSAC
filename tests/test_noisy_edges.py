@@ -103,6 +103,8 @@ def test_the_run_says_how_many_regions_it_left_out_and_which_images_it_emptied(t
     s = replace(RUN, inner_from_design=False)
     _, text = run(tmp_path, records, replace(s, max_edge_noise_px=100.0))
     assert "Noisy edges: a region whose refined edge points scatter across the edge by more than 100 px" in text
-    assert "Noisy edges: 0 region(s) left out, in 0 of 4 images" in text and "!!" not in text
+    assert "Noisy edges: 0 region(s) left out, in 0 of 4 images" in text
+    assert not [line for line in text.splitlines() if "!!" in line and "noisy" in line]  # (both sides of every band
+    # kept: the design comparison names the images whose outer contours lie on no design edge, D207)
     _, text = run(tmp_path, records, replace(s, max_edge_noise_px=0.001))  # every region
     assert "!! 4 image(s) left without a contour by the noisy-edge limit: ['T0', 'T1', 'T2', 'T3']" in text

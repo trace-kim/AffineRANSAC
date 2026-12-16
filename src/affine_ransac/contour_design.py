@@ -14,6 +14,8 @@ edges lie apart across the edges, edges facing the same way only. Two things dif
   neighbours (as registration.design_errors_after_stitching does for contacts, D143).
 - outline_fits(): every design outline of every placed image measured against the image's contours: its shift and
   growth, the shift only along the ways its edges face both ways (D208).
+- outline_observations(): the whole outlines measured both ways as observations, as contacts paired with their design
+  are, for the calibrations (D209).
 """
 
 from dataclasses import dataclass
@@ -25,7 +27,7 @@ from affine_ransac.contour_stitching import (GATE_PX, MIN_POINTS, SHARED_NOISE_P
                                              facing_tree, grid_shifts, mismatch, separate_groups, thinned, tile_box)
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.overlap import points_in_box
-from affine_ransac.registration import MIN_FOLLOWED
+from affine_ransac.registration import MIN_FOLLOWED, DesignErrors, registration_error
 
 FRAME_PX = GATE_PX  # design edge points closer than this many pixels to the field's border are left out (the clip's frame)
 CORNER_DEG = 45.0   # a design outline has a corner where it turns by at least this much (corner_margin_nm)
@@ -418,3 +420,22 @@ def outline_row(image: int, outline: int, centroid, whole: bool, seen: bool, apa
     return (image, outline, centroid, whole, seen, len(apart), used, directions,
             shift if directions == 2 else nan2, across, float(across @ shift) if directions == 1 else np.nan,
             -growth if directions else np.nan, rms)
+
+
+def outline_observations(fits: OutlineFits, sem_corrections: np.ndarray, design_corrections: np.ndarray,
+                         skipped: dict) -> tuple[DesignErrors, list[np.ndarray], list[np.ndarray]]:
+    """The outlines measured both ways and whole in their clip as observations, as a contact run pairs its contacts
+    with their design (registration.DesignErrors, D209): design, the outline's centroid where the design was
+    stitched; SEM, that moved by its shift. An outline cut by its clip's frame is left out: its centroid there is not
+    the pattern's, so the same pattern seen by two images would give two points at two places. sem_corrections,
+    design_corrections: (n, 2) the two stitchings'; skipped: image -> why it was not placed (design_offsets).
+    Returns (the observations, per image its SEM points and its design points at the nominal placement)."""
+    n = len(sem_corrections)
+    rows = (fits.directions == 2) & fits.whole
+    tile, design = fits.image[rows], fits.centroid[rows]
+    sem = design + fits.shift[rows]
+    nominal = design - design_corrections[tile]
+    observations = DesignErrors(tile, design, sem, registration_error(sem, design), nominal, dict(skipped))
+    sem_points = [sem[tile == k] - sem_corrections[k] for k in range(n)]
+    design_points = [nominal[tile == k] for k in range(n)]
+    return observations, sem_points, design_points

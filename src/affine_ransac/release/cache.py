@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 
 from affine_ransac import __version__
-from affine_ransac.analysis import ContactSizes, saved_settings
+from affine_ransac.analysis import ContactSizes, saved_settings, uses_design_side
 from affine_ransac.fitting.moving_window import MovingWindowResult
 from affine_ransac.intrafield import IntrafieldMap
 from affine_ransac.release.analysis import Observations, ReleaseResult
@@ -98,6 +98,8 @@ def run_arrays(result: ReleaseResult) -> dict:
     if result.observations is not None:  # optional (D193): what the calibration takes, to redo it alone
         _put_fields(arrays, "observations", result.observations)
         _put_parts(arrays, "members", result.members, np.empty(0, dtype=np.int64))
+    if len(result.design_offsets):  # optional (D209): a pattern-contours run's offset of every image from its design
+        arrays["design_offsets"] = result.design_offsets
     info = {"format": FORMAT, "version": result.version, "analysis": result.analysis,
             "saved": time.strftime("%Y-%m-%d %H:%M"), "folder": result.folder, "kind": result.kind,
             "settings": asdict(result.settings), "tile_ids": result.tile_ids, "image_paths": result.image_paths,
@@ -207,5 +209,9 @@ def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:
             group=arrays["group"] if "group" in arrays else np.zeros(0, dtype=np.int64),
             observations=(_get_fields(arrays, "observations", Observations) if "observations/tile" in arrays
                           else None),
-            members=_get_parts(arrays, "members") if "members/lengths" in arrays else None)
+            members=_get_parts(arrays, "members") if "members/lengths" in arrays else None,
+            # pattern contours (D209): every image's offset from its design; with the inner side from the design,
+            # the clips the contours were kept by (Load contours reads those), the run's own
+            design_offsets=arrays["design_offsets"] if "design_offsets" in arrays else np.zeros((0, 2)),
+            contour_clips=list(info["oas_paths"]) if uses_design_side(settings) else [])
     return result, info["saved"]

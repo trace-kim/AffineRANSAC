@@ -477,7 +477,8 @@ inner and its outer side. Upscaled, the contours are given in the image's own pi
 window's contour layers draw them (closed ones closed, open ones as they are; no centres) and its line gives the
 number of contours, how many are closed and how many open. A run with `pattern` contours stitches the images by
 these contours (S5, *Stitching by contours*, D156), places each image's design on them and measures every design
-outline there (S6, *Contours against the design*, D207, D208) and stops there; a run with lines is refused. Synthetic (`tests/test_contours.py`, bright patterns
+outline there (S6, *Contours against the design*, D207, D208), and calibrates the patterns measured both ways as
+contacts are (D209); a run with lines is refused. Synthetic (`tests/test_contours.py`, bright patterns
 rendered at known sub-pixel positions): vertical lines through the image, one open contour per edge within 0.05 px,
 facing out of its line; a line 30° off the x axis, both edges within 0.1 px; a ring, outer and inner radius within
 0.1 px, the inner contour facing the centre; contacts (`render_tile`): the closed contours are the contacts
@@ -660,8 +661,8 @@ which constrains only the position perpendicular to the line. Code in S4–S8 sh
 `Feature` interface, not assume "always a 2-D point". For v1, only the point implementation
 exists; the line edges of D153 and the contours of any pattern of D155 (edge points with the direction they face) are
 found per image; the contours stitch the images (S5, *Stitching by contours*, D156) and each image's design is placed
-on them and every design outline measured there (S6, *Contours against the design*, D207, D208), in the log only:
-not yet in S7–S8.
+on them and every design outline measured there (S6, *Contours against the design*, D207, D208); the whole ones
+measured both ways go to S7–S8 as contacts do (D209), those measured across only not yet.
 
 ### S3 — Nominal placement
 Apply pixel → tile-local → nominal stage using the metadata and `R_stage` (§3). This is the
@@ -1135,11 +1136,10 @@ distance across the edges between the two images' paired edges, the check that n
 The run (`release/analysis.stitch_by_contours`): every image's contours in worker processes, the placement (one
 process; the status bar counts the images placed; `lined_up` only on the image's edge points in its overlaps), the two
 summary log lines and the extraction/stitching timings (D164/D165); then each image's design placed on its contours
-and every design outline measured there (S6, *Contours against the design*, D207, D208); **then it stops**: the
-calibrations and tabs on those measurements are not built.
-It ends as an `AnalysisFailed` marked `stitched_only`, whose result (no contacts; the corrections in `stitch`, the
-clips' in `design_stitch`, every image's offset from its design in `design_offsets`) the Stitching tab shows;
-nothing is saved. The tab's status shows those log lines; *Load contours*
+and every design outline measured there (S6, *Contours against the design*, D207, D208); then the whole outlines
+measured both ways calibrated as contacts are, and the run saved (D209). **Without a design clip it stops** after
+the stitching, as an `AnalysisFailed` marked `stitched_only`, whose result (no contacts; the corrections in `stitch`)
+the Stitching tab shows; nothing is saved. The tab's status shows those log lines; *Load contours*
 (`read_any_contours`) draws the detected and refined contours, open ones open, those of the tiles in view, at the
 placement shown; no centres. Not used with contours: `stitch_method`, `min_matched`, the in-image correction. A run
 with `pattern` lines (D153) is still refused. Synthetic (`tests/test_contour_stitching.py`, edge points of known
@@ -1294,14 +1294,33 @@ out. An outline the image has no contour edge on (`seen` false, near a corner or
 missing. The log: the outlines measured both ways, across only, not measured (edges facing one way), with too few
 points, and the whole ones missing; for those measured, the median and robust sigma of the shift less the image's
 offset and of the growth, and the rms left; the median share of an image's contour edge points on a design edge; with
-`corner_margin_nm` the pairs left out; with `!!` the images with missing outlines and how many. The run still stops
-after it (`stitched_only`, nothing saved). Synthetic (`tests/test_contour_design.py`): holes each moved its own way,
+`corner_margin_nm` the pairs left out; with `!!` the images with missing outlines and how many. Synthetic
+(`tests/test_contour_design.py`): holes each moved its own way,
 edges 1.5 nm out, noise 0.2 nm: every whole one's shift within 0.05 nm, growth within 0.05 nm; a line across only and a
 square cut to one side up and down only, never a shift both ways; a square whose contour is rounded at its corners
 (radius 14 nm): growth 1.43 nm, with `corner_margin_nm` 16 nm 1.50 nm; a hole without contour missing. In the run
 (`tests/test_release_contour_design.py`) the shifts less the images' offsets within 0.1 nm, a hole drawn only in one
 clip named.
-Not yet built: the measured outlines in the calibrations and the tabs.
+
+Step 3 (D209), built: **the patterns measured both ways calibrated as contacts are** (`outline_observations`, then the
+contact run's own steps). Every outline measured both ways and whole in its clip is an observation
+(`registration.DesignErrors`): design, its centroid where the design was stitched; SEM, that moved by its shift; its
+nominal design position, the centroid less its clip's stitching. An outline the clip's frame cuts is left out (logged
+with its count): its centroid there is not the pattern's, so a pattern seen by two images would give two points at
+two places. The observations of one pattern seen by several images are merged within `group_radius_nm`
+(`merge_observations`, as contacts in overlaps), and the merged patterns are the run's `sem_nm`, `design_nm`,
+`observations` and `members`, calibrated by `calibrated` (moving window or RANSAC affine, as chosen; τ as always);
+the stripes' groups as for contacts (`stripe_groups`). Per image, `sem_points` and `design_points` hold its patterns
+at the nominal placement, so the Stitching tab draws them as centres. Fewer than 3 patterns: a failed run (not
+`stitched_only`), the images not placed named. The run is saved with `design_offsets` (optional in the run file; a
+saved run with the inner side from the design takes its `.oas` paths as the clips *Load contours* reads), and its
+calibration can be redone alone (D193). The window counts *patterns*; the Contact size tab, which measures contacts,
+is not added to a contour run. `ANALYSIS` stays 11: a contact run gives the same numbers, and no contour run was saved
+before. Synthetic (`tests/test_release_contour_design.py`): the four images' 313 outlines measured both ways merge
+into 290 patterns; the pattern moved as a whole, so the calibration leaves under 0.2 nm rms; saved and opened again
+with every image's offset; in the window, Stitching and Registration tabs and no Contact size tab.
+Not yet built: the outlines measured across only in the calibrations (one-direction observations, map arrows across
+only), and the growth shown.
 
 **Realignment (D91, D93, D104, D105, rare case, off by default):** if the SEM alignment failed, every image shows
 the design some µm away from its own `.oas` (often more than one field of view), so no tile matches. With `realign`
@@ -2417,7 +2436,7 @@ AffineRANSAC/
 │  ├─ pipeline.py            # S2–S5 steps for a set of tiles
 │  ├─ contour_stitching.py   # S5 for pattern contours: images placed by their contours (D156)
 │  ├─ contour_design.py      # S6 for pattern contours: each image's design placed on its contours, every outline
-│  │                         # measured (D207, D208)
+│  │                         # measured, the calibration's points (D207–D209)
 │  ├─ analysis.py            # end-to-end flow of one folder (contour CSVs / images), D62
 │  ├─ results_file.py        # save / load an AnalysisResult (.npz), D63
 │  ├─ spectrum.py            # frequency analysis of a registration profile (Lomb–Scargle), D173

@@ -216,9 +216,11 @@ def test_a_contours_run_from_the_store_places_the_images_as_without_it(tmp_path)
     found = []
     for use in (None, store, store):
         lines = []
-        with pytest.raises(AnalysisFailed) as stopped:
-            grid_run(tmp_path, records, s, lines, store=use)
-        found.append((stopped.value.result, lines))
+        try:  # calibrated if its contacts were measured against the design as patterns (D209), else stopped
+            result = grid_run(tmp_path, records, s, lines, store=use)
+        except AnalysisFailed as stopped:
+            result = stopped.result
+        found.append((result, lines))
     (fresh, _), (first, stored), (again, read) = found
     assert "Images: 0 read from the store, 9 extracted" in stored and "Images: 9 read from the store, 0 extracted" in read
     for result, lines in found[1:]:

@@ -127,7 +127,8 @@ STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia
 LAYOUT = {
     # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped; D193 the
     # optional observations/* and members/* (what the calibration takes, to redo it alone); D195 the optional
-    # moving/inliers (those of the RANSAC affine; empty for the moving window); D196 the optional pins in the info
+    # moving/inliers (those of the RANSAC affine; empty for the moving window); D209 the optional design_offsets (a
+    # pattern-contours run's; this contour CSV run has none); D196 the optional pins in the info
     3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "group", "info",
                           "members/data", "members/lengths",
                           "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/inliers",

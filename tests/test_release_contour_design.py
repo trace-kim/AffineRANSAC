@@ -1,7 +1,8 @@
-"""MaskReg's pattern contours compared with the design (D207), on the synthetic folder of test_release_design_side (four
-overlapping images of holes and bars with their .oas clips), the pattern moved a known amount from its design: what
-the run does, nothing about the real images."""
+"""MaskReg's pattern contours compared with the design (D207 to D209), on the synthetic folder of
+test_release_design_side (four overlapping images of holes and bars with their .oas clips), the pattern moved a known
+amount from its design: what the run does, nothing about the real images."""
 
+import json
 import os
 import re
 
@@ -14,9 +15,11 @@ from types import SimpleNamespace
 import numpy as np
 import pyqtgraph as pg
 import pytest
+from pyqtgraph.Qt import QtWidgets
 
 from affine_ransac.io.design import drawn_shapes, load_layout
 from affine_ransac.release.analysis import AnalysisFailed, analyse_folder, read_contours
+from affine_ransac.release.cache import load_cache, save_cache
 from affine_ransac.release.views import PLACED_DESIGN, StitchingView
 from test_release_design_side import CENTRES, FOV, RUN, write_clip, write_image
 
@@ -42,6 +45,14 @@ def write_folder(folder: Path, without_clip: int | None = None, reversed_tone: b
 
 
 def run(folder, records, s=ON_DESIGN) -> tuple:
+    """The run, which ends calibrated: (its result, its log)."""
+    lines = []
+    result = analyse_folder(folder, "images", s, records, log=lines.append)
+    return result, "\n".join(lines)
+
+
+def stopped_run(folder, records, s=ON_DESIGN) -> tuple:
+    """A run that stops: (its AnalysisFailed, its log)."""
     lines = []
     with pytest.raises(AnalysisFailed) as stopped:
         analyse_folder(folder, "images", s, records, log=lines.append)
@@ -50,9 +61,7 @@ def run(folder, records, s=ON_DESIGN) -> tuple:
 
 def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_path):
     records = write_folder(tmp_path)
-    stopped, text = run(tmp_path, records)
-    result = stopped.result
-    assert stopped.stitched_only and "each image's design placed on them" in str(stopped)
+    result, text = run(tmp_path, records)
     assert "Design clips: 4 of 4 images have one (layer 1/0" in text
     assert "The design clips draw the patterns (their edges face as the contours')" in text
     assert "Design clips stitched by their outlines: 4 of 4 placed" in text
@@ -76,24 +85,46 @@ def nominal_offsets(result) -> np.ndarray:
     return result.design_offsets - result.stitch.corrections + result.design_stitch.corrections
 
 
+def test_the_whole_patterns_measured_both_ways_are_calibrated_and_the_run_saved(tmp_path):
+    """D209: every whole outline measured both ways an observation (design: its centroid; SEM: moved by its shift),
+    those seen by several images merged; calibrated as contacts are. The pattern moved as a whole, so the affine
+    takes it out and little is left. Saved and opened again, with every image's offset."""
+    records = write_folder(tmp_path / "data")
+    result, text = run(tmp_path / "data", records)
+    measured = re.search(r"(\d+) patterns measured both ways and whole in their clip -> (\d+) patterns", text)
+    assert measured and int(measured[1]) == len(result.observations.tile) and int(measured[2]) == len(result.sem_nm)
+    assert len(result.sem_nm) < len(result.observations.tile)  # the overlaps' patterns merged
+    assert len(result.sem_nm) > 100 and result.moving is not None
+    assert (np.sqrt(np.nanmean(result.moving.residuals ** 2, axis=0)) < 0.2).all()
+    assert sum(len(p) for p in result.sem_points) == len(result.observations.tile)  # per image, at the stage position
+    k = result.observations.tile == 1
+    assert np.allclose(result.sem_points[1], result.observations.sem_nm[k] - result.stitch.corrections[1])
+
+    save_cache(result, tmp_path / "user")
+    opened, _ = load_cache(tmp_path / "data", tmp_path / "user")
+    assert np.array_equal(opened.design_offsets, result.design_offsets) and len(opened.sem_nm) == len(result.sem_nm)
+    assert opened.contour_clips == []  # inner contours from the images alone: no clip kept them
+
+
 def test_a_clip_that_draws_the_area_around_the_patterns_is_told_and_placed_alike(tmp_path):
     records = write_folder(tmp_path, reversed_tone=True)
-    stopped, text = run(tmp_path, records)
+    result, text = run(tmp_path, records)
     assert "The design clips draw the area around the patterns (their edges face against the contours')" in text
     assert "Design placed on the contours: 4 of 4 images" in text
-    assert np.allclose(nominal_offsets(stopped.result), SHIFT, atol=0.6)
+    assert np.allclose(nominal_offsets(result), SHIFT, atol=0.6)
 
 
 def test_an_image_without_a_clip_is_named_and_a_folder_without_clips_stops_after_the_stitching_as_before(tmp_path):
     records = write_folder(tmp_path / "one", without_clip=2)
-    stopped, text = run(tmp_path / "one", records)
+    result, text = run(tmp_path / "one", records)
     assert "Design clips: 3 of 4 images have one" in text
     assert "!! 1 image(s) NOT PLACED on their design: {'T2': 'no design clip'}" in text
-    assert np.isnan(stopped.result.design_offsets[2]).all() and stopped.result.oas_paths[2] == ""
+    assert np.isnan(result.design_offsets[2]).all() and result.oas_paths[2] == ""
+    assert 2 not in result.observations.tile and len(result.sem_points[2]) == 0
 
     records = [replace_clip(r) for r in write_folder(tmp_path / "none")]
-    stopped, text = run(tmp_path / "none", records)
-    assert "!! Not compared with the design: no image has an .oas clip" in text
+    stopped, text = stopped_run(tmp_path / "none", records)
+    assert stopped.stitched_only and "!! Not compared with the design: no image has an .oas clip" in text
     assert "The images are stitched by their contours (Stitching tab)" in str(stopped)
     assert stopped.result.oas_paths == [] and len(stopped.result.design_offsets) == 0
 
@@ -114,13 +145,43 @@ def replace_clip(record):
     return record
 
 
+def test_maskreg_shows_a_contour_run_calibrated_saves_it_and_adds_no_contact_size_tab(tmp_path, monkeypatch):
+    """D209: the window shows the run's Stitching and Registration tabs and counts its patterns; the Contact size tab
+    (it measures contacts) is not added, ticked or not; the run is saved."""
+    from affine_ransac.release import app as release_app
+    from affine_ransac.release.cache import CACHE_NAME
+    from test_release import make_window, wait
+    data = tmp_path / "data"
+    records = write_folder(data)
+    monkeypatch.setattr(release_app, "image_records", lambda folder: records)
+    monkeypatch.setattr(release_app, "folder_kind", lambda folder: "images")  # its images are PNG, told by .jpg
+    said = []
+    for kind in ("critical", "information", "warning", "question"):
+        monkeypatch.setattr(QtWidgets.QMessageBox, kind, lambda *args, kind=kind: said.append((kind, args[2])))
+    window = make_window(tmp_path)
+    window.preferences.setValue("settings", json.dumps({
+        "pattern": "contours", "detection": "band", "dark_contacts": True, "min_area_px": 5, "max_match_nm": 20.0,
+        "inner_contours": True}))
+    window.size_action.setChecked(True)
+    window.open_folder(str(data))
+    wait(window)
+    assert said == []
+    tabs = window.centralWidget()
+    assert window.failure is None and [tabs.tabText(k) for k in range(tabs.count())] == ["Stitching", "Registration"]
+    assert f"4 tiles, {len(window.result.design_nm)} patterns" in window.status.idle.text()
+    assert (data / CACHE_NAME).is_file()
+    window.size_action.setChecked(False)
+    window.size_action.setChecked(True)
+    assert tabs.count() == 2
+    window.close()
+
+
 def test_load_contours_draws_every_clip_where_the_run_placed_it_off_at_start(tmp_path):
     """The Stitching tab's layer Design outlines: offered once the contours are loaded, not ticked; at Stitched each
     clip at its stitched place moved by its image's offset (on the contours), at Nominal at the image's stage
     position."""
     pg.mkQApp()
-    stopped, _ = run(tmp_path, write_folder(tmp_path))
-    result = stopped.result
+    result, _ = run(tmp_path, write_folder(tmp_path))
     view = StitchingView(result, use_opengl=False, on_load_contours=lambda: None)
     view.resize(1200, 800)
     view.show()

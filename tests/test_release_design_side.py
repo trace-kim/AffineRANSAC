@@ -86,10 +86,14 @@ def write_folder(folder: Path, without_clip: int | None = None) -> list:
 
 
 def run(folder, records, s=RUN, store=None) -> tuple:
+    """(the run's result, its log): calibrated where its patterns were compared with the design (D209), else what a
+    run that stopped found."""
     lines = []
-    with pytest.raises(AnalysisFailed) as stopped:
-        analyse_folder(folder, "images", s, records, log=lines.append, store=store)
-    return stopped.value.result, "\n".join(lines)
+    try:
+        result = analyse_folder(folder, "images", s, records, log=lines.append, store=store)
+    except AnalysisFailed as stopped:
+        result = stopped.result
+    return result, "\n".join(lines)
 
 
 def contour_count(text: str) -> tuple[int, int]:

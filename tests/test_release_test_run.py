@@ -284,10 +284,12 @@ def test_with_no_folder_open_cancel_analyses_nothing_and_a_contour_folder_is_ref
 
 
 def test_a_test_run_that_stops_after_the_stitching_is_marked_and_repeated(tmp_path, monkeypatch):
-    """Pattern contours stops after the stitching (D156): the partial result of a test run is marked as one, and the
-    restart repeats it on the same images."""
+    """Pattern contours without a design clip stops after the stitching (D156, D209): the partial result of a test run
+    is marked as one, and the restart repeats it on the same images."""
     data = tmp_path / "data"
     records = write_grid_folder(data)
+    for record in records:  # with its clips it would be compared with the design and calibrated
+        record.oas_path = None
     monkeypatch.setattr(release_app, "image_records", lambda folder: records)
     monkeypatch.setattr(QtWidgets.QFileDialog, "getExistingDirectory", lambda *args: str(data))
     chosen = [str(records[k].image_path) for k in CORNER]

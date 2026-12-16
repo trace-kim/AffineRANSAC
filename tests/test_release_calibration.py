@@ -256,11 +256,13 @@ def test_horizontal_ls_keeps_the_moving_window_and_its_choosers_are_disabled(tmp
 def test_the_method_chooser_does_not_act_on_pattern_contours(tmp_path):
     """Pattern contours stitches the images by their contours (D156): no stitching method to choose."""
     records = write_grid_folder(tmp_path, 2, 2)
-    with pytest.raises(AnalysisFailed) as stopped:
-        grid_run(tmp_path, records, replace(GRID, pattern="contours"))
+    try:  # calibrated if its contacts were measured against the design as patterns (D209), else stopped
+        result = grid_run(tmp_path, records, replace(GRID, pattern="contours"))
+    except AnalysisFailed as stopped:
+        result = stopped.result
     style.setup()
     pg.mkQApp()
-    view = StitchingView(stopped.value.result, use_opengl=False, on_method=lambda method: pytest.fail("chosen"))
+    view = StitchingView(result, use_opengl=False, on_method=lambda method: pytest.fail("chosen"))
     assert not view.method.isEnabled() and "contours" in view.method.toolTip()
     assert view.method.currentText() == "all overlaps"
     view.close()
