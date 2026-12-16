@@ -9,6 +9,11 @@ from affine_ransac.contour_stitching import EdgePoints, mismatch, tile_box
 from affine_ransac.step_log import StepLog
 
 
+def sectors(log: StepLog) -> dict:
+    """The log's counts of facing sectors by the way they were correlated (it also counts grid cells, D210)."""
+    return {name: count for name, count in log.counts.items() if name.endswith("_sectors")}
+
+
 @pytest.mark.parametrize("bin_nm", [0.13, 1.0, 1.7, 2.5])
 @pytest.mark.parametrize("kind", ["empty", "corners", "duplicates", "dense"])
 def test_local_distance_painting_equals_capped_edt(bin_nm, kind):
@@ -86,7 +91,7 @@ def test_compact_edges_need_neither_fft_nor_distance_transform(monkeypatch, tran
     box, log = tile_box([0, 0], [130, 130]), StepLog()
     total, count = mismatch(edges, box, edges, box, 8, 1.0, log=log)
     assert total[8, 8] == 0 and count[8, 8] == len(xy)
-    assert log.counts == {"run_sum_sectors": 1}
+    assert sectors(log) == {"run_sum_sectors": 1}
 
 
 def test_fragmented_sector_uses_fft_and_matches_direct_grid_distances():
@@ -100,7 +105,7 @@ def test_fragmented_sector_uses_fft_and_matches_direct_grid_distances():
     expected, expected_count = direct_mismatch(points, box, points, box, 12, 1.0)
     np.testing.assert_array_equal(count, expected_count)
     np.testing.assert_allclose(total, expected, atol=3e-4, rtol=2e-6)
-    assert log.counts == {"fft_sectors": 1}
+    assert sectors(log) == {"fft_sectors": 1}
 
 
 def test_mixed_run_and_fft_sectors_add_to_the_same_complete_grid():
@@ -116,4 +121,4 @@ def test_mixed_run_and_fft_sectors_add_to_the_same_complete_grid():
     expected, expected_count = direct_mismatch(points, box, points, box, 10, 1.0)
     np.testing.assert_array_equal(count, expected_count)
     np.testing.assert_allclose(total, expected, atol=3e-4, rtol=2e-6)
-    assert log.counts == {"fft_sectors": 1, "run_sum_sectors": 1}
+    assert sectors(log) == {"fft_sectors": 1, "run_sum_sectors": 1}
