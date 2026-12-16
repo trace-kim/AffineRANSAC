@@ -133,6 +133,8 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   square of the patterns per image (same results). Every step of the comparison logs its time as it finishes, the
   status bar counts the images while the design is placed and the patterns measured, and the run's last line gives
   each stage's time and the slowest. The searches also log where their time went and how much they compared (D210).
+- *Contour diagnosis*: the settings **scroll** when the window is shorter than they are, so that the window fits the
+  screen and the last ones (*Edge refinement*, with `max_edge_noise_px` and `smooth_window`) can be reached (D211).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

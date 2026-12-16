@@ -64,6 +64,17 @@ def test_the_window_edits_every_contour_setting_in_its_groups():
     assert dict(GROUPS)["Edge refinement"][-2:] == ("max_edge_noise_px", "smooth_window")  # after the refinement
 
 
+def test_the_settings_scroll_so_the_window_fits_a_screen_shorter_than_them():
+    """D211: the settings column scrolls; the window's smallest height does not grow with the settings."""
+    style.setup()
+    pg.mkQApp()
+    dialog = ContourDialog(SETTINGS)
+    column = dialog.settings_area.widget()
+    assert column.layout().itemAt(column.layout().count() - 2).widget().title() == "Edge refinement"
+    assert dialog.minimumSizeHint().height() < column.minimumSizeHint().height() / 2
+    dialog.close()
+
+
 def test_the_window_shows_the_contacts_a_run_finds(tmp_path):
     dialog, path = open_dialog(tmp_path)
     image = load_sem_image(path)

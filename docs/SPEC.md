@@ -2219,7 +2219,8 @@ frame and under the same layers; the grey level under the cursor is then of that
 settings (D128) in
 groups, *Pre-processing*, *Detection (thresholding)* and *Edge refinement*, named as in *Parameters*, what each does in
 its tooltip; those that change nothing given the others are greyed (`min_solidity` unless band, the refinement's options
-with refinement none). **Get contours** retrieves contours in a background thread. **Auto retrieve** (unchecked each
+with refinement none). The settings are a column that scrolls when the window is shorter than they are, so that the
+window fits any screen (D211). **Get contours** retrieves contours in a background thread. **Auto retrieve** (unchecked each
 time the window opens) also retrieves them on image load and after a 150 ms pause in editing. Loading an image or
 changing settings clears the overlays and discards any outdated result (D168). `contour_dialog.diagnose` calls the
 run's own extraction functions and uses the same thresholding code for the mask. Layers (check boxes; the legend lists those shown, named after the
