@@ -89,7 +89,7 @@ def covered_counts(image: np.ndarray, covered_x: np.ndarray, covered_y: np.ndarr
 
 
 def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int, bin_nm: float,
-             *, log: StepLog | None = None
+             *, log: StepLog | None = None, gate_px: float = GATE_PX
              ) -> tuple[np.ndarray, np.ndarray]:
     """How well my image's edges lie on those of a placed image, for every shift of mine up to `reach` bins each way.
 
@@ -97,8 +97,9 @@ def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int
     position; bin_nm: the grid the shifts are tried on (the pixel size).
     Returns (total, count), each (2 reach + 1, 2 reach + 1): at [a, b], mine shifted by ((b - reach) bin_nm,
     (a - reach) bin_nm): count, my edge points that then lie inside their image; total, the sum over them of the
-    squared distance (nm², at most the gate, GATE_PX bins) to their nearest edge facing the same way (the same
-    SECTORS sector or the one beside it). total / count is small where the edges lie on each other.
+    squared distance (nm², at most the gate, gate_px bins: GATE_PX between two images) to their nearest edge facing
+    the same way (the same SECTORS sector or the one beside it). total / count is small where the edges lie on each
+    other.
     The total comes from correlations by facing direction: my points as an image, against the image of the distance
     to their edges (chamfer matching). Compact point runs use row sums; other sectors share an FFT. Every point
     contributes a rectangle to the small search grid for the coverage counts. No point or shift is dropped."""
@@ -136,7 +137,7 @@ def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int
     spectrum = None
     for sector in np.unique(my_sector):
         facing = (their_sector == sector) | (their_other == sector)
-        cost = capped_cost(jy[facing], jx[facing], (high, wide), bin_nm, GATE_PX)
+        cost = capped_cost(jy[facing], jx[facing], (high, wide), bin_nm, gate_px)
         cost *= covered
         rows, columns = iy[my_sector == sector], ix[my_sector == sector]
         runs, weights, transposed = compact_runs(rows, columns, (h, w))

@@ -51,8 +51,9 @@ def write_image(path: Path, centre, seed: int):
     encoded.tofile(str(path))
 
 
-def write_clip(path: Path, centre):
-    """The clip of the field around centre, tile-local nm, the shapes cut at the field (layer 1/0, dbu 0.1 nm)."""
+def write_clip(path: Path, centre, around: bool = False):
+    """The clip of the field around centre, tile-local nm, the shapes cut at the field (layer 1/0, dbu 0.1 nm). around:
+    it draws the area around the patterns instead (the field less the shapes)."""
     layout = kdb.Layout()
     layout.dbu = 0.0001
     top = layout.create_cell("TOP")
@@ -65,7 +66,8 @@ def write_clip(path: Path, centre):
         shapes.insert(kdb.Box(round((x0 - centre[0]) * 10), round((y0 - centre[1]) * 10),
                               round((x1 - centre[0]) * 10), round((y1 - centre[1]) * 10)))
     half = round(FOV / 2 * 10)
-    top.shapes(layout.layer(1, 0)).insert(shapes & kdb.Region(kdb.Box(-half, -half, half, half)))
+    field = kdb.Region(kdb.Box(-half, -half, half, half))
+    top.shapes(layout.layer(1, 0)).insert(field - shapes if around else shapes & field)
     layout.write(str(path))
 
 
@@ -167,7 +169,9 @@ def test_inner_contours_only_needs_no_clip(tmp_path):
     _, text_both = run(tmp_path, records, replace(RUN, inner_from_design=False))
     _, text = run(tmp_path, records, replace(RUN, inner_from_design=False, inner_contours=True))
     assert "Inner contours only: a region with another region inside it is the background" in text
-    assert "Inner side from the design" not in text and "!!" not in text
+    assert "Inner side from the design" not in text
+    assert [line for line in text.splitlines() if "!!" in line] == [
+        "!! Not compared with the design: no image has an .oas clip"]  # D207: nothing to compare with
     closed_both, open_both = contour_count(text_both)
     closed, opened = contour_count(text)
     assert closed < closed_both and opened < open_both

@@ -476,7 +476,8 @@ contrast check. With `detection` band the mask is everything but the band, so ea
 inner and its outer side. Upscaled, the contours are given in the image's own pixels (`in_image_contours`). The
 window's contour layers draw them (closed ones closed, open ones as they are; no centres) and its line gives the
 number of contours, how many are closed and how many open. A run with `pattern` contours stitches the images by
-these contours and stops there (S5, *Stitching by contours*, D156); a run with lines is refused. Synthetic (`tests/test_contours.py`, bright patterns
+these contours (S5, *Stitching by contours*, D156), places each image's design on them (S6, *Contours against the
+design*, D207) and stops there; a run with lines is refused. Synthetic (`tests/test_contours.py`, bright patterns
 rendered at known sub-pixel positions): vertical lines through the image, one open contour per edge within 0.05 px,
 facing out of its line; a line 30° off the x axis, both edges within 0.1 px; a ring, outer and inner radius within
 0.1 px, the inner contour facing the centre; contacts (`render_tile`): the closed contours are the contacts
@@ -658,7 +659,8 @@ The feature abstraction must allow a future `LineEdgeFeature` (for line & space 
 which constrains only the position perpendicular to the line. Code in S4–S8 should depend on a
 `Feature` interface, not assume "always a 2-D point". For v1, only the point implementation
 exists; the line edges of D153 and the contours of any pattern of D155 (edge points with the direction they face) are
-found per image; the contours stitch the images (S5, *Stitching by contours*, D156) and are not yet used by S6–S8.
+found per image; the contours stitch the images (S5, *Stitching by contours*, D156) and each image's design is placed
+on them (S6, *Contours against the design*, D207); the patterns are not yet measured (S6–S8).
 
 ### S3 — Nominal placement
 Apply pixel → tile-local → nominal stage using the metadata and `R_stage` (§3). This is the
@@ -1131,9 +1133,11 @@ distance across the edges between the two images' paired edges, the check that n
 (logged: the median over the overlaps and the largest).
 The run (`release/analysis.stitch_by_contours`): every image's contours in worker processes, the placement (one
 process; the status bar counts the images placed; `lined_up` only on the image's edge points in its overlaps), the two
-summary log lines and the extraction/stitching timings (D164/D165); **then it stops**: comparing contours with the design (S6) is not built. It ends as an `AnalysisFailed`
-marked `stitched_only`, whose result (no contacts, no design; the corrections in `stitch`) the Stitching tab shows;
-nothing is saved, and no `.oas` is read. The tab's status shows those log lines; *Load contours*
+summary log lines and the extraction/stitching timings (D164/D165); then each image's design placed on its contours
+(S6, *Contours against the design*, D207); **then it stops**: measuring the patterns against the design is not built.
+It ends as an `AnalysisFailed` marked `stitched_only`, whose result (no contacts; the corrections in `stitch`, the
+clips' in `design_stitch`, every image's offset from its design in `design_offsets`) the Stitching tab shows;
+nothing is saved. The tab's status shows those log lines; *Load contours*
 (`read_any_contours`) draws the detected and refined contours, open ones open, those of the tiles in view, at the
 placement shown; no centres. Not used with contours: `stitch_method`, `min_matched`, the in-image correction. A run
 with `pattern` lines (D153) is still refused. Synthetic (`tests/test_contour_stitching.py`, edge points of known
@@ -1214,6 +1218,57 @@ matter (the design is ideal, D105; a whole-pitch term between two SEM images is 
 its own, which can differ from its neighbours' by whole pitches. Contacts of an image moved
 out beyond every design file are not paired. `match_shift_nm` holds each tile's offset after the corrections;
 `ambiguous` and `match_mismatches` are None.
+
+**Contours against the design (D207; MaskReg, `pattern` contours).** `contour_design.py`, run by
+`release/analysis.placed_on_design` after the stitching by contours (S5). A clip is ideal, so it is compared with the
+image's contours as two images are by the stitching by contours: by the distance across the edges, edges facing the
+same way only, with two differences: the **gate is `design_tolerance_nm`**, not `GATE_PX` pixels (a contour lies on one
+side of the white band, and the mask has its own size error, so every edge of a pattern can lie some nm off its design
+edge), and **a clip may draw the area around the patterns**, its edges then facing the other way. Step 1, built:
+1. **The clips as edge points** (`design_edges`): each image's clip (`io.design.drawn_shapes`, the layer found as for
+   contacts, `detect_layer`; none, or several layers: not compared, logged with `!!`, the run stops after the
+   stitching as before) sampled along every side at most a pixel apart (the run's pixel size), each point inside its
+   side, facing out of its drawn shape (into a hole on a hole's outline); the points closer than `FRAME_PX` (3) pixels
+   to the field's border, or outside it, left out: a shape cut by the clip's frame ends there, no edge on the mask.
+   Per shape its area centroid (holes left out).
+2. **Which way the clips draw** (`clip_tone`), told once per run on the image with the most edge points: its contours
+   against its clip at the nominal placement (`best_offset`: the search of the stitching by contours for one
+   neighbour, `mismatch` with the gate as its cap, `coarse_fit`, `exact_fits`, `as_good`, the smallest offset that fits
+   as well, up to `design_search_nm`), with the clip's edges facing either way. The way that pairs clearly more edge
+   points is taken (the wrong way pairs at most one side of a shape): the difference above three times its spread,
+   counting one point per `SHARED_NOISE_PX` pixels of edge. Not told (equal lines and spaces look alike either way, or
+   neither fits): taken as drawing the patterns, logged with `!!`. Every clip is then taken to draw that way.
+3. **The clips stitched** by their outlines, as the images are (`placed_by_contours`, up to `design_max_match_nm`):
+   the files do not quite agree in their overlaps (D30). A clip not placed: its image is not compared (`!!`).
+4. **Every image's design placed on its contours** where the two stitchings put them (`design_offsets`), as contacts
+   are paired after the stitching (D143): against its own clip and, beyond its field less `FRAME_PX`, its neighbours'.
+   The first image of every group of neighbours (no waiting image has a placed one) is the one with the most edge
+   points, matched on its own (`best_offset`; its offset from step 2 reused); every other image starts from the median
+   of its placed neighbours' offsets (the one with the most placed neighbours first). Then it is lined up
+   (`lined_up_grown`): least squares of the distances across the edges, with **one growth shared by all its edges**
+   (all lying further out, or in: the side of the band the contour takes, a size error), so that it does not move the
+   image where its edges face one way only; moved only where its edges face both ways (the normals less their mean,
+   the directions measured at least `WELL_MEASURED` as well as the best), along straight lines it keeps its
+   neighbours'; distances beyond three robust spreads left out; until it moves less than 0.01 nm. An image following
+   its neighbours that pairs fewer than `MIN_FOLLOWED` (half) of its edge points where its design is complete (two
+   gates inside its clip's field) waits for other neighbours and is matched on its own if none come. Fewer than
+   `MIN_POINTS` (40) edge points paired: not placed. So on a repeating pattern every image of a group lies on the same
+   copy of the pattern (any copy will do against the design, D105; neighbours a copy apart would not, D191).
+The offset of each image (stitched SEM − stitched design, nm, NaN if not placed) is `ReleaseResult.design_offsets`;
+the clips' stitching `design_stitch`, the clips `oas_paths`, `oas_centers` the image centres. The log: the clips read
+and their edge points; which way they draw, told on which image and how well; the clips stitched (`!!` those not); the
+images placed, following or on their own, by straight edges only; the median and range of the offsets, the median
+share of edge points within the gate and their rms across the edges; images on their own that fit several copies of a
+repeating pattern (no `!!`: any copy will do); with `!!` the images not placed and why, those under half on their
+design, and neighbours whose offsets differ by more than `design_tolerance_nm`; the time of each step. *Load
+contours* also reads every clip's outlines (`clip_outlines`): the Stitching tab's layer *Design outlines* (off at
+start), at *Stitched* each clip at its stitched place moved by its image's offset (on the contours; an image not
+placed is not drawn), at *Nominal* at the stage position. Synthetic (`tests/test_contour_design.py`: holes on a
+lattice, edges 1.5 nm out, noise 0.2 nm; `tests/test_release_contour_design.py`: the four images of holes and bars of
+D199, the pattern 2.5, −1.5 nm off its clips): the offset within 0.1 nm, either tone told, equal lines and spaces not
+told, three images on a repeating lattice on one copy though the first lies over half a pitch off; in the run every
+image placed within 0.6 nm (an image seeing y only on two holes and a rounded bar end: 0.5 nm), either tone.
+Not yet built: each pattern measured against its design (its shift and size), and the calibration and maps on them.
 
 **Realignment (D91, D93, D104, D105, rare case, off by default):** if the SEM alignment failed, every image shows
 the design some µm away from its own `.oas` (often more than one field of view), so no tile matches. With `realign`
@@ -2328,6 +2383,7 @@ AffineRANSAC/
 │  ├─ report.py              # CSV/JSON/plots
 │  ├─ pipeline.py            # S2–S5 steps for a set of tiles
 │  ├─ contour_stitching.py   # S5 for pattern contours: images placed by their contours (D156)
+│  ├─ contour_design.py      # S6 for pattern contours: each image's design placed on its contours (D207)
 │  ├─ analysis.py            # end-to-end flow of one folder (contour CSVs / images), D62
 │  ├─ results_file.py        # save / load an AnalysisResult (.npz), D63
 │  ├─ spectrum.py            # frequency analysis of a registration profile (Lomb–Scargle), D173

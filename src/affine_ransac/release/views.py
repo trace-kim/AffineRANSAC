@@ -104,6 +104,9 @@ ALIGN_TIP = ("Move the selected image by hand onto its neighbours, e.g. a whole 
              "analysis restarts from the stitching, starting it from there")
 PINS_TIP = "The images aligned by hand: where each starts the stitching and which images it covers; remove them"
 CONTOURS = ("Detected contours", "Refined contours", "Detected centres", "Refined centres")  # layers on request
+PLACED_DESIGN = "Design outlines"  # pattern contours compared with the design (D207): each clip where it was placed
+PLACED_DESIGN_TIP = ("Each image's .oas clip, outlined. Stitched: where the run placed it on the image's contours (the "
+                     "stitched design moved by the image's offset from it); Nominal: at the image's stage position")
 MAX_CONTOURS = 5000  # contacts in view whose contours are drawn; more are too small to read and slow to draw
 
 
@@ -481,7 +484,8 @@ class StitchingView(QtWidgets.QWidget):
             self.design_button.clicked.connect(on_load_design)
         loading.addWidget(self.design_button)
         loading.addSpacing(16)
-        for name in CONTOURS:  # enabled once loaded (set_contours)
+        placed_design = [PLACED_DESIGN] if len(r.design_offsets) else []  # contours compared with the design (D207)
+        for name in list(CONTOURS) + placed_design:  # enabled once loaded (set_contours)
             box = QtWidgets.QCheckBox(name)
             box.setEnabled(False)
             box.toggled.connect(self.update_visibility)
@@ -874,6 +878,17 @@ class StitchingView(QtWidgets.QWidget):
             self.boxes[name].setChecked(offered)
             self.boxes[name].setToolTip("" if offered or r.settings.pattern == "contours" else
                                         "Refinement none: the detected contours and centres are the measured ones")
+        if PLACED_DESIGN in self.boxes and contours.design is not None:  # off at start
+            if PLACED_DESIGN in self.layers:
+                self.plot.removeItem(self.layers[PLACED_DESIGN])
+                self.legend_entries = [(item, label) for item, label in self.legend_entries
+                                       if item is not self.layers[PLACED_DESIGN]]
+            item = pg.PlotDataItem(pen=pg.mkPen(style.DESIGN, width=1.5), connect="finite")
+            self.plot.addItem(item)
+            self.legend_entries.append((item, PLACED_DESIGN))
+            self.layers[PLACED_DESIGN] = item
+            self.boxes[PLACED_DESIGN].setEnabled(True)
+            self.boxes[PLACED_DESIGN].setToolTip(PLACED_DESIGN_TIP)
         self.contours_button.setEnabled(False)
         self.update_positions()
         self.update_visibility()
@@ -912,6 +927,14 @@ class StitchingView(QtWidgets.QWidget):
         for name, points in (("Detected contours", c.detected), ("Refined contours", c.refined)):
             xy = self._contour_points(points[rows], contact)  # the NaN rows between contours stay NaN
             self.layers[name].setData(xy[:, 0], xy[:, 1], connect="finite")
+        if PLACED_DESIGN in self.layers:  # the clips of the tiles in view (D207)
+            rows = np.flatnonzero(tile_in_view[c.design_tile]) if not too_many else np.empty(0, int)
+            tile = c.design_tile[rows]
+            moved = self.result.centers[tile] + self.shifts[self.mode()][1][tile]
+            if self.mode() == "stitched":  # on the contours: moved by its offset (NaN: not placed, not drawn)
+                moved = moved + self.result.design_offsets[tile]
+            xy = c.design[rows] + moved - self.origin
+            self.layers[PLACED_DESIGN].setData(xy[:, 0], xy[:, 1], connect="finite")
 
     def set_opacity(self, percent: int):
         """Opacity of the SEM images, 0 (transparent) to 100 %."""

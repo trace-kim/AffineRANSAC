@@ -110,6 +110,13 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   kept there), those that kept nothing and those whose clip may be placed wrong. *Load contours* shows the contours
   the run kept. *Contour diagnosis* finds the image's clip in its folder and says where it placed it; the layers *Left
   out by the design* and *Design clip* (off at start) show what was dropped and where the clip lies (D199).
+- **Pattern contours placed on the design** (step 1 of comparing contours with the design): after the stitching by
+  contours, every image's `.oas` clip is read as an outline; the run tells once whether the clips draw the patterns or
+  the area around them, stitches the clips by their outlines (up to `design_max_match_nm`), and places every image's
+  design on its stitched contours, each image following its neighbours (the first of each group searched up to
+  `design_search_nm`; edges within `design_tolerance_nm`). The log says how, and names with `!!` the images not
+  placed, those whose edges lie on their design for less than half, and neighbours whose offsets step. *Load
+  contours* adds the layer *Design outlines* (off at start). The run still stops there (D207).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

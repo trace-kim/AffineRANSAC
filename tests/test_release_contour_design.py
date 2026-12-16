@@ -1,0 +1,119 @@
+"""MaskReg's pattern contours compared with the design (D207), on the synthetic folder of test_release_design_side (four
+overlapping images of holes and bars with their .oas clips), the pattern moved a known amount from its design: what
+the run does, nothing about the real images."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt starts
+
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pyqtgraph as pg
+import pytest
+
+from affine_ransac.io.design import drawn_shapes, load_layout
+from affine_ransac.release.analysis import AnalysisFailed, analyse_folder, read_contours
+from affine_ransac.release.views import PLACED_DESIGN, StitchingView
+from test_release_design_side import CENTRES, FOV, RUN, write_clip, write_image
+
+SHIFT = np.array([2.5, -1.5])  # the pattern on the mask, from its design (nm)
+# one contour per edge: the insides of the bands (D200), from the images alone
+ON_DESIGN = replace(RUN, inner_from_design=False, inner_contours=True)
+
+
+def write_folder(folder: Path, without_clip: int | None = None, reversed_tone: bool = False) -> list:
+    folder.mkdir(parents=True, exist_ok=True)
+    records = []
+    for k, centre in enumerate(CENTRES):
+        image, clip = folder / f"CD{k:06d}.png", folder / f"SA{k:06d}.oas"
+        write_image(image, np.array(centre) - SHIFT, seed=k)  # the field of the moved pattern around centre
+        write_clip(clip, centre, reversed_tone)
+        records.append(SimpleNamespace(tile_id=f"T{k}", image_path=image,
+                                       oas_path=None if k == without_clip else clip, center_x_nm=centre[0],
+                                       center_y_nm=centre[1], fov_x_nm=FOV, fov_y_nm=FOV))
+    return records
+
+
+def run(folder, records, s=ON_DESIGN) -> tuple:
+    lines = []
+    with pytest.raises(AnalysisFailed) as stopped:
+        analyse_folder(folder, "images", s, records, log=lines.append)
+    return stopped.value, "\n".join(lines)
+
+
+def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_path):
+    records = write_folder(tmp_path)
+    stopped, text = run(tmp_path, records)
+    result = stopped.result
+    assert stopped.stitched_only and "each image's design placed on them" in str(stopped)
+    assert "Design clips: 4 of 4 images have one (layer 1/0" in text
+    assert "The design clips draw the patterns (their edges face as the contours')" in text
+    assert "Design clips stitched by their outlines: 4 of 4 placed" in text
+    assert "Design placed on the contours: 4 of 4 images, 3 following their neighbours, 1 matched on their own" in text
+    assert "!!" not in text
+    assert result.oas_paths == [str(r.oas_path) for r in records] and np.allclose(result.oas_centers, CENTRES)
+    assert np.allclose(result.design_stitch.corrections, 0, atol=0.05)  # the clips agree
+    assert np.allclose(nominal_offsets(result), SHIFT, atol=0.6)
+
+
+def nominal_offsets(result) -> np.ndarray:
+    """Every image's offset SEM − design without the two stitchings' corrections: the pattern's shift on the mask
+    (within 0.6 nm: T1 sees y on two holes and the rounded end of a bar alone, whose design end is square; the offset
+    only chooses which edges pair)."""
+    return result.design_offsets - result.stitch.corrections + result.design_stitch.corrections
+
+
+def test_a_clip_that_draws_the_area_around_the_patterns_is_told_and_placed_alike(tmp_path):
+    records = write_folder(tmp_path, reversed_tone=True)
+    stopped, text = run(tmp_path, records)
+    assert "The design clips draw the area around the patterns (their edges face against the contours')" in text
+    assert "Design placed on the contours: 4 of 4 images" in text
+    assert np.allclose(nominal_offsets(stopped.result), SHIFT, atol=0.6)
+
+
+def test_an_image_without_a_clip_is_named_and_a_folder_without_clips_stops_after_the_stitching_as_before(tmp_path):
+    records = write_folder(tmp_path / "one", without_clip=2)
+    stopped, text = run(tmp_path / "one", records)
+    assert "Design clips: 3 of 4 images have one" in text
+    assert "!! 1 image(s) NOT PLACED on their design: {'T2': 'no design clip'}" in text
+    assert np.isnan(stopped.result.design_offsets[2]).all() and stopped.result.oas_paths[2] == ""
+
+    records = [replace_clip(r) for r in write_folder(tmp_path / "none")]
+    stopped, text = run(tmp_path / "none", records)
+    assert "!! Not compared with the design: no image has an .oas clip" in text
+    assert "The images are stitched by their contours (Stitching tab)" in str(stopped)
+    assert stopped.result.oas_paths == [] and len(stopped.result.design_offsets) == 0
+
+
+def replace_clip(record):
+    record.oas_path = None
+    return record
+
+
+def test_load_contours_draws_every_clip_where_the_run_placed_it_off_at_start(tmp_path):
+    """The Stitching tab's layer Design outlines: offered once the contours are loaded, not ticked; at Stitched each
+    clip at its stitched place moved by its image's offset (on the contours), at Nominal at the image's stage
+    position."""
+    pg.mkQApp()
+    stopped, _ = run(tmp_path, write_folder(tmp_path))
+    result = stopped.result
+    view = StitchingView(result, use_opengl=False, on_load_contours=lambda: None)
+    view.resize(1200, 800)
+    view.show()
+    assert not view.boxes[PLACED_DESIGN].isEnabled() and PLACED_DESIGN not in view.layers
+    view.set_contours(read_contours(result))
+    assert view.boxes[PLACED_DESIGN].isEnabled() and not view.boxes[PLACED_DESIGN].isChecked()
+    view.plot.vb.setRange(xRange=(-700, 700), yRange=(-700, 700), padding=0)  # every tile in view
+    view.update_contours()
+    first = drawn_shapes(load_layout(result.oas_paths[0]), 1, 0)[0][0]  # tile 0's first outline, tile-local nm
+    x, y = view.layers[PLACED_DESIGN].getData()
+    expected = first[0] + result.centers[0] + result.design_stitch.corrections[0] + result.design_offsets[0]
+    assert np.allclose((x[0], y[0]), expected - view.origin)
+    view.placement.setCurrentIndex(1)  # Nominal (the placement chooser calls update_positions)
+    assert view.mode() == "nominal"
+    x, y = view.layers[PLACED_DESIGN].getData()
+    assert np.allclose((x[0], y[0]), first[0] + result.centers[0] - view.origin)
+    view.close()

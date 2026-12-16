@@ -94,6 +94,8 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   option, off, to leave out edge points near the design's corners (corner rounding); (3) shapes measured both ways as
   points through the existing calibrations and tabs (merged over overlaps by `group_radius_nm`); (4) shapes measured
   across only, as one-direction observations in both calibrations, map arrows across only; (5) the size change shown.
+  User, 2026-12-16: "Okay go ahead" (steps 1 to 3, one commit each, then their run). **Step 1 built (D207)**, with
+  the clips stitched too (D30) and one tone per run; not run on the real data.
 - **Parameters tidy-up**, agreed 2026-10-30, one at a time: (a) `min_matched` default 2 (code checked: still 5;
   check whether `ANALYSIS` must rise); (b) a "Default" set that can be restored (not settled whether an entry in the
   saved-parameters list or a restore button: ask); (c) options that do nothing with the current choices greyed out;
