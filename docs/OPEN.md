@@ -106,6 +106,12 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   cause. Every stage now logs its time and its searches' work. Waiting for: *Pattern contours run time*, the
   *Design comparison time* lines with their brackets, the images' *Contour stitching work* (`grid_cells`,
   `fft_sectors`, `edge_points`), and what differed from the run of about a minute (settings, PC).
+  Their values (78 images, `max_match_nm` 160): stitching 289 s (213 comparisons of ~1.8 M grid cells, all 8
+  sectors by FFT, pixel ~1.5 nm), design comparison 288 s (clips' stitching 61 s, lining up 130 s, ~90 s in reading
+  the clips and measuring, not sent). **Coarse-to-fine search for the images' window approved** (user, 2026-12-16:
+  "Do the course to fine but I'm going to run that on a separate session. Prepare whats needed"): not built; brief in
+  `docs/notes/2026-12-16-coarse-to-fine-plan.md`. Still pending: the seconds of *read the clips* and *measure the
+  outlines*, before deciding on reading each clip once and on lining up against the nearby design only.
 - **Parameters tidy-up**, agreed 2026-10-30, one at a time: (a) `min_matched` default 2 (code checked: still 5;
   check whether `ANALYSIS` must rise); (b) a "Default" set that can be restored (not settled whether an entry in the
   saved-parameters list or a restore button: ask); (c) options that do nothing with the current choices greyed out;
