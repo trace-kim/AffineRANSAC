@@ -217,7 +217,7 @@ class Settings:
                                                 "move their edges. The refined edge then scatters with the image's "
                                                 "noise: SMOOTH_WINDOW takes it out. Off: the edges on the denoised "
                                                 "image")
-    max_edge_noise_px: float = setting(0.0, "Pattern contours: leave out every region whose refined edge is noisier "
+    max_edge_noise_px: float = setting(0.35, "Pattern contours: leave out every region whose refined edge is noisier "
                                             "than this, all its contours: the scatter of its edge points across the "
                                             "edge (robust sigma, px), each against the mean of its NORMAL_SPAN "
                                             "neighbours on either side. For regions bounded by the faint outer slope "
@@ -304,7 +304,8 @@ CHOICES = {"ransac_placement": ("mean", "first"), "detection": ("otsu", "otsu3",
            "calibration": CALIBRATIONS}
 # What runs saved before a setting existed did, where that differs from the setting's default: a saved run is read
 # with these (saved_settings), so that it says how it was made. Remembered parameters take the defaults instead.
-BEFORE = {"refinement": "steepest gradient"}  # D122
+BEFORE = {"refinement": "steepest gradient",  # D122
+          "max_edge_noise_px": 0.0}  # off until its default became 0.35 (D212)
 
 
 POSITIVE = {"max_match_nm", "overlap_tolerance_nm", "design_max_match_nm", "outlier_factor", "group_radius_nm", "ransac_threshold_nm",

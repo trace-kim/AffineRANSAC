@@ -501,7 +501,7 @@ background fenced in between four touching holes kept; with detection otsu the s
 store's keys are those of before. A run logs one line when it is on; *Contour diagnosis* has it in *Detection*, greyed
 unless pattern contours, and names the regions left out *around other regions (the background)*.
 
-**Regions with noisy edges left out (D202, off by default).** Background fenced in on all sides by touching bands
+**Regions with noisy edges left out (D202; on at 0.35 px by default, D212).** Background fenced in on all sides by touching bands
 (between staggered holes) surrounds no pattern, so inner contours only keeps it; the user sees these regions with
 noisy edges. `max_edge_noise_px` (release only; `analysis.uses_edge_noise`: pattern contours and above 0;
 `find_contours(max_edge_noise_px)`, `contours.without_noisy_edges`) leaves out every region whose **edge noise** is
@@ -524,7 +524,9 @@ it is on, then the regions left out and in how many images, and `!!` the images 
 *Contour diagnosis* has it last in *Edge refinement*, greyed unless pattern contours; its line names the regions left
 out *with edge noise above …* and gives the noise of the regions kept (largest, median) and of those left out
 (smallest, median); the layer *Left out: noisy edges* (dashed, off at start, offered only with the limit on) draws
-them. *Load contours* uses it as the run did.
+them. *Load contours* uses it as the run did. **Default 0.35 px** (the user's, D212): a run saved before the setting
+existed is read with 0, off (`BEFORE`); remembered parameters and saved sets that hold a value keep it; DRAC's
+examples set 0 (DRAC has no such limit).
 
 **Smoothed contours (D204, off by default; DRAC_Delta's *Smooth contours*).** `smooth_window` (release only;
 `analysis.uses_smoothing`: pattern contours and above 0; `find_contours(smooth_window)`, `contours.smoothed_contours`)
@@ -640,7 +642,7 @@ edges (curvature radius of a few px) image blur pulls the edge slightly inward. 
 uniform radial shift of a contour does not move its centroid, so the edge rule matters for centres only
 where the edge bias is not the same all around, and through the noise. Runs saved before D122 have no
 `refinement` and are read as "steepest gradient" (`analysis.saved_settings`, `BEFORE`): a setting a
-saved run lacks takes what runs did before it existed, not today's default.
+saved run lacks takes what runs did before it existed, not today's default (also `max_edge_noise_px`: 0, D212).
 
 1. Crop the data bar. Optionally denoise (Gaussian or median, configurable σ).
 2. Detect candidates: threshold (Otsu or adaptive) + connected components, or

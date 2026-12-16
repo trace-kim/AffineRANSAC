@@ -28,7 +28,8 @@ from test_lines import line_image
 from test_pipeline import FOV, LATTICE, SIZE, render_tile
 from test_release import make_window
 
-SETTINGS = replace(DEFAULTS, detection="otsu")  # the synthetic tiles are found with otsu (test_release_versions)
+SETTINGS = replace(DEFAULTS, detection="otsu",  # the synthetic tiles are found with otsu (test_release_versions)
+                   max_edge_noise_px=0.0)  # on by default (D212): the tests of the noisy edges set it
 
 
 def open_dialog(tmp_path, settings=SETTINGS, image=None, *, automatic=True):

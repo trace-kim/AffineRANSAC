@@ -7,7 +7,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 
-from affine_ransac.analysis import Settings, any_shape_options
+from affine_ransac.analysis import Settings, any_shape_options, saved_settings
 from affine_ransac.features.contours import across_edge, edge_noise
 from affine_ransac.pipeline import find_contours
 from test_release_design_side import RUN, run, write_folder
@@ -92,10 +92,17 @@ def test_upscaled_the_noise_is_in_the_image_pixels_and_the_same_regions_go():
 
 def test_the_limit_reaches_the_extraction_only_when_on():
     """Off (0), the options are those of before, so that the store's keys stay the same (D193)."""
-    s = Settings(pattern="contours", detection="otsu")
+    s = Settings(pattern="contours", detection="otsu", max_edge_noise_px=0.0)
     assert "max_edge_noise_px" not in any_shape_options(s)
     assert any_shape_options(replace(s, max_edge_noise_px=0.4))["max_edge_noise_px"] == 0.4
     assert "max_edge_noise_px" not in any_shape_options(replace(s, max_edge_noise_px=0.4, pattern="contacts"))
+
+
+def test_the_limit_is_on_at_0_35_by_default_and_runs_saved_without_it_read_as_off():
+    """D212: the user's default; a run saved before the setting existed did not leave any region out."""
+    assert Settings().max_edge_noise_px == 0.35
+    assert saved_settings({}).max_edge_noise_px == 0.0
+    assert saved_settings({"max_edge_noise_px": 0.5}).max_edge_noise_px == 0.5
 
 
 def test_the_run_says_how_many_regions_it_left_out_and_which_images_it_emptied(tmp_path):

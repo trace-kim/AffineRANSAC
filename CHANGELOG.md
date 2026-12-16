@@ -81,7 +81,7 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   touch, gives no contour; shapes cut by the image edge keep their inner side. Background fenced in on all sides by
   touching bands is still outlined (D200). It works with every detection, otsu too, not only band (D201).
 - **Pattern contours, regions with noisy edges left out** (`max_edge_noise_px` in *Analysis → Parameters*, *Contour
-  detection*, and in *Contour diagnosis*, *Edge refinement*; 0 = off, the default): a region whose refined edge
+  detection*, and in *Contour diagnosis*, *Edge refinement*; 0 = off; 0.35 by default, D212): a region whose refined edge
   points scatter across the edge by more than this many pixels gives no contour, such as the background pinched off
   between touching bands. The diagnosis window gives the noise of the regions kept and left out, and draws those
   left out on request; a run logs how many it left out and, with `!!`, the images it left without a contour (D202).
@@ -135,6 +135,9 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   each stage's time and the slowest. The searches also log where their time went and how much they compared (D210).
 - *Contour diagnosis*: the settings **scroll** when the window is shorter than they are, so that the window fits the
   screen and the last ones (*Edge refinement*, with `max_edge_noise_px` and `smooth_window`) can be reached (D211).
+- Pattern contours: `max_edge_noise_px` is **0.35 px by default** (was 0, off). Parameters you used before keep their
+  value; type 0.35 once if yours shows 0. Runs saved before the setting existed still read as off, and the `DRAC: …`
+  examples set 0 (D212).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

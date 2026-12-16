@@ -134,7 +134,7 @@ def test_every_example_of_drac_gives_all_the_contour_detection_parameters_and_va
         assert list(values) == list(CONTOUR_DETECTION)
         check_settings(replace(DEFAULTS, **values), "images")
     assert example_values("Any pattern") == {**{n: getattr(DEFAULTS, n) for n in CONTOUR_DETECTION},
-                                             "pattern": "contours", "detection": "otsu"}
+                                             "pattern": "contours", "detection": "otsu", "max_edge_noise_px": 0.0}
 
 
 def test_an_example_of_drac_loads_the_contour_detection_only_and_is_neither_deleted_nor_saved_over(tmp_path,

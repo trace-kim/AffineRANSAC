@@ -105,9 +105,10 @@ def loaded(settings: Settings, values: dict) -> Settings:
 
 
 def example_values(name: str) -> dict:
-    """Every contour detection parameter of DRAC's example `name` (EXAMPLES, without DRAC in front)."""
+    """Every contour detection parameter of DRAC's example `name` (EXAMPLES, without DRAC in front). The limit on the
+    edge noise, on by default in MaskReg (D212), is off: DRAC has none."""
     return {**{parameter: getattr(DEFAULTS, parameter) for parameter in CONTOUR_DETECTION}, "detection": "otsu",
-            **EXAMPLES[name][1]}
+            "max_edge_noise_px": 0.0, **EXAMPLES[name][1]}
 
 
 class ParametersDialog(SettingsDialog):
