@@ -144,6 +144,15 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   differently. Where a pattern repeats within the window it searches the whole window instead and is then slower
   than off; the log says how often. Every pattern-contours run now logs a *Placement fingerprint*: the same in two
   runs means every image was placed the same to 0.01 nm. Saved runs are not affected (D213).
+- **Analysis 12.** Pattern contours, **faster stitching on any data**: the images waiting for a place are searched
+  at the same time on the CPU's threads, and the searches can run on NVIDIA GPUs: *Analysis → Contour stitching on*
+  (*CPU only* at first; 1 GPU, 2 GPUs, ... up to all this PC has; remembered per PC). The method, its order and its
+  parameters are unchanged, and the placement is the same on one thread, many, one GPU or several: the searches now
+  count in whole numbers, exact on any of them. Because of that last step a pattern-contours run could, rarely,
+  place an image differently from a run made before (compare the *Placement fingerprint*); contact and L/S runs are
+  not changed. The design clips' stitching and the placing of the design use the same speed-up. GPUs need CuPy,
+  once per PC: `pip install -e ".[dev,gpu]"`; without it, or without a usable GPU, the run computes on the CPU and
+  the log says so. The log's *Stitching by contours computes on ...* line names what was used (D214).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

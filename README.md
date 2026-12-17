@@ -24,6 +24,9 @@ pip install -e ".[dev]"
 - The `-e` (editable) install means code changes take effect without reinstalling. Re-running
   the command only matters when dependencies change, and it finishes in seconds when nothing
   is new, so it's simplest to always run it.
+- On a PC with NVIDIA GPUs, `pip install -e ".[dev,gpu]"` also installs CuPy with its CUDA libraries (a large
+  download; only the NVIDIA driver must already be there). MaskReg can then do the searches of the stitching by
+  contours on the GPUs: *Analysis → Contour stitching on*. Without it everything runs on the CPU.
 - If a notebook was open, **restart its kernel**. Python keeps already-imported modules in
   memory, so a running kernel won't see the new code.
 

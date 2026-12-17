@@ -60,6 +60,7 @@ from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HO
                                    load_image_tiles, merged_contact_sizes, placement_guide, placement_text,
                                    report_stitching, tile_options, uses_design_side, uses_edge_noise,
                                    uses_edges_before_denoise, uses_inner_contours, uses_smoothing)
+from affine_ransac.contour_compute import computing, current
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
 from affine_ransac.contour_design import (MIN_OUTLINE_PAIRS, DesignPlacement, OutlineFits, clip_tone, design_edges,
                                           design_offsets, outline_fits, outline_observations)
@@ -92,13 +93,14 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 11  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 12  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
               # always the formula, the node map removed (D146); 10: ten x slices per horizontal L/S band (D171);
               # 11: stripes from the measurement order, windows along the direction of travel, per group of stripes
-              # side by side, a window of fewer than 3 contacts skipped (D192)
+              # side by side, a window of fewer than 3 contacts skipped (D192); 12: the stitching by contours
+              # sums its searches in whole numbers, the same on the CPU and on any GPU (D214)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -231,7 +233,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
                    log: Callable[[str], None] = print,
                    progress: Callable[[float, str], None] = lambda fraction, stage: None,
                    keep_tiles: bool = False, detailed_log: bool = False,
-                   pool: ProcessPoolExecutor | None = None, store=None, pins: list[Pin] | tuple = ()) -> ReleaseResult:
+                   pool: ProcessPoolExecutor | None = None, store=None, pins: list[Pin] | tuple = (),
+                   gpus: int = 0) -> ReleaseResult:
     """Analyse a folder of this kind. records: the image folder's tiles (io/metadata.read_tile_index).
     keep_tiles: an image folder's result keeps its tiles in memory (result.tiles), to measure the contact sizes.
     detailed_log: an image folder's tile loading logs every tile, worker and wait (load_image_tiles detailed, D149).
@@ -239,7 +242,10 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     store: the store of every image's extraction (release.store.Store, D193; images only): what is stored with the key
     of what it would be sent is read from it, the rest extracted and stored; horizontal L/S does not use it. None:
     every image extracted, nothing stored. pins: the images aligned by hand (D196): an image folder of contacts starts
-    their SEM stitching from there (stitch_pinned); kept in the result (a failed one's too) in any run."""
+    their SEM stitching from there (stitch_pinned); kept in the result (a failed one's too) in any run.
+    gpus: how many GPUs do the searches of a pattern-contours run's stitching (D214; 0: the CPU, on its threads;
+    contour_compute.ALL_GPUS: every one found; more than found, or none usable: those found, and the log says so).
+    This PC's choice, not a setting of the run: the placement is the same on any of them."""
     s = settings
     lines = []
     pins = list(pins)
@@ -260,7 +266,8 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
         record(f"{len(pins)} pin(s) kept, not applied: {pins_not_for(kind, s)}")
     if kind == "images" and s.pattern == "contours":  # stitched by their contours (D156), compared with the design
         try:
-            found = stitch_by_contours(folder, records, s, record, lines, progress, pool, store)
+            with computing(gpus=gpus, log=record):  # the stitching's threads and GPUs (D214), ended with the run
+                found = stitch_by_contours(folder, records, s, record, lines, progress, pool, store)
         except AnalysisFailed as stopped:  # the calibration's own
             stopped.result.pins = pins
             raise
@@ -674,6 +681,7 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
         record(f"!! {len(empty)} image(s) without a contour: {empty}")
 
     progress(LOAD_SHARE, "Stitching by contours")
+    record(current().text())
     start = time.perf_counter()
     timing = StepLog()
     pixel_nm = float(np.median(pixels))
@@ -695,6 +703,8 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     record(overlap_distance_text(distances, tile_ids))
     for name, seconds in timing.seconds.items():
         record(f"Contour stitching time: {name}: {seconds:.3f} s")
+    record("Contour stitching time: the steps of the images searched at the same time add up their threads' seconds "
+           "(more than the time that passed)")
     record("Contour stitching work: " + ", ".join(f"{name}={value}" for name, value in timing.counts.items()))
     longest = max(timing.seconds, key=timing.seconds.get)
     record(f"Contour stitching slowest step: {longest} ({timing.seconds[longest]:.3f} s)")

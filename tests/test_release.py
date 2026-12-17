@@ -1018,6 +1018,8 @@ def test_a_run_with_contours_stitches_the_images_by_their_contours_and_stops_the
     assert [line for line in lines if "!!" in line] == ["!! Not compared with the design: no image has an .oas clip"]
     assert "Contour stitching time: compare candidate shifts exactly:" in text
     assert "Contour stitching time: check overlaps after placement:" in text
+    assert "Contour stitching time: the steps of the images searched at the same time add up" in text
+    assert re.search(r"^Stitching by contours computes on \d+ CPU threads?$", text, re.MULTILINE)  # no GPU asked for
     assert "Contour stitching work: images=3" in text and "exact_shifts=" in text
     assert "Contour stitching slowest step:" in text
     assert "Contour extraction:" in text and "denoise=none, upscale=1" in text
@@ -2014,6 +2016,42 @@ def test_high_performance_mode_is_off_until_turned_on_warns_and_keeps_the_worker
     assert window.helpers is None and len(warned) == 1
     with pytest.raises(RuntimeError, match="after shutdown"):
         kept.submit(int)
+
+
+def test_contour_stitching_is_on_the_cpu_until_gpus_are_chosen_remembered_and_given_to_the_run(tmp_path, monkeypatch):
+    """D214: Analysis > Contour stitching on lists this PC's GPUs when it opens, the CPU chosen at first; the choice
+    is remembered and given to the analysis; without a usable GPU the menu says why."""
+    monkeypatch.setattr(release_app, "gpu_names", lambda: (["Card A", "Card A", "Card B"], ""))
+    window = make_window(tmp_path)
+    assert window.stitch_gpus == 0
+    window.fill_gpu_menu()
+    actions = window.gpu_menu.actions()
+    assert [a.text() for a in actions] == ["CPU only", "1 GPU (Card A)", "2 GPUs (Card A)", "3 GPUs (Card A, Card B)"]
+    assert [a.isChecked() for a in actions] == [True, False, False, False]
+    actions[2].trigger()
+    window.fill_gpu_menu()
+    assert window.stitch_gpus == 2 and [a.isChecked() for a in window.gpu_menu.actions()] == [False, False, True, False]
+    assert MaskRegWindow(window.preferences, cache_dir=str(tmp_path / "user cache")).stitch_gpus == 2  # remembered
+
+    given = {}
+
+    def analysed(*arguments, **named):
+        given.update(named)
+        raise ValueError("stopped here")
+
+    monkeypatch.setattr(release_app, "analyse_folder", analysed)
+    (tmp_path / "data").mkdir()
+    write_contour_folder(tmp_path / "data")
+    with pytest.raises(ValueError, match="stopped here"):
+        window._analyse_and_save(str(tmp_path / "data"), window.settings(), False, lambda text: None,
+                                 lambda fraction, stage: None)
+    assert given == {"gpus": 2}
+
+    monkeypatch.setattr(release_app, "gpu_names", lambda: ([], "CuPy is not installed"))
+    window.fill_gpu_menu()  # e.g. the preferences of a PC with GPUs, on one without: the CPU
+    actions = window.gpu_menu.actions()
+    assert [a.text() for a in actions] == ["CPU only", "No GPU to use: CuPy is not installed"]
+    assert actions[0].isChecked() and not actions[1].isEnabled()
 
 
 def test_high_performance_mode_replaces_kept_workers_that_stopped_working_and_ends_them_on_closing(tmp_path,

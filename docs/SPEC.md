@@ -1081,7 +1081,8 @@ most edge points in its overlaps stays, then one image at a time against all its
    edge points to the neighbour's nearest edge facing the same way (8 sectors of 45°, its own or the one beside it),
    each distance at most the gate (`GATE_PX`, 3 px); only points the shift brings inside the neighbour's image count.
    Correlations by facing direction: the image of its points against the image of the distance to the
-   neighbour's edges (chamfer matching; run sums or FFT, D164/D165).
+   neighbour's edges (chamfer matching; run sums or FFT, in whole numbers, on the CPU threads or a GPU:
+   D164/D165, D214).
 2. `coarse_fit`: the shifts that fit as well as the best one on that grid (tried: at least `MIN_POINTS` 40 points and
    `MIN_SHARE` 0.25 of the most any shift compares; as good: the log of the ratio of the mean squares within three
    spreads, 2/n each, n one point per `SHARED_NOISE_PX` 4 px of edge, as neighbouring points share the edge blur's
@@ -1096,28 +1097,66 @@ most edge points in its overlaps stays, then one image at a time against all its
    (`across_step`: the eigenvalues of Σ n nᵀ; a direction measured less than `WELL_MEASURED` 0.1 as well as the best
    one stays), until it moves less than 0.01 nm.
 
-**CPU execution (D164/D165).** The capped distance field is filled at the cap, then only pixels strictly within
-3 px of a reference edge are lowered, taking the minimum where these neighbourhoods meet. Duplicate reference
-pixels are collapsed, as in the former binary raster. This gives the same float32 capped squared distances
-without a whole-image distance transform. Each moving point adds its rectangle of allowed shifts to a small
-difference grid; cumulative sums give exact covered-point counts without a full point image.
+**Execution: whole numbers (D164/D165, D214).** The search counts in whole numbers of bins squared. For each
+facing sector, `contour_grid.closeness` paints around every cell that holds an edge point of the neighbour
+`top − d²` on the cells strictly within the gate (d² the squared distance in cells; `top` = ⌈gate²⌉, the cap itself
+at the images' gate of 3 px), keeping the larger where these neighbourhoods meet; 0 elsewhere and outside the
+neighbour's image. A point landing on a cell counts gate² − closeness there, gate² where the closeness is 0, so a
+shift's total is bin² · (gate² · count − Σ closeness) (`capped_total`; where gate² is not whole, as in
+`best_offset`, the cells within the gate are counted too and the total is lowered by (gate² − top) · their
+number). The count: each moving point adds its rectangle of allowed shifts to a small difference grid; cumulative
+sums give exact covered-point counts without a full point image.
 
-For each facing sector, group consecutive occupied pixels of equal point count into runs. Choose the raster
-orientation with fewer runs. Where `runs × shifts <= 4 × distance-field pixels`, row prefix sums give the
-correlation by interval subtraction; duplicate points keep their weight. Fragmented sectors use FFTs: only the
-valid correlation window is needed, so FFT dimensions cover the larger image, not the sum of both images'
-extents. Their spectra are summed before one inverse transform, then added to any directly summed sectors.
-Every original point and search shift is retained; the choice of implementation does not assume a pattern or
-edge direction. Compiled loops are serial and release the GIL, without another thread pool beside denoising.
+`window_sums` adds up the closeness under the moving image's points for every shift, sector by sector. Consecutive
+occupied pixels of equal point count are grouped into runs, in the raster orientation with fewer runs. Where
+`runs × shifts <= 16 × grid cells` (`RUNS_WORTH`: about where the two ways cost the same on the development PC; 8
+beside a GPU, `RUNS_WORTH_BESIDE_GPU`), row prefix sums give the correlation by interval subtraction; duplicate
+points keep their weight. Fragmented sectors use FFTs in float64: only the valid correlation window is needed, so
+FFT dimensions cover the larger image, not the sum of both images' extents. Their spectra are summed before one
+inverse transform, rounded to the nearest whole number, then added to the directly summed sectors. Both ways sum
+whole numbers, so they give the same totals exactly: the FFT's rounding error is many orders below one half (by
+the standard bound on an FFT's error, for any grid and number of points that fit in memory). The totals therefore
+do not depend on the way a sector was summed, on the number of threads, or on the device; the switch between the
+two ways only sets the time. Every original point and search shift is retained; the choice of implementation does
+not assume a pattern or edge direction. (Before D214 the FFT sectors were summed in float32, so a total could
+differ in its last digits from run sums of the same sector.)
+
+**Threads and GPUs (`contour_compute`, D214).** How the stitching computes is a `Compute` (the one in use:
+`current()`, every logical CPU and no GPU unless a run says otherwise with `computing(threads, gpus, log)`):
+- *Images at the same time.* After a placement, the images whose placed neighbours changed each need a new choice
+  (steps 1 to 3). They are found at the same time, up to `AT_ONCE` 8, each on its own thread and each from the same
+  inputs as one after the other. The placement rule and its order are unchanged: still one image placed, then the
+  choices again.
+- *Sectors at the same time.* The facing sectors of one search run on a second pool of threads (the compiled loops
+  and the FFTs release the GIL).
+- *Tree queries* of many points use several threads (`cKDTree.query(workers=…)`, one per `FEW_POINTS` 4096 points):
+  the same pairs. The overlap check takes its overlaps at the same time.
+- *GPUs* (optional: CuPy, the `gpu` extra, and an NVIDIA driver). With `gpus` n > 0 the first n CUDA devices are
+  used (`ALL_GPUS`: every one found; more than found: those found), one worker thread per device, each search
+  given to the next free one. The sectors that need the FFT go to the GPU (`contour_gpu.window_sums`: the edge
+  cells scattered, the closeness by one kernel, the sectors' FFTs in float64 as one stack of at most
+  `CELLS_AT_ONCE` 2²⁴ cells, one inverse transform, rounded: the same whole numbers); sectors of few runs stay on
+  the CPU. A search that fails on a GPU (out of memory) is done on the CPU and logged once with `!!`; with no usable
+  GPU the run computes on the CPU and the log says why (`!!`).
+- Since every total is exact and every choice has the inputs it had, **the placement is the same bit for bit on one
+  thread, many, one GPU or several** (`tests/test_contour_compute.py`, `tests/test_contour_grid.py`; the GPU tests
+  run where CuPy finds a GPU, the GPU's steps are also checked on NumPy arrays). The GPU count is therefore not a
+  setting of the run but a choice of the PC: MaskReg *Analysis → Contour stitching on* (the CPU at first; remembered
+  as `stitch_gpus`), `analyse_folder(gpus=)`, the agent's `--gpus`. The run logs "Stitching by contours computes on
+  … CPU threads[; its searches of every shift on n GPU(s) (…)]". The seconds logged per step add up the threads'
+  seconds for the steps of the images searched at the same time (more than the time that passed).
+- The same blocks serve the design comparison (the clips' stitching, `best_offset`, `design_offsets`), which
+  computes the same way inside the run's `computing` block.
 
 Exact comparisons query the facing tree and solve the small normal equations in batches of at most 64 shifts
 (at most 600 sampled points each), keeping every candidate and the same gate, border test, measured directions
 and tie rule. A waiting candidate stores its nearest shift and number of fitting groups. Only the candidate
 selected by the existing placement priority is refined; if refinement finds too few pairs, discard that choice
-until another neighbour is placed and try the next candidate. Overlap samples and the tree are rebuilt for the
-selected candidate rather than retained for all waiting tiles. Moved neighbours are reused while unplaced
-neighbours need them; a placed tile's candidate surfaces are released. No GPU or new dependency is required.
-FFT and reduction roundoff can differ; tests compare grid distances with direct sums and batched fits with the
+until another neighbour is placed and try the next candidate. Overlap samples and the tree are kept only for the
+choices found since the last placement (the selected candidate is usually one of them), not for all waiting
+tiles; for an older choice they are rebuilt. Moved neighbours are reused while unplaced
+neighbours need them; a placed tile's candidate surfaces are released. No GPU is required.
+Tests compare grid distances with direct sums (equal, D214) and batched fits with the
 scalar scores, including empty samples, straight/slanted/rough edges and mask-scale coordinates. These checks
 establish the computation, not real-image stitching quality or a measured speedup on the remote PC. The later
 requested comparison with TV denoising and 4× upscaling, including timings and output checks, is recorded in
@@ -1137,8 +1176,8 @@ window in two levels, then goes on as above:
 2. *Candidates* (`near_passing`): the pixel shifts whose nearest coarse shift passes or lies beside one that does
    (its 8 neighbours), within the window.
 3. *Fine:* on `mismatch`'s own grid (`search_grid` at the full reach: the same origin, so the same cells), the count
-   over the whole window and the total at the candidates only (`mismatch_at`: the same cost maps summed directly in
-   float64; `mismatch` sums float32 FFTs, so equal up to that rounding). Kept per pair (`FineSurface`, NaN where not
+   over the whole window and the total at the candidates only (`mismatch_at`: the same closeness maps summed
+   directly; whole numbers as `mismatch` sums, so the very same totals, D214). Kept per pair (`FineSurface`, NaN where not
    summed yet), so a shift is summed once while the image waits. `coarse_fit` tries the candidates only (`within`),
    the most points any shift keeps still taken over the whole count; `exact_fits` and the rest unchanged.
 4. *Fallback:* where the sums still to do (candidates × `SearchGrid.lookups`, the distinct cells of the image's
@@ -1148,7 +1187,7 @@ window in two levels, then goes on as above:
    so the fine level runs where it costs at most about half, and elsewhere the full search's own result is taken.
 
 The result is the full search's wherever every shift the full search's `coarse_fit` passes is among the candidates:
-the totals there are its own up to rounding, so `exact_fits`, the nearest shift and `lined_up` give the same
+the totals there are its own, so `exact_fits`, the nearest shift and `lined_up` give the same
 correction. Synthetic (`tests/test_contour_stitching.py`): jittered holes, shifts half a coarse bin off, 150 nm in a
 160 nm window, a repeating array (with and without the fallback), straight lines, an image without shared edges:
 identical corrections and choices. A shift the full search passes was missed only in choices where nothing in the

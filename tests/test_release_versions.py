@@ -118,6 +118,9 @@ RESULTS[10] = RESULTS[9]
 # side, sparse windows skipped. These folders are vertical stripes in one group, measured each upward (contours) and
 # each downward (images): their stripes and windows are those of 10, and so are their numbers.
 RESULTS[11] = RESULTS[10]
+# 12 (D214): the stitching by contours sums its searches in whole numbers (pattern-contours runs only). These folders
+# are contacts, stitched by their contacts: their numbers are those of 11.
+RESULTS[12] = RESULTS[11]
 
 # Per FORMAT: the arrays (without the optional contact_sizes/* and intrafield/*, D141) and the info keys of a run file.
 STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia/lengths", "pairs/ib/data",

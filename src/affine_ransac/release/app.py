@@ -72,6 +72,7 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from affine_ransac import __version__
 from affine_ransac.analysis import Settings, current_names, helper_pool, worker_count
 from affine_ransac.app import folder_kind, image_records
+from affine_ransac.contour_compute import gpu_names
 from affine_ransac.release import ftp as remote
 from affine_ransac.release import style
 from affine_ransac.release.align_dialog import AlignDialog
@@ -297,6 +298,10 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.speed_action.setCheckable(True)
         self.speed_action.setChecked(self.preferences.value("high_performance", "") == "true")  # off by default
         self.speed_action.toggled.connect(self.set_high_performance)
+        # how many GPUs do the searches of the stitching by contours (D214): this PC's choice, the CPU at first
+        self.stitch_gpus = int(self.preferences.value("stitch_gpus", 0) or 0)
+        self.gpu_menu = analysis_menu.addMenu("Contour stitching &on")
+        self.gpu_menu.aboutToShow.connect(self.fill_gpu_menu)
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self.log_dock.toggleViewAction())
         self.gpu_action = view_menu.addAction("Draw with the &GPU (OpenGL)")
@@ -590,7 +595,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         store = store_for(folder, self.cache_dir, log, read=not from_images) if kind == "images" else None
         try:
             result = analyse_folder(folder, kind, settings, records, log, progress, keep_tiles, detailed, pool, store,
-                                    pins)
+                                    pins, gpus=self.stitch_gpus)
         except AnalysisFailed as failed:  # what it found is shown (_job_failed): a test run's marked as one
             failed.result.part_of = part_of
             raise
@@ -775,6 +780,26 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, TITLE, HIGH_PERFORMANCE_WARNING.format(workers=worker_count()))
         else:
             self.stop_helpers()
+
+    def fill_gpu_menu(self):
+        """Analysis > Contour stitching on: the CPU, or the first 1, 2, ... of this PC's GPUs (looked for when the
+        menu opens: that starts CUDA). Without a usable GPU the menu says why."""
+        names, problem = gpu_names()
+        self.gpu_menu.clear()
+        choices = [(0, "CPU only")] + [(n, f"{n} GPU{'s' if n > 1 else ''} ({', '.join(sorted(set(names[:n])))})")
+                                       for n in range(1, len(names) + 1)]
+        for count, text in choices:
+            action = self.gpu_menu.addAction(text, lambda count=count: self.set_stitch_gpus(count))
+            action.setCheckable(True)
+            action.setChecked(count == min(self.stitch_gpus, len(names)))
+            action.setEnabled(not self.busy)
+        if not names:
+            self.gpu_menu.addAction(f"No GPU to use: {problem}").setEnabled(False)
+
+    def set_stitch_gpus(self, count: int):
+        """Remember how many GPUs the stitching by contours uses from the next run on (D214)."""
+        self.stitch_gpus = count
+        self.preferences.setValue("stitch_gpus", count)
 
     def kept_helpers(self):
         """The worker processes for a run: in high-performance mode the kept ones (made at the first run that needs

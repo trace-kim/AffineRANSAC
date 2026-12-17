@@ -26,6 +26,10 @@ maskreg = "affine_ransac.release.app:main"
 # Everything for development: tests and VS Code notebooks.
 # Install with:  pip install -e ".[dev]"
 dev = ["pytest", "ipykernel", "pandas", "matplotlib", "ipympl", "pyftpdlib", "pyinstaller"]
+# Optional, on a PC with NVIDIA GPUs: the stitching by contours can then do its searches on them (D214; MaskReg,
+# Analysis > Contour stitching on). CuPy with the CUDA 12 libraries from PyPI: only the NVIDIA driver is needed.
+# Install with:  pip install -e ".[dev,gpu]"
+gpu = ["cupy-cuda12x[ctk]"]
 
 [tool.setuptools.dynamic]
 version = {attr = "affine_ransac.__version__"}

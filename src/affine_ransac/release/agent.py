@@ -1,14 +1,15 @@
 """MaskReg for an AI agent, from the command line, without a window (docs/SPEC.md D154).
 
-    python -m affine_ransac.release.agent run <folder> [--set name=value ...] [--out file.npz]
+    python -m affine_ransac.release.agent run <folder> [--set name=value ...] [--out file.npz] [--gpus N]
     python -m affine_ransac.release.agent review <file.npz>
 
 run: MaskReg's analysis of the folder (release.analysis.analyse_folder, so the same numbers), with MaskReg's default
 parameters except those given with --set (only the ones of the Parameters dialog, PARAMETERS). The run is saved as a
 run file of its own (--out; default maskreg_runs/<folder name>_<time>.npz under the current folder), never as the
 folder's saved run, which stays the user's. An image folder's run reads and fills the store of its images'
-extraction in the data folder, as a restart in MaskReg does (D193). review: the same summary of a run file saved
-before.
+extraction in the data folder, as a restart in MaskReg does (D193). --gpus: how many GPUs do the searches of a
+pattern-contours run's stitching (0, the default: the CPU; -1: every one found; the same placement on any, D214).
+review: the same summary of a run file saved before.
 
 Standard output is one JSON object, the review of the run (review); the log and the progress go to standard error.
 Exit code 1 with {"error": ...} if it could not run, or with the review of what was found and "failed" if the run
@@ -113,8 +114,8 @@ def review(r: ReleaseResult, saved: str = "") -> dict:
     return found
 
 
-def run(folder: Path, pairs: list[str], out: Path | None) -> dict:
-    """Analyse the folder, save the run to `out`, return its review with the file's path."""
+def run(folder: Path, pairs: list[str], out: Path | None, gpus: int = 0) -> dict:
+    """Analyse the folder, save the run to `out`, return its review with the file's path. gpus: analyse_folder's."""
     from affine_ransac.app import folder_kind, image_records  # imports Qt; the records: only on the data machine
     if not folder.is_dir():
         raise ValueError(f"{folder} is not a folder")
@@ -134,7 +135,7 @@ def run(folder: Path, pairs: list[str], out: Path | None) -> dict:
     # the folder's store of the images' extraction, as a restart in MaskReg uses it (D193); here only in the data folder
     store = store_for(folder, None, log) if kind == "images" else None
     try:
-        result = analyse_folder(folder, kind, settings, records, log, progress, store=store)
+        result = analyse_folder(folder, kind, settings, records, log, progress, store=store, gpus=gpus)
     finally:
         if store is not None:
             log(store.summary())
@@ -165,13 +166,16 @@ def main(arguments: list[str] | None = None) -> int:
     run_command.add_argument("--set", action="append", default=[], metavar="name=value", dest="pairs",
                              help="a parameter of the Parameters dialog other than its default; may be repeated")
     run_command.add_argument("--out", type=Path, help="the run file to write (default: under maskreg_runs/)")
+    run_command.add_argument("--gpus", type=int, default=0,
+                             help="GPUs for the stitching by contours' searches (0: the CPU; -1: every one found)")
     review_command = commands.add_parser("review", help="print the review of a run file")
     review_command.add_argument("run_file", type=Path)
     args = parser.parse_args(arguments)
     sys.stderr.reconfigure(errors="replace")  # a console that cannot show a character of the log must not stop the run
     code = 0
     try:
-        found = run(args.folder, args.pairs, args.out) if args.command == "run" else review_file(args.run_file)
+        found = (run(args.folder, args.pairs, args.out, args.gpus) if args.command == "run"
+                 else review_file(args.run_file))
     except AnalysisFailed as failure:
         names = failure.result.tile_ids
         found = {"failed": str(failure), **review(failure.result),

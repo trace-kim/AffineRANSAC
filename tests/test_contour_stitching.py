@@ -3,7 +3,7 @@ straight lines (with and without edge roughness) and over shapes that fix the po
 
 import numpy as np
 import pytest
-from scipy import signal
+from scipy import fft, signal
 
 import affine_ransac.contour_stitching as stitching
 from affine_ransac.contour_stitching import (EdgePoints, coarse_fit, edge_points, grid_shifts, mismatch,
@@ -193,17 +193,17 @@ def test_mismatch_equals_explicit_grid_distances_with_at_most_one_inverse_fft(mo
     mine = EdgePoints(rng.uniform(-8, 8, (40, 2)), normals[np.arange(40) % 8], bin_nm)
     theirs = EdgePoints(rng.uniform(-5, 9, (25, 2)), normals[np.arange(25) % 3], bin_nm)
     my_box, their_box = (-8.1, 8.3, -8.2, 8.4), (-4.7, 9.1, -4.6, 9.2)
-    calls, inverse = [], stitching.fft.irfftn
+    calls, inverse = [], fft.irfftn
 
     def counted(array, shape):
         calls.append(shape)
         return inverse(array, shape)
 
-    monkeypatch.setattr(stitching.fft, "irfftn", counted)
+    monkeypatch.setattr(fft, "irfftn", counted)
     total, count = mismatch(theirs, their_box, mine, my_box, reach, bin_nm)
     expected_total, expected_count = direct_mismatch(theirs, their_box, mine, my_box, reach, bin_nm)
     np.testing.assert_array_equal(count, expected_count)
-    np.testing.assert_allclose(total, expected_total, rtol=2e-6, atol=2e-4)
+    np.testing.assert_allclose(total, expected_total, rtol=1e-12, atol=1e-12)  # whole numbers summed: no FFT rounding
     assert len(calls) <= 1
     np.testing.assert_array_equal(coarse_fit(total, count, bin_nm, bin_nm),
                                   coarse_fit(expected_total, expected_count, bin_nm, bin_nm))
@@ -434,7 +434,7 @@ def test_mismatch_at_some_shifts_equals_the_full_mismatch_there(reach, bin_nm):
     found, found_count = stitching.mismatch_at(stitching.search_grid(theirs, their_box, mine, my_box, reach, bin_nm),
                                                at, bin_nm)
     np.testing.assert_array_equal(found_count, count)  # the whole window's, wherever the totals are computed
-    np.testing.assert_allclose(found[at], total[at], rtol=2e-6, atol=2e-4)
+    np.testing.assert_array_equal(found[at], total[at])  # both sum whole numbers (D214): the very same totals
     assert not found[~at].any()
 
 

@@ -6,8 +6,9 @@ position across them, any other shape both ways.
 
 - edge_points(): the contours of one image (features.contours) as edge points in nm, each with the way it faces.
 - mismatch(): for every shift of an image in the search window, how far its edges then lie from a placed
-  neighbour's (one FFT per facing direction). mismatch_at(): the same at some shifts only, for the search coarse to
-  fine (near_passing: the shifts of the pixel grid near those a coarse grid picks).
+  neighbour's (exact sums by facing direction, on the CPU threads or a GPU: contour_compute, D214). mismatch_at():
+  the same at some shifts only, for the search coarse to fine (near_passing: the shifts of the pixel grid near those
+  a coarse grid picks).
 - coarse_fit(), exact_fit(), as_good(): of those shifts, the ones that fit as well as the best one, up to the
   noise: picked on the pixel grid, then compared exactly.
 - lined_up(): a shift made exact, moved only the ways the edges measure.
@@ -19,9 +20,10 @@ position across them, any other shape both ways.
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import fft, ndimage
+from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from affine_ransac.contour_compute import current
 from affine_ransac.features.contours import Contours
 from affine_ransac.geometry.frames import pixel_to_tile_nm
 from affine_ransac.overlap import overlapping_pairs, points_in_box
@@ -166,10 +168,27 @@ def mismatch(theirs: EdgePoints, their_box, mine: EdgePoints, my_box, reach: int
     the same way (the same SECTORS sector or the one beside it). total / count is small where the edges lie on each
     other.
     The total comes from correlations by facing direction: my points as an image, against the image of the distance
-    to their edges (chamfer matching). Compact point runs use row sums; other sectors share an FFT. Every point
-    contributes a rectangle to the small search grid for the coverage counts. No point or shift is dropped."""
+    to their edges (chamfer matching), counted in whole numbers of bins squared and so exact (capped_total;
+    contour_grid.window_sums, on the CPU threads or a GPU as contour_compute.current() says: the same numbers).
+    Every point contributes a rectangle to the small search grid for the coverage counts. No point or shift is
+    dropped."""
     return correlated(search_grid(theirs, their_box, mine, my_box, reach, bin_nm), 2 * reach + 1, bin_nm, log=log,
                       gate_px=gate_px)
+
+
+def capped_total(count: np.ndarray, close: np.ndarray, near: np.ndarray | None, bin_nm: float, gate_px: float
+                 ) -> np.ndarray:
+    """The sum of the squared distances capped at the gate, nm², from whole numbers: count, my points compared;
+    close, the sum of their closeness (contour_grid.closeness: closeness_top less the squared distance in bins, where
+    an edge lies within the gate); near, how many have an edge within the gate (needed only where gate_px squared is
+    not a whole number: elsewhere closeness_top is the cap itself). A point with an edge at d bins counts d², any
+    other gate_px²."""
+    from affine_ransac.contour_grid import closeness_top
+    cap, top = gate_px ** 2, closeness_top(gate_px)
+    squared = cap * count - close
+    if near is not None:
+        squared = squared - (cap - top) * near
+    return bin_nm ** 2 * squared
 
 
 def correlated(grid: SearchGrid | None, size: int, bin_nm: float, *, log: StepLog | None = None,
@@ -178,62 +197,46 @@ def correlated(grid: SearchGrid | None, size: int, bin_nm: float, *, log: StepLo
     total, count = np.zeros((size, size)), np.zeros((size, size))
     if grid is None:
         return total, count
-    (h, w), (high, wide) = grid.shape, grid.grown
+    (high, wide) = grid.grown
     if log is not None:  # the grid's size sets the work of every sector's correlation
-        log.counts["grid_cells"] = log.counts.get("grid_cells", 0) + high * wide
+        log.count("grid_cells", high * wide)
     if not len(grid.rows):
         return total, count
-    from affine_ransac.contour_grid import capped_cost, compact_runs, correlate_runs, point_coverage
-    covered = np.outer(grid.covered_y, grid.covered_x).astype(np.float32)
-
+    from affine_ransac.contour_grid import closeness_top, point_coverage
     count = point_coverage(grid.rows, grid.columns, grid.covered_x, grid.covered_y, size)
-    # Only valid shifts are needed: no point wraps at these shifts, so padding to the larger image
-    # is sufficient. Full linear correlation pads to the SUM of the two image sizes instead.
-    shape = tuple(fft.next_fast_len(n, real=True) for n in (high, wide))
-    spectrum = None
-    for sector in np.unique(grid.sectors):
-        facing = (grid.their_sectors == sector) | (grid.their_other == sector)
-        cost = capped_cost(grid.their_rows[facing], grid.their_columns[facing], (high, wide), bin_nm, gate_px)
-        cost *= covered
-        rows, columns = grid.rows[grid.sectors == sector], grid.columns[grid.sectors == sector]
-        runs, weights, transposed = compact_runs(rows, columns, (h, w))
-        # Bound direct work by the grid area; fragmented contours retain the dense FFT path.
-        if len(runs) * size * size <= 4 * high * wide:
-            part = correlate_runs(cost.T if transposed else cost, runs, weights, size)
-            total += part.T if transposed else part
-            backend = "run_sum_sectors"
-        else:
-            mine_here = np.zeros((h, w), np.float32)
-            np.add.at(mine_here, (rows, columns), 1)
-            if spectrum is None:
-                spectrum = np.zeros((shape[0], shape[1] // 2 + 1), dtype=np.complex64)
-            spectrum += fft.rfftn(cost, shape) * fft.rfftn(mine_here, shape).conj()
-            backend = "fft_sectors"
-        if log is not None:
-            log.counts[backend] = log.counts.get(backend, 0) + 1
-    # Correlation is linear: sum the sectors before doing the single inverse transform.
-    if spectrum is not None:
-        total += fft.irfftn(spectrum, shape)[:size, :size]
-    return np.maximum(total, 0), count
+    close, near, ways = current().window_sums(grid, size, gate_px, gate_px ** 2 != closeness_top(gate_px))
+    if log is not None:
+        for way, sectors in ways.items():
+            log.count(way, sectors)
+    return capped_total(count, close, near, bin_nm, gate_px), count
 
 
 def mismatch_at(grid: SearchGrid | None, at: np.ndarray, bin_nm: float, *, gate_px: float = GATE_PX
                 ) -> tuple[np.ndarray, np.ndarray]:
     """mismatch() on its grid (search_grid at the same reach), its total computed at the shifts `at` only (bool,
-    (2 reach + 1)²; 0 elsewhere): the same cost maps summed directly at those shifts, so the same values up to
-    rounding (mismatch() sums float32 FFTs). The count, cheap, over the whole window, as mismatch() gives it."""
+    (2 reach + 1)²; 0 elsewhere): the same closeness maps summed directly at those shifts, so the very numbers
+    mismatch() gives there (both sum whole numbers, D214). The count, cheap, over the whole window, as mismatch()
+    gives it."""
     total, count = np.zeros(at.shape), np.zeros(at.shape)
     if grid is None or not len(grid.rows):
         return total, count
-    from affine_ransac.contour_grid import capped_cost, point_coverage, sums_at
+    from affine_ransac.contour_grid import closeness, closeness_top, point_coverage, sums_at
     count = point_coverage(grid.rows, grid.columns, grid.covered_x, grid.covered_y, len(at))
     at_rows, at_columns = np.nonzero(at)
-    for sector in np.unique(grid.sectors) if len(at_rows) else []:
+    if not len(at_rows):
+        return total, count
+    want_near = gate_px ** 2 != closeness_top(gate_px)
+    close, near = np.zeros(len(at_rows)), np.zeros(len(at_rows)) if want_near else None
+    for sector in np.unique(grid.sectors):
         facing = (grid.their_sectors == sector) | (grid.their_other == sector)
-        cost = capped_cost(grid.their_rows[facing], grid.their_columns[facing], grid.grown, bin_nm, gate_px)
+        values = closeness(grid.their_rows[facing], grid.their_columns[facing], grid.grown, gate_px)
         mine = grid.sectors == sector
-        total[at_rows, at_columns] += sums_at(cost, grid.rows[mine], grid.columns[mine], grid.covered_y,
-                                              grid.covered_x, at_rows, at_columns)
+        close += sums_at(values, grid.rows[mine], grid.columns[mine], grid.covered_y, grid.covered_x, at_rows,
+                         at_columns)
+        if want_near:
+            near += sums_at((values > 0).astype(float), grid.rows[mine], grid.columns[mine], grid.covered_y,
+                            grid.covered_x, at_rows, at_columns)
+    total[at_rows, at_columns] = capped_total(count[at_rows, at_columns], close, near, bin_nm, gate_px)
     return total, count
 
 
@@ -360,7 +363,7 @@ def exact_fits(tree: cKDTree, theirs: EdgePoints, mine: EdgePoints, their_boxes:
                          (moved[..., 1] >= y0 + 2 * gate) & (moved[..., 1] <= y1 - 2 * gate))
         rows, columns = np.nonzero(expected)
         query = np.column_stack([moved[rows, columns], 2 * gate * mine.normals[columns]])
-        distance, index = tree.query(query, distance_upper_bound=gate)
+        distance, index = tree.query(query, distance_upper_bound=gate, workers=current().workers(len(query)))
         found = np.isfinite(distance)
         rows, columns, index = rows[found], columns[found], index[found]
         normals = np.zeros(moved.shape)
@@ -397,7 +400,8 @@ def across_distances(tree: cKDTree, theirs: EdgePoints, mine: EdgePoints, shift,
     """My edge points (shifted) paired with their nearest edge point within gate that faces the same way (within
     about 30 degrees): (distances from mine to theirs across their edge, nm; their normals)."""
     facing = 2 * gate  # points facing differently lie this far apart in the tree, so beyond the gate
-    distance, index = tree.query(np.hstack([mine.xy + shift, facing * mine.normals]), distance_upper_bound=gate)
+    distance, index = tree.query(np.hstack([mine.xy + shift, facing * mine.normals]), distance_upper_bound=gate,
+                                 workers=current().workers(len(mine.xy)))  # several threads: the same pairs
     found = np.isfinite(distance)
     normals = theirs.normals[index[found]]
     return ((theirs.xy[index[found]] - mine.xy[found] - shift) * normals).sum(axis=1), normals
@@ -471,6 +475,10 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
     first. An image never placed (no placed neighbour with MIN_POINTS edge points to compare) gets NaN.
     progress(placed, total) is called after every image placed. log optionally records the work and time of each
     stitching phase; it does not change placement.
+    The images waiting for a choice after a placement (its neighbours) are searched at the same time, each on its own
+    thread, their searches of every shift on the GPUs if the run has any (contour_compute.current(), D214): every
+    choice comes from the same inputs as one after the other, so the placement is the same; the log's seconds then
+    add up the threads'.
     coarse_px > 1: the search coarse to fine (D213). The window is searched first on a grid coarse_px pixels apart,
     then on the pixel grid only near the shifts that fit as well as the best there (near_passing, mismatch_at), the
     rest as above. The result is the full search's wherever every shift that search would pick lies near one the
@@ -503,6 +511,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
     options = {}   # tile -> (its placed neighbours when its choice was found, the choice or None)
     gain = np.zeros(n)  # edge points each tile shares with the placed tiles
     placed_edges, placed_boxes = {}, {}
+    built = {}  # tile -> (its placed neighbours, their points, its points, their tree) of the last round's choices
 
     def place(k, correction):
         corrections[k] = correction
@@ -539,7 +548,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
                                                                          boxes[k], reach, bin_nm)
                 surfaces[k, o] = correlated(grid, 2 * reach + 1, bin_nm, log=log)
                 if log is not None:
-                    log.counts["surfaces"] += 1
+                    log.count("surfaces")
             total, count = total + surfaces[k, o][0], count + surfaces[k, o][1]
         return total, count
 
@@ -555,7 +564,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
                 coarse_surfaces[k, o] = mismatch(placed_edges[o], placed_boxes[o], edges[k], boxes[k], coarse_reach,
                                                  coarse_bin, log=work)
                 if log is not None:
-                    log.counts["coarse_grid_cells"] += work.counts.get("grid_cells", 0)
+                    log.count("coarse_grid_cells", work.counts.get("grid_cells", 0))
             total, count = total + coarse_surfaces[k, o][0], count + coarse_surfaces[k, o][1]
         passing = coarse_fit(total, count, coarse_bin, edges[k].step_nm, allowance=coarse_bin ** 2 / 2)
         return near_passing(passing, coarse_px, reach)
@@ -575,7 +584,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         whole = sum(fine_surfaces[k, o].fft_work for o in placed if (k, o) not in surfaces)
         if fine > FINE_WORK * whole:  # cheaper to search the whole window, as with coarse_px 1
             if log is not None:
-                log.counts["full_window_searches"] += 1
+                log.count("full_window_searches")
             return (*whole_window(k, placed, grids), None)
         total, count = 0.0, 0.0
         for o in placed:
@@ -585,7 +594,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
                     grids[o] = search_grid(placed_edges[o], placed_boxes[o], edges[k], boxes[k], reach, bin_nm)
                 surface.total[todo[o]] = mismatch_at(grids[o], todo[o], bin_nm)[0][todo[o]]
                 if log is not None:
-                    log.counts["fine_shifts"] += int(todo[o].sum())
+                    log.count("fine_shifts", int(todo[o].sum()))
             total, count = total + np.where(at, surface.total, 0.0), count + surface.count
         return total, count, at
 
@@ -594,41 +603,51 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
             total, count, within = searched(k, placed)
             coarse = coarse_fit(total, count, bin_nm, edges[k].step_nm, within)
         if log is not None:
-            log.counts["choices"] += 1
+            log.count("choices")
         if not coarse.any():
             return None
         theirs, mine, their_boxes, tree = overlap_points(k, placed)
+        built[k] = placed, theirs, mine, tree
         sample = thinned(mine, bin_nm)
         with timed(log, "compare candidate shifts exactly"):
             fits = exact_fits(tree, theirs, sample, their_boxes, grid_shifts(coarse, bin_nm), gate)
             if log is not None:
-                log.counts["exact_shifts"] += len(fits)
+                log.count("exact_shifts", len(fits))
             exact = np.zeros_like(coarse)
             exact[coarse] = as_good(fits[:, 0], np.maximum(fits[:, 1], 1))
             shifts = grid_shifts(exact, bin_nm)
             nearest = shifts[np.argmin(np.linalg.norm(shifts, axis=1))]
             groups = separate_groups(exact)
-        # A provisional choice: refine only when its priority puts it first. Rebuild its overlap points then,
-        # rather than retaining large trees/arrays for every waiting tile.
+        # A provisional choice: refine only when its priority puts it first. Its overlap points are kept for that
+        # only until the next round's choices (built); for an earlier round's choice they are rebuilt then, rather
+        # than retaining large trees/arrays for every waiting tile.
         return ContourChoice(k, nearest, 0, np.nan, groups, 0)
 
     place(int(np.argmax([sum(shared[k, o] for o in neighbours[k]) for k in range(n)])), 0.0)
     while True:
         waiting = np.flatnonzero(np.isnan(corrections[:, 0]) & (gain >= MIN_POINTS))
+        again = []  # found again only once more neighbours are placed
         for k in waiting:
             placed = [o for o in neighbours[k] if not np.isnan(corrections[o, 0])]
-            if k not in options or options[k][0] != placed:  # found again only once more neighbours are placed
-                options[k] = placed, choice(k, placed)
+            if k not in options or options[k][0] != placed:
+                again.append((k, placed))
+        if again:
+            built.clear()
+        for (k, placed), found in zip(again, current().map(lambda job: choice(*job), again)):
+            options[k] = placed, found
         found = [k for k in waiting if options[k][1] is not None]
         if not found:
             return corrections, choices
         k = max([k for k in found if options[k][1].positions == 1] or found, key=lambda t: gain[t])
         placed, candidate = options[k]
-        theirs, mine, _, tree = overlap_points(k, placed)
+        if k in built and built[k][0] == placed:
+            _, theirs, mine, tree = built[k]
+        else:
+            theirs, mine, _, tree = overlap_points(k, placed)
         with timed(log, "refine selected shifts"):
             shift, pairs, rms, directions = lined_up(theirs, mine, candidate.correction, gate, tree=tree)
             if log is not None:
-                log.counts["refinements"] += 1
+                log.count("refinements")
         if pairs < MIN_POINTS:
             options[k] = placed, None  # retry only after another neighbour is placed, as before
             continue
@@ -650,15 +669,16 @@ def overlap_distances(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nda
     """Per overlap of two placed images, how far their edges lie apart where the placement puts them: the check of
     placed_by_contours that needs no trust in it (small: the same edges on each other; near the gate, GATE_PX
     pixels: they are not)."""
-    gate, found = GATE_PX * bin_nm, []
-    for i, j, box in overlapping_pairs(centers, fovs):
-        if np.isnan(corrections[[i, j]]).any():
-            continue
+    gate = GATE_PX * bin_nm
+
+    def distance(pair) -> OverlapDistance:
+        i, j, box = pair
         theirs = edges[i].moved(corrections[i]).inside(box, 2 * gate)
         mine = edges[j].moved(corrections[j]).inside(box, 2 * gate)
         if len(theirs.xy) == 0 or len(mine.xy) == 0:
-            found.append(OverlapDistance(i, j, 0, np.nan))
-            continue
+            return OverlapDistance(i, j, 0, np.nan)
         apart, _ = across_distances(facing_tree(theirs, gate), theirs, mine, 0.0, gate)
-        found.append(OverlapDistance(i, j, len(apart), capped_rms(apart)))
-    return found
+        return OverlapDistance(i, j, len(apart), capped_rms(apart))
+
+    placed = [pair for pair in overlapping_pairs(centers, fovs) if not np.isnan(corrections[[pair[0], pair[1]]]).any()]
+    return current().map(distance, placed)  # the overlaps at the same time, in their order

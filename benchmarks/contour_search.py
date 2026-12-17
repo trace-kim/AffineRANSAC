@@ -13,7 +13,7 @@ does not have are left out), then --compare the two outputs: the times side by s
 """
 
 import argparse
-import inspect
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -24,9 +24,14 @@ import affine_ransac
 from affine_ransac.contour_stitching import EdgePoints, overlap_distances, placed_by_contours
 from affine_ransac.step_log import StepLog
 
+try:  # the threads and GPUs of the stitching (D214); an earlier revision has neither
+    from affine_ransac.contour_compute import computing
+except ImportError:
+    computing = None
+
 PIXEL = 1.5     # nm
 STEP = [PIXEL]  # nm between neighbouring edge points along an outline (--oversample: several per pixel)
-FOV = 2880.0    # nm: images of 1920 px
+FOV = [2880.0]  # nm: images of 1920 px (--pixels: another size)
 OVERLAP = 0.1   # of the field, between neighbours
 NOISE = 0.4     # nm across the edge, per point
 SEED = 20261217
@@ -66,7 +71,7 @@ def circle(centre, radius):
 def pattern(name: str, extent, rng) -> list[tuple[np.ndarray, np.ndarray]]:
     """The outlines of one pattern over the mosaic's extent (x0, x1, y0, y1), as (points, normals) each."""
     x0, x1, y0, y1 = extent
-    per_field = (x1 - x0) * (y1 - y0) / FOV ** 2
+    per_field = (x1 - x0) * (y1 - y0) / FOV[0] ** 2
     if name == "shapes":  # round shapes at random places: nothing repeats, about 150 an image
         return [circle(rng.uniform([x0, y0], [x1, y1]), rng.uniform(40, 90)) for _ in range(int(150 * per_field))]
     if name == "blobs":  # long line-like blobs, any direction, about 150 an image: many edge points
@@ -95,9 +100,9 @@ def mosaic(name: str, rows: int, columns: int, error_nm: float):
     """(edges, centers, fovs, errors): rows x columns images of this pattern, each really lying at its stage position
     plus its error (uniform within error_nm each way), reporting its edge points at the stage position."""
     rng = np.random.default_rng(SEED)
-    step = (1 - OVERLAP) * FOV
+    step = (1 - OVERLAP) * FOV[0]
     centers = np.array([[c * step, -r * step] for r in range(rows) for c in range(columns)], dtype=float)
-    reach = FOV / 2 + error_nm + 10
+    reach = FOV[0] / 2 + error_nm + 10
     extent = (centers[:, 0].min() - reach, centers[:, 0].max() + reach,
               centers[:, 1].min() - reach, centers[:, 1].max() + reach)
     outlines = pattern(name, extent, rng)
@@ -108,25 +113,22 @@ def mosaic(name: str, rows: int, columns: int, error_nm: float):
     edges = []
     for centre, error in zip(centers, errors):
         real = centre + error
-        first, last = np.searchsorted(xy[:, 0], [real[0] - FOV / 2 + PIXEL, real[0] + FOV / 2 - PIXEL])
+        first, last = np.searchsorted(xy[:, 0], [real[0] - FOV[0] / 2 + PIXEL, real[0] + FOV[0] / 2 - PIXEL])
         part, facing = xy[first:last], normals[first:last]
-        inside = np.abs(part[:, 1] - real[1]) < FOV / 2 - PIXEL
+        inside = np.abs(part[:, 1] - real[1]) < FOV[0] / 2 - PIXEL
         part, facing = part[inside], facing[inside]
         edges.append(EdgePoints(part - error + rng.normal(0, NOISE, (len(part), 1)) * facing, facing, STEP[0]))
-    return edges, centers, np.full(centers.shape, FOV), errors
+    return edges, centers, np.full(centers.shape, FOV[0]), errors
 
 
-def stitched(edges, centers, fovs, window: float, extra: dict) -> dict:
+def stitched(edges, centers, fovs, window: float) -> dict:
     """One placement and its overlap check, timed, with what it found."""
-    accepted = inspect.signature(placed_by_contours).parameters
-    extra = {name: value for name, value in extra.items() if name in accepted}
     log = StepLog()
     start = time.perf_counter()
-    corrections, choices = placed_by_contours(edges, centers, fovs, window, PIXEL, log=log, **extra)
+    corrections, choices = placed_by_contours(edges, centers, fovs, window, PIXEL, log=log)
     placement = time.perf_counter() - start
     start = time.perf_counter()
-    checked = {name: value for name, value in extra.items() if name in inspect.signature(overlap_distances).parameters}
-    distances = overlap_distances(edges, centers, fovs, corrections, PIXEL, **checked)
+    distances = overlap_distances(edges, centers, fovs, corrections, PIXEL)
     check = time.perf_counter() - start
     return dict(placement_s=placement, overlap_check_s=check, steps_s=log.seconds, work=log.counts,
                 corrections=corrections.tolist(),
@@ -137,23 +139,29 @@ def stitched(edges, centers, fovs, window: float, extra: dict) -> dict:
 
 def run(arguments) -> dict:
     results = dict(source=str(Path(affine_ransac.__file__).parent), cases={})
-    extra = {}
-    if arguments.gpus is not None:
-        extra["gpus"] = arguments.gpus
-    if arguments.threads is not None:
-        extra["threads"] = arguments.threads
-    STEP[0] = PIXEL / arguments.oversample
+    with contextlib.ExitStack() as stack:
+        if computing is not None:
+            compute = stack.enter_context(computing(arguments.threads, arguments.gpus))
+            results["computes_on"] = compute.text()
+            print(compute.text(), flush=True)
+        timed_cases(arguments, results)
+    return results
+
+
+def timed_cases(arguments, results: dict):
+    STEP[0], FOV[0] = PIXEL / arguments.oversample, arguments.pixels * PIXEL
     small = mosaic("shapes", 1, 2, 5.0)  # compiled loops and FFT plans made before anything is timed
-    stitched(*small[:3], 25.0, extra)
+    stitched(*small[:3], 25.0)
     for name in arguments.patterns:
         for window in arguments.windows:
             error = min(arguments.error, 0.3 * window)  # neighbours then lie within the window of each other
             edges, centers, fovs, errors = mosaic(name, arguments.rows, arguments.columns, error)
-            key = f"{name}, +-{window:g} nm" + (f", {arguments.oversample} points a pixel" if arguments.oversample > 1
-                                                else "")
+            key = (f"{name}, +-{window:g} nm" + (f", {arguments.oversample} points a pixel" if arguments.oversample > 1
+                                                 else "") + (f", {arguments.pixels} px" if arguments.pixels != 1920
+                                                             else ""))
             best = None
             for repeat in range(arguments.repeats):
-                found = stitched(edges, centers, fovs, window, extra)
+                found = stitched(edges, centers, fovs, window)
                 if best is None or found["placement_s"] < best["placement_s"]:
                     best = found
             placed = np.isfinite(np.array(best["corrections"])[:, 0])
@@ -169,12 +177,12 @@ def run(arguments) -> dict:
                   f"{best['placed']}, off the truth rms {best['error_rms_nm']:.3f} nm, largest "
                   f"{best['error_max_nm']:.2f} nm; slowest step: {slowest} ({best['steps_s'][slowest]:.2f} s)",
                   flush=True)
-    return results
 
 
 def compare(before: dict, after: dict):
     """The two runs side by side: the placement's time, and how far the corrections differ."""
-    print(f"before: {before['source']}\nafter:  {after['source']}")
+    print(f"before: {before['source']} {before.get('computes_on', '')}\nafter:  {after['source']} "
+          f"{after.get('computes_on', '')}")
     print(f"{'case':44} {'before s':>9} {'after s':>9} {'faster':>7}   corrections")
     for key, old in before["cases"].items():
         if key not in after["cases"]:
@@ -202,8 +210,9 @@ def main():
     parser.add_argument("--error", type=float, default=20.0, help="stage error, nm each way")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--oversample", type=int, default=1, help="edge points per pixel along an outline")
-    parser.add_argument("--gpus", type=int, default=None)
-    parser.add_argument("--threads", type=int, default=None)
+    parser.add_argument("--pixels", type=int, default=1920, help="the images' side in pixels")
+    parser.add_argument("--gpus", type=int, default=0, help="GPUs for the searches (-1: all); the CPU without")
+    parser.add_argument("--threads", type=int, default=None, help="CPU threads; every logical CPU without")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--compare", nargs=2, type=Path)
     arguments = parser.parse_args()
