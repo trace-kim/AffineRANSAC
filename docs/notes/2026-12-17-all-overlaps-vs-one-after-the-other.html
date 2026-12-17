@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>All overlaps or one image after the other</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* One reading column; every idea is a heading, one picture and a few sentences. */
+:root {
+  --bg: #f5f6f3; --fg: #1b211e; --muted: #5a645e; --rule: #d3d8d0; --panel: #ebeee8;
+  --sem: #0a6b78;     /* the second image's holes; what the placement does */
+  --stage: #b4680f;   /* where the stage puts an image */
+  --off: #b3261e;     /* a placement that is wrong */
+  --path2: #6a4c9c;   /* the second way round the square */
+  --serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --sans: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141816; --fg: #e4e8e3; --muted: #a2aba4; --rule: #2c3430; --panel: #1c2320;
+    --sem: #4dc3cf; --stage: #e4a34c; --off: #ef6b5f; --path2: #b49be0; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font-family: var(--sans); font-size: 17px; line-height: 1.55;
+  padding-block: 2.5rem 4rem;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 800px; margin: 0 auto; }
+h1, h2 { font-family: var(--serif); font-weight: 600; line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: 2.1rem; }
+h2 { font-size: 1.4rem; margin-top: 3rem; padding-top: 1.2rem; border-top: 1px solid var(--rule); }
+p { margin: .8rem 0; max-width: 70ch; }
+.sub { color: var(--muted); margin-top: .5rem; font-size: 1.05rem; }
+.eyebrow { font-family: var(--mono); font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: .6rem; }
+.box { background: var(--panel); border-radius: 8px; padding: 1rem 1.2rem; margin-top: 1.8rem; }
+.box h2 { border: 0; margin: 0 0 .4rem; padding: 0; font-size: 1.15rem; }
+.box ol, .box ul { margin: 0; padding-left: 1.3rem; }
+.box li { margin: .45rem 0; max-width: 70ch; }
+figure { margin: 1.4rem 0; background: var(--panel); border-radius: 8px; padding: .9rem .9rem .7rem; overflow-x: auto; }
+figure svg { display: block; width: 100%; min-width: 620px; height: auto; font-family: var(--sans); }
+figcaption { font-size: .92rem; color: var(--muted); margin-top: .6rem; max-width: 72ch; }
+strong { font-weight: 600; }
+.off { color: var(--off); font-weight: 600; }
+.ok { color: var(--sem); font-weight: 600; }
+.note { font-size: .92rem; color: var(--muted); border-left: 3px solid var(--rule); padding: .1rem 0 .1rem .9rem; margin: 1rem 0; max-width: 68ch; }
+code { font-family: var(--mono); font-size: .88em; }
+
+/* Inside the pictures */
+.dot { fill: var(--fg); }
+.ring { fill: none; stroke: var(--sem); stroke-width: 2.2; }
+.lat { fill: var(--muted); opacity: .35; }
+.tilebg { fill: var(--bg); }
+.tileline { fill: none; stroke: var(--fg); stroke-width: 1.4; }
+.wait { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 3; opacity: .7; }
+.placing { fill: var(--sem); fill-opacity: .10; stroke: var(--sem); stroke-width: 2; stroke-dasharray: 5 3; }
+.ov { fill: var(--sem); opacity: .16; }
+.ov-strong { fill: var(--sem); opacity: .32; }
+.ov-off { fill: var(--off); opacity: .18; }
+.strip { fill: var(--bg); stroke: var(--rule); stroke-width: 1; }
+.t { fill: var(--fg); font-size: 13px; }
+.tm { fill: var(--muted); font-size: 12px; }
+.tb { font-weight: 600; }
+.big { font-family: var(--serif); font-size: 20px; font-weight: 600; fill: var(--fg); }
+.halo { paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+.c-sem { fill: var(--sem); }
+.c-off { fill: var(--off); }
+.c-stage { fill: var(--stage); }
+.c-path2 { fill: var(--path2); }
+.stageline { stroke: var(--stage); stroke-width: 1.6; stroke-dasharray: 5 4; }
+.band { fill: var(--stage); opacity: .10; }
+.curve { fill: none; stroke: var(--fg); stroke-width: 1.8; }
+.curvefill { fill: var(--fg); opacity: .07; }
+.axis { stroke: var(--muted); stroke-width: 1; }
+.grid { stroke: var(--rule); stroke-width: 1; stroke-dasharray: 3 3; }
+.guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; }
+</style>
+</head>
+<body>
+<main>
+
+<div class="eyebrow">MaskReg · stitching · 17 December 2026</div>
+<h1>All overlaps, or one image after the other</h1>
+<p class="sub">Why the two ways of stitching give the same result on some patterns and very different ones on a repeating pattern, followed on one example of four images.</p>
+
+<div class="box">
+<h2>In short</h2>
+<ol>
+<li>Both ways look at the same overlaps. They differ in <strong>who chooses which repeat of the pattern lines up</strong>: every overlap for itself (<em>all overlaps</em>), or every image once, for all its overlaps together (<em>one after the other</em>).</li>
+<li>On a repeating pattern an overlap alone knows its offset only up to whole pitches. When every overlap chooses for itself, two overlaps can choose differently, and round a square of images the choices no longer add up. The solve then splits the disagreement: <span class="off">every overlap of the square ends up off by part of a pitch, the right ones too</span>, while every hole still finds a partner, so nothing is reported.</li>
+<li>When every image chooses once, for all its overlaps, the choices cannot disagree: a square always closes. A wrong choice puts one image a whole pitch off. That is a failure too, but it stays with that one image, and the program knows it had to guess.</li>
+<li>Where the pattern does not repeat within the search distance, every overlap has one answer, and both ways place the images the same.</li>
+</ol>
+</div>
+
+<h2>1. An overlap alone sees its offset only up to whole pitches</h2>
+<p>Take two neighbouring images, A and B, of an array of holes, and slide B over A inside their overlap. At the true offset B's holes land on A's holes. Move B by exactly one pitch and they land on A's holes again, on the next ones. Halfway between, none do.</p>
+<p>So in the overlap alone, the true offset and every offset a whole number of pitches away fit equally well. The curve below counts holes on holes for every shift: equal peaks, one pitch apart.</p>
+<figure>
+<svg id="f1" viewBox="0 0 760 300" role="img" aria-label="Five overlap strips with B shifted by minus one, minus a half, zero, plus a half and plus one pitch; whole pitches line up. Below, a curve with equal peaks at minus one, zero and plus one pitch."></svg>
+<figcaption>Filled dots: A's holes. Rings: B's holes. The holes look alike, so a shift of one pitch fits as well as the true one.</figcaption>
+</figure>
+
+<h2>2. Of the equal peaks, the one nearest the stage is taken</h2>
+<p>The overlap takes the peak nearest to where the stage put B. That is right as long as B lies less than half a pitch from where the stage says, counted against A. Beyond half a pitch the nearest peak is the next repeat, and the overlap reads one pitch off, with nothing in the overlap to show it.</p>
+<p>You saw this on 15 October: the last image of stripe 2 stitched one contact row off against the first image of stripe 1, two images measured far apart in time. On your 50 nm pitch of 26 October, half a pitch is 25 nm.</p>
+<figure>
+<svg id="f2" viewBox="0 0 760 245" role="img" aria-label="Two curves of equal peaks. Left: B truly at plus 0.3 pitch, the peak nearest the stage place is the true one. Right: B truly at plus 0.6 pitch, the nearest peak is at minus 0.4, one pitch off."></svg>
+<figcaption>Shaded: within half a pitch of where the stage puts B. The peak inside it is the one taken.</figcaption>
+</figure>
+
+<h2>3. The example: four images, one overlap misread</h2>
+<p>Four images in a square, A and B on top, C and D below, all of the same hole array. Each lies a little to the right of where the stage put it: A and C not at all, B by 0.3 pitch, D by 0.6. These values are made up, chosen so that one overlap goes wrong.</p>
+<p>Each overlap reads how far its second image lies from its first. Three read right. C → D is really +0.6, more than half a pitch, so it reads −0.4: the repeat nearer the stage.</p>
+<figure>
+<svg id="f3" viewBox="0 0 760 300" role="img" aria-label="Four images in a square with their four overlaps. A to B reads plus 0.3, A to C reads 0, B to D reads plus 0.3, all right. C to D reads minus 0.4 but is truly plus 0.6: one pitch off."></svg>
+<figcaption>The four overlaps of the square (corner overlaps left out to keep it simple; they do not change the idea).</figcaption>
+</figure>
+
+<h2>4. All overlaps: round the square, the readings do not add up</h2>
+<p>With all overlaps, the four readings go together into one solve for the four positions. But they contradict each other. From A to D through B: +0.3 + 0.3 = +0.6. From A to D through C: 0 − 0.4 = −0.4. D cannot be in both places, and they lie exactly one pitch apart.</p>
+<figure>
+<svg id="f4" viewBox="0 0 760 320" role="img" aria-label="Images A, B and C, and D drawn twice: once where the path through B puts it, at plus 0.6, once where the path through C puts it, at minus 0.4. The two lie one pitch apart."></svg>
+<figcaption>Offsets drawn larger than to scale, so that the two places of D can be told apart.</figcaption>
+</figure>
+
+<h2>5. The solve splits the difference</h2>
+<p>The solve (least squares) does not know which reading is wrong. It moves all four images until every overlap is as near its reading as all of them can be together.</p>
+<p>Walk round the square, A → B → D → C and back to A, adding up the readings. You should come back to zero; you come back one pitch up. The solve closes the loop by taking a quarter pitch off every step.</p>
+<p>So the three right overlaps are each pulled a quarter pitch off, and the wrong one is pushed a quarter back, still three quarters from the truth. In no overlap do the holes land on holes.</p>
+<figure>
+<svg id="f5" viewBox="0 0 760 300" role="img" aria-label="Left: walking round the square, the readings climb to one pitch instead of returning to zero; the solved positions return to zero but lie a quarter or a half pitch from the true places. Right: inside every overlap after the solve, the two images' holes lie a quarter pitch apart."></svg>
+<figcaption>In a square of four the quarter is plain arithmetic: one pitch shared by four equal overlaps. In a large mosaic many squares share images and the parts differ from image to image, but they stay parts of a pitch.</figcaption>
+</figure>
+
+<h2>6. One after the other: each image chooses once, for all its overlaps</h2>
+<p>Now place the same four images one at a time. A stays. B is moved against A alone: peaks at −0.7, +0.3 and +1.3, and the nearest, +0.3, is right. C against A: 0, right.</p>
+<p>Then D is moved against B and C at once, with one shift for both overlaps. B and C already sit on one hole array, so every shift that puts D's holes on B's holes puts them on C's as well. D's choices are −0.4 and +0.6 (and others a pitch further). It takes −0.4, the nearest, which here is one pitch off.</p>
+<p>A contradiction cannot happen: whatever D takes, it takes for both of its overlaps.</p>
+<figure>
+<svg id="f6" viewBox="0 0 760 250" role="img" aria-label="Four steps: A stays; B placed against A at plus 0.3; C placed against A at 0; D placed against B and C together, taking minus 0.4, one pitch off, logged."></svg>
+<figcaption>Solid: placed. Dashed: being placed, its overlaps with placed images shaded. Faint: waiting.</figcaption>
+</figure>
+
+<h2>7. The two results, overlap by overlap</h2>
+<p>Here the holes carry the numbers of their places on the mask. A ring on a dot with the same number is right. A ring on the dot with the next number means the overlap pairs neighbouring holes.</p>
+<figure>
+<svg id="f7" viewBox="0 0 760 385" role="img" aria-label="Left, all overlaps: in every overlap the rings lie a quarter or three quarters of a pitch from the dots. Right, one after the other: A to B and A to C exactly on; B to D and C to D on, but each ring on the next hole's dot, one pitch off."></svg>
+<figcaption>Dots: the first image of the overlap. Rings: the second. Numbers: which hole of the mask it is.</figcaption>
+</figure>
+<p>Both results are failures: a whole pitch between two SEM images is one too, because the overlap then merges different holes. The difference is where the damage goes and whether anyone can tell.</p>
+<p>With all overlaps, one misread overlap spreads into every image of its square, and the pairing sees nothing wrong, because every hole still has a partner within the matching distance. That is how, on 26 October, 80 images of your 50 nm grid were reported <em>“Stitching OK. All 80 tiles stitched.”</em> while clearly off.</p>
+<p>One after the other, only D is wrong, and the program knows D had several equal choices. The stitching by contours writes such images in a log line starting <code>!!</code> (<em>positions apart fit equally well</em>).</p>
+
+<h2>8. So the problem is not solving everything together, but choosing separately</h2>
+<p>Contact runs stitched image by image do solve all positions together at the end too: every overlap is measured again where the placement put its images, and one solve takes them all. That solve does no harm, because the repeats were already chosen once per image. Walking round the square, the readings now come back to zero, and the solve only averages the measurement noise. (The stitching by contours stops at the placement.)</p>
+<figure>
+<svg id="f8" viewBox="0 0 760 215" role="img" aria-label="Walking round the square after placing one after the other: the readings go from 0 to plus 0.3 at B, minus 0.4 at D, 0 at C and back to 0 at A. Nothing is left over for the solve to split."></svg>
+<figcaption>The same walk as in step 5, after the placement one after the other: nothing left over, so nothing to split. D's place is wrong by a whole pitch, which no solve can see.</figcaption>
+</figure>
+
+<h2>9. When the holes are not all alike</h2>
+<p>Real holes differ a little (size, shape, small placement errors on the mask), so the peaks are not quite equal, and a comparison over more holes tells them apart more surely. Placed one after the other, an image is compared on all its overlaps at once, so it uses more holes in one comparison than any single overlap does. That is my reading of why; it was not measured on its own.</p>
+<p>What was measured, on synthetic mosaics with a known truth (17 December; made-up images, so this shows the mechanism, not your images):</p>
+<ul>
+<li>Holes that differ about as much as the edge noise, stage errors up to 45 nm at a 120 nm pitch, 64 images. One after the other: all 64 right. Each overlap on its own: 113 of the 210 overlaps could not tell the repeats apart, and 9 took one a pitch off. Solved together: 31 of the 64 images more than 3 nm off, up to 9.4 nm.</li>
+<li>Holes all alike: one after the other, 4 of 16 images a whole pitch off, each flagged in the log. Solved together: 15 of 16 images off by part of a pitch.</li>
+</ul>
+
+<h2>10. Where the two ways agree</h2>
+<p>Where the pattern does not repeat within the search distance (round shapes of different sizes, long blobs, anything without a copy of itself nearby), each overlap has one clear peak. Every reading is right, the readings add up round every square, and the solve has nothing to split. On synthetic mosaics of such patterns both ways placed every image within 0.1 nm of the truth.</p>
+<figure>
+<svg id="f9" viewBox="0 0 760 190" role="img" aria-label="A curve with one clear peak near the stage place: the overlap reads its offset without ambiguity."></svg>
+<figcaption>A pattern with no copy of itself nearby: one peak, so there is nothing to choose.</figcaption>
+</figure>
+
+<h2>11. All overlaps, keeping the undecided ones out (not built)</h2>
+<p>Each overlap is still measured on its own, but only the overlaps with a single peak go into the solve. The images that no such overlap fixes are then placed one after the other, as now. Undecided overlaps never vote, so they cannot contradict each other.</p>
+<figure>
+<svg id="f10" viewBox="0 0 760 300" role="img" aria-label="The square of four with A to B and A to C deciding and used in the solve, B to D and C to D undecided and left out; D is placed one after the other against B and C."></svg>
+<figcaption>Supposed here: something near A that does not repeat (a missing hole, say) makes A–B and A–C decide; B–D and C–D see only repeats.</figcaption>
+</figure>
+<p>On the synthetic hole array above, this version placed all 64 images right. With holes all alike every overlap is undecided, so it falls back to today's placement. Straight lines would need a rule of their own: their overlaps fix the position across the lines, and what the edge roughness says along them cannot go into the solve as it is (the quick test was worse there, median 19 nm against 6 nm, on synthetic lines).</p>
+<p>Overlaps measured on their own need not wait for each other, which is why this came up with the speed. How much time it would save on your runs is not measured. Whether to build it, as an option off by default, is yours to decide; it is on the open list.</p>
+
+<div class="box">
+<h2>What this rests on</h2>
+<ul>
+<li><strong>History</strong>, from the decision log: contacts stitched over all overlaps from the start, still the default of contact runs; one row off on 15 October (D75); “Stitching OK” yet off on 26 October, which brought one after the other (D133); fingerprint built one after the other on 28 October after each overlap on its own put synthetic images 44 nm off (D144); the stitching by contours built one after the other from its first version on 16 November (D156), my choice then, not asked.</li>
+<li><strong>The example</strong> (0.3, 0.6 pitch) is made up to show the mechanism. The quarter pitch follows from it by arithmetic.</li>
+<li><strong>Measured</strong> only on synthetic mosaics with a known truth, using the program's own pieces (17 December). They show what the methods do, not how your images behave.</li>
+<li><strong>Not known:</strong> whether your pattern images repeat within the search distance. That is what decides how much any of this matters for your runs.</li>
+</ul>
+</div>
+
+</main>
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+function add(parent, tag, attrs, content) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  if (content != null) e.textContent = content;
+  parent.appendChild(e);
+  return e;
+}
+function text(p, x, y, s, cls = 't', anchor = 'start') {
+  return add(p, 'text', { x, y, class: cls, 'text-anchor': anchor }, s);
+}
+function line(p, x1, y1, x2, y2, cls, style) {
+  const a = { x1, y1, x2, y2, class: cls || '' };
+  if (style) a.style = style;
+  return add(p, 'line', a);
+}
+function dot(p, x, y, r = 5.5) { return add(p, 'circle', { cx: x, cy: y, r, class: 'dot' }); }
+function ring(p, x, y, r = 7.5) { return add(p, 'circle', { cx: x, cy: y, r, class: 'ring' }); }
+function arrow(p, x1, y1, x2, y2, color = 'var(--fg)', width = 1.6, bothEnds = false) {
+  line(p, x1, y1, x2, y2, '', `stroke:${color};stroke-width:${width}`);
+  const head = (xa, ya, xb, yb) => {
+    const a = Math.atan2(yb - ya, xb - xa), h = 8, w = 4.2;
+    const bx = xb - h * Math.cos(a), by = yb - h * Math.sin(a);
+    const pts = [[xb, yb], [bx - w * Math.sin(a), by + w * Math.cos(a)], [bx + w * Math.sin(a), by - w * Math.cos(a)]];
+    add(p, 'polygon', { points: pts.map(q => q.map(v => v.toFixed(1)).join(',')).join(' '), style: `fill:${color}` });
+  };
+  head(x1, y1, x2, y2);
+  if (bothEnds) head(x2, y2, x1, y1);
+}
+let clipCount = 0;
+function clipped(svgEl, x, y, w, h) {
+  const defs = svgEl.querySelector('defs') || add(svgEl, 'defs');
+  const id = 'clip' + (++clipCount);
+  add(add(defs, 'clipPath', { id }), 'rect', { x, y, width: w, height: h });
+  return add(svgEl, 'g', { 'clip-path': `url(#${id})` });
+}
+// How many holes land on holes at a shift d pitches from a fit: a peak of width about a quarter pitch.
+function score(d) { return Math.max(0, 1 - (d / 0.28) ** 2); }
+function repeating(truth) { return s => score(Math.abs(s - truth - Math.round(s - truth))); }
+function curve(p, X, Y, s0, s1, f) {
+  let d = '';
+  for (let s = s0; s <= s1 + 1e-9; s += 0.004) d += (d ? 'L' : 'M') + X(s).toFixed(1) + ',' + Y(f(s)).toFixed(1);
+  add(p, 'path', { d: d + `L${X(s1).toFixed(1)},${Y(0)}L${X(s0).toFixed(1)},${Y(0)}Z`, class: 'curvefill' });
+  add(p, 'path', { d, class: 'curve' });
+}
+function chip(p, x, y, label, color = 'var(--fg)') {
+  const w = label.length * 7.6 + 14;
+  add(p, 'rect', { x: x - w / 2, y: y - 11, width: w, height: 21, rx: 10, style: `fill:var(--bg);stroke:${color};stroke-width:1.4` });
+  add(p, 'text', { x, y: y + 4.5, 'text-anchor': 'middle', class: 't tb', style: `fill:${color}` }, label);
+}
+// A square of four images. pos: {A:[x,y], ...}; size T; overlaps: list of [rect, class].
+function tiles(p, pos, T, lattice = true) {
+  for (const k in pos) add(p, 'rect', { x: pos[k][0], y: pos[k][1], width: T, height: T, class: 'tilebg' });
+  if (lattice) for (const k in pos) {
+    const [x, y] = pos[k];
+    for (let i = 0; i < T / 15; i++) for (let j = 0; j < T / 15; j++) add(p, 'circle', { cx: x + 7.5 + i * 15, cy: y + 7.5 + j * 15, r: 1.7, class: 'lat' });
+  }
+}
+function outlines(p, pos, T, cls = 'tileline') {
+  for (const k in pos) add(p, 'rect', { x: pos[k][0], y: pos[k][1], width: T, height: T, class: cls });
+}
+
+// Figure 1: sliding B over A.
+(function () {
+  const s = document.getElementById('f1');
+  const k = 256, cx = 380, pw = 112, ph = 84, py = 10, hp = 24;
+  const X = v => cx + v * k, Y = v => 250 - v * 80, f = repeating(0);
+  [-1, -0.5, 0, 0.5, 1].forEach(sh => {
+    const x0 = X(sh) - pw / 2;
+    add(s, 'rect', { x: x0, y: py, width: pw, height: ph, rx: 4, class: 'strip' });
+    const g = clipped(s, x0, py, pw, ph);
+    for (let r = 0; r < 3; r++) for (let c = -3; c < 8; c++) {
+      const x = x0 + 16 + c * hp, y = py + 18 + r * hp;
+      dot(g, x, y);
+      ring(g, x + sh * hp, y);
+    }
+    const lab = sh === 0 ? '0' : (sh > 0 ? '+' : '−') + (Math.abs(sh) === 0.5 ? '½' : '1') + ' pitch';
+    text(s, X(sh), py + ph + 18, 'B moved ' + lab, 't', 'middle');
+    const fits = Number.isInteger(sh);
+    text(s, X(sh), py + ph + 34, fits ? 'lines up' : 'does not', fits ? 't tb c-sem' : 'tm', 'middle');
+    line(s, X(sh), py + ph + 42, X(sh), Y(f(sh)) - 6, 'guide');
+    add(s, 'circle', { cx: X(sh), cy: Y(f(sh)), r: 4, style: `fill:${fits ? 'var(--sem)' : 'var(--muted)'}` });
+  });
+  curve(s, X, Y, -1.42, 1.42, f);
+  line(s, X(-1.42), 250, X(1.42), 250, 'axis');
+  [[-1, '−1'], [-0.5, '−½'], [0, '0'], [0.5, '+½'], [1, '+1']].forEach(([v, l]) => {
+    line(s, X(v), 250, X(v), 255, 'axis');
+    text(s, X(v), 268, l, 'tm', 'middle');
+  });
+  text(s, cx, 290, 'how far B is moved from where the stage put it, in pitches', 'tm', 'middle');
+  text(s, X(-1.42), 178, 'holes', 'tm');
+  text(s, X(-1.42), 192, 'on holes', 'tm');
+})();
+
+// Figure 2: the peak nearest the stage is taken.
+(function () {
+  const s = document.getElementById('f2');
+  [[0.3, 0], [0.6, 1]].forEach(([truth, j]) => {
+    const ox = 20 + j * 380;
+    const X = v => ox + 170 + v * 110, Y = v => 180 - v * 90;
+    add(s, 'rect', { x: X(-0.5), y: 60, width: X(0.5) - X(-0.5), height: 120, class: 'band' });
+    curve(s, X, Y, -1.5, 1.5, repeating(truth));
+    line(s, X(-1.5), 180, X(1.5), 180, 'axis');
+    [[-1, '−1'], [0, '0'], [1, '+1']].forEach(([v, l]) => { line(s, X(v), 180, X(v), 185, 'axis'); text(s, X(v), 198, l, 'tm', 'middle'); });
+    line(s, X(0), 56, X(0), 180, 'stageline');
+    text(s, X(0), 48, 'where the stage puts B', 't c-stage', 'middle');
+    const taken = truth - Math.round(truth);
+    if (taken === truth) {
+      add(s, 'circle', { cx: X(truth), cy: Y(1), r: 5.5, style: 'fill:var(--sem)' });
+      text(s, X(truth) + 10, Y(1) + 4, 'taken = true', 't tb c-sem');
+      text(s, ox + 170, 220, 'B truly at +0.3 pitch', 't tb', 'middle');
+      text(s, ox + 170, 238, 'the nearest peak is the true one', 't c-sem', 'middle');
+    } else {
+      add(s, 'circle', { cx: X(taken), cy: Y(1), r: 5.5, style: 'fill:var(--off)' });
+      text(s, X(taken) - 10, Y(1) + 4, 'taken', 't tb c-off', 'end');
+      add(s, 'circle', { cx: X(truth), cy: Y(1), r: 5.5, style: 'fill:none;stroke:var(--fg);stroke-width:1.8' });
+      text(s, X(truth) + 10, Y(1) + 4, 'true', 't tb');
+      text(s, ox + 170, 220, 'B truly at +0.6 pitch', 't tb', 'middle');
+      text(s, ox + 170, 238, 'the nearest peak is at −0.4: one pitch off', 't c-off', 'middle');
+    }
+  });
+})();
+
+// The square of the example.
+const T = 150, STEP = 120, OX = 30, OY = 12;
+const SQUARE = { A: [OX, OY], B: [OX + STEP, OY], C: [OX, OY + STEP], D: [OX + STEP, OY + STEP] };
+const OVERLAP = T - STEP;
+const STRIPS = {
+  AB: [OX + STEP, OY, OVERLAP, T], AC: [OX, OY + STEP, T, OVERLAP],
+  BD: [OX + STEP, OY + STEP, T, OVERLAP], CD: [OX + STEP, OY + STEP, OVERLAP, T],
+};
+function strip(p, key, cls) { const [x, y, w, h] = STRIPS[key]; add(p, 'rect', { x, y, width: w, height: h, class: cls }); }
+function letters(p, truthText) {
+  const R = OX + STEP + T, B = OY + STEP + T;
+  text(p, OX + 12, OY + 28, 'A', 'big halo'); text(p, R - 12, OY + 28, 'B', 'big halo', 'end');
+  text(p, OX + 12, B - 12, 'C', 'big halo'); text(p, R - 12, B - 12, 'D', 'big halo', 'end');
+  if (truthText) {
+    text(p, OX + 12, OY + 46, 'true: 0', 'tm halo'); text(p, R - 12, OY + 46, 'true: +0.3', 'tm halo', 'end');
+    text(p, OX + 12, B - 34, 'true: 0', 'tm halo'); text(p, R - 12, B - 34, 'true: +0.6', 'tm halo', 'end');
+  }
+}
+
+// Figure 3: what each overlap reads.
+(function () {
+  const s = document.getElementById('f3');
+  tiles(s, SQUARE, T);
+  strip(s, 'AB', 'ov'); strip(s, 'AC', 'ov'); strip(s, 'BD', 'ov'); strip(s, 'CD', 'ov-off');
+  outlines(s, SQUARE, T);
+  letters(s, true);
+  chip(s, OX + STEP + OVERLAP / 2, OY + 70, '+0.3');
+  chip(s, OX + 72, OY + STEP + OVERLAP / 2, '0');
+  chip(s, OX + STEP + T - 50, OY + STEP + OVERLAP / 2, '+0.3');
+  chip(s, OX + STEP + OVERLAP / 2, OY + STEP + T - 60, '−0.4', 'var(--off)');
+  const x = 350;
+  text(s, x, 36, 'What each overlap reads', 't tb');
+  text(s, x, 56, 'how far its second image lies to the right of the first,', 'tm');
+  text(s, x, 72, 'against where the stage put them, in pitches', 'tm');
+  [['A → B', '+0.3', 'right', ''], ['A → C', '0', 'right', ''], ['B → D', '+0.3', 'right', ''],
+   ['C → D', '−0.4', 'truly +0.6: one pitch off', 'c-off']].forEach(([pair, v, verdict, cls], i) => {
+    const y = 108 + i * 26;
+    text(s, x, y, pair, 't tb');
+    text(s, x + 100, y, v, 't tb ' + cls, 'end');
+    text(s, x + 120, y, verdict, 't ' + cls);
+  });
+  text(s, x, 232, 'C → D is more than half a pitch, so its overlap', 'tm');
+  text(s, x, 248, 'takes the repeat nearer the stage.', 'tm');
+})();
+
+// Figure 4: the readings round the square do not add up.
+(function () {
+  const s = document.getElementById('f4');
+  const V = 60, t = 130, step = 120, ox = 40, oy = 14;
+  const A = [ox, oy], B = [ox + step + 0.3 * V, oy], C = [ox, oy + step];
+  const DB = [ox + step + 0.6 * V, oy + step];   // through B: +0.3 + 0.3 pitch
+  const DC = [ox + step - 0.4 * V, oy + step];   // through C: 0 − 0.4 pitch
+  for (const [x, y] of [A, B, C]) add(s, 'rect', { x, y, width: t, height: t, style: 'fill:var(--bg);fill-opacity:.7;stroke:var(--fg);stroke-width:1.4' });
+  add(s, 'rect', { x: DB[0], y: DB[1], width: t, height: t, style: 'fill:none;stroke:var(--sem);stroke-width:2.2;stroke-dasharray:7 4' });
+  add(s, 'rect', { x: DC[0], y: DC[1], width: t, height: t, style: 'fill:none;stroke:var(--path2);stroke-width:2.2;stroke-dasharray:7 4' });
+  text(s, A[0] + 12, A[1] + 28, 'A', 'big halo');
+  text(s, B[0] + t - 12, B[1] + 28, 'B', 'big halo', 'end');
+  text(s, C[0] + 12, C[1] + 28, 'C', 'big halo');
+  text(s, DB[0] + t - 10, DB[1] + t - 10, 'D', 'big halo c-sem', 'end');
+  text(s, DC[0] + 10, DC[1] + t - 10, 'D', 'big halo c-path2');
+  const cA = [A[0] + 65, A[1] + 50], cB = [B[0] + 65, B[1] + 50], cC = [C[0] + 50, C[1] + 80];
+  const cDB = [DB[0] + 80, DB[1] + 70], cDC = [DC[0] + 60, DC[1] + 80];
+  arrow(s, cA[0], cA[1], cB[0], cB[1], 'var(--sem)', 2);
+  arrow(s, cB[0] + 4, cB[1] + 10, cDB[0], cDB[1] - 10, 'var(--sem)', 2);
+  arrow(s, cA[0] - 30, cA[1] + 10, cC[0] - 10, cC[1] - 30, 'var(--path2)', 2);
+  arrow(s, cC[0], cC[1], cDC[0], cDC[1], 'var(--path2)', 2);
+  // one pitch between the two places of D
+  const yb = DB[1] + t + 14;
+  line(s, DC[0] + t, yb - 6, DC[0] + t, yb + 6, '', 'stroke:var(--fg);stroke-width:1.4');
+  line(s, DB[0] + t, yb - 6, DB[0] + t, yb + 6, '', 'stroke:var(--fg);stroke-width:1.4');
+  line(s, DC[0] + t, yb, DB[0] + t, yb, '', 'stroke:var(--fg);stroke-width:1.4');
+  text(s, (DC[0] + DB[0]) / 2 + t, yb + 18, '1 pitch', 't tb', 'middle');
+  const x = 390;
+  text(s, x, 120, 'D through B', 't tb c-sem');
+  text(s, x, 140, 'A → B, then B → D:  +0.3 + 0.3 = +0.6', 't c-sem');
+  text(s, x, 196, 'D through C', 't tb c-path2');
+  text(s, x, 216, 'A → C, then C → D:  0 − 0.4 = −0.4', 't c-path2');
+  text(s, x, 262, 'Two places for one image,', 't');
+  text(s, x, 280, 'exactly one pitch apart.', 't');
+})();
+
+// Figure 5: the solve takes a quarter pitch off every step.
+(function () {
+  const s = document.getElementById('f5');
+  const xs = [70, 155, 240, 325, 410], names = ['A', 'B', 'D', 'C', 'A'];
+  const Y = v => 240 - v * 170;
+  line(s, 50, Y(0), 430, Y(0), 'axis');
+  line(s, 50, Y(1), 430, Y(1), 'grid');
+  text(s, 44, Y(0) + 4, '0', 'tm', 'end');
+  text(s, 44, Y(1) + 4, '1 pitch', 'tm', 'end');
+  xs.forEach((x, i) => text(s, x, 266, names[i], 't tb', 'middle'));
+  text(s, 240, 288, 'walking round the square', 'tm', 'middle');
+  const path = (vals, style) => add(s, 'path', { d: vals.map((v, i) => (i ? 'L' : 'M') + xs[i] + ',' + Y(v).toFixed(1)).join(''), style });
+  const readings = [0, 0.3, 0.6, 1.0, 1.0], truth = [0, 0.3, 0.6, 0, 0], solved = [0, 0.05, 0.1, 0.25, 0];
+  path(readings, 'fill:none;stroke:var(--muted);stroke-width:1.8;stroke-dasharray:6 4');
+  readings.forEach((v, i) => add(s, 'rect', { x: xs[i] - 4, y: Y(v) - 4, width: 8, height: 8, style: 'fill:var(--muted)' }));
+  path(solved, 'fill:none;stroke:var(--sem);stroke-width:2.6');
+  solved.forEach((v, i) => add(s, 'circle', { cx: xs[i], cy: Y(v), r: 4.5, style: 'fill:var(--sem)' }));
+  truth.forEach((v, i) => add(s, 'circle', { cx: xs[i], cy: Y(v), r: 8, style: 'fill:none;stroke:var(--fg);stroke-width:1.5' }));
+  text(s, 420, Y(1) - 12, 'back at A: one pitch left over', 't tb c-off', 'end');
+  // legend
+  add(s, 'rect', { x: 56, y: 10, width: 8, height: 8, style: 'fill:var(--muted)' });
+  line(s, 48, 14, 72, 14, '', 'stroke:var(--muted);stroke-width:1.8;stroke-dasharray:6 4');
+  text(s, 80, 18, 'the readings added up', 't');
+  add(s, 'circle', { cx: 60, cy: 32, r: 4.5, style: 'fill:var(--sem)' });
+  line(s, 48, 32, 72, 32, '', 'stroke:var(--sem);stroke-width:2.6');
+  text(s, 80, 36, 'after the solve', 't c-sem');
+  add(s, 'circle', { cx: 60, cy: 50, r: 7, style: 'fill:none;stroke:var(--fg);stroke-width:1.5' });
+  text(s, 80, 54, 'true place', 't');
+  // brackets: the solved places against the true ones
+  [[1, '¼'], [2, '½'], [3, '¼']].forEach(([i, l]) => {
+    const x = xs[i] + 14, y1 = Y(solved[i]), y2 = Y(truth[i]);
+    line(s, x, y1, x, y2, '', 'stroke:var(--off);stroke-width:1.4');
+    line(s, x - 3, y1, x + 3, y1, '', 'stroke:var(--off);stroke-width:1.4');
+    line(s, x - 3, y2, x + 3, y2, '', 'stroke:var(--off);stroke-width:1.4');
+    text(s, x + 5, (y1 + y2) / 2 + 4, l, 't tb c-off');
+  });
+  // right: the inside of an overlap after the solve
+  const zx = 490, zy = 48, zw = 250, zh = 140, hp = 44;
+  text(s, zx, 32, 'Inside every overlap after the solve', 't tb');
+  add(s, 'rect', { x: zx, y: zy, width: zw, height: zh, rx: 4, class: 'strip' });
+  const g = clipped(s, zx, zy, zw, zh);
+  for (let r = 0; r < 3; r++) for (let c = -1; c < 7; c++) {
+    const x = zx + 24 + c * hp, y = zy + 26 + r * hp;
+    dot(g, x, y, 7); ring(g, x + hp / 4, y, 9);
+  }
+  line(s, zx + 24 + hp, zy + zh + 12, zx + 24 + hp * 1.25, zy + zh + 12, '', 'stroke:var(--off);stroke-width:1.6');
+  text(s, zx + 24 + hp * 1.25 + 8, zy + zh + 16, '¼ pitch', 't tb c-off');
+  text(s, zx, zy + zh + 40, 'No hole lands on a hole, yet each has a', 'tm');
+  text(s, zx, zy + zh + 56, 'partner within the matching distance.', 'tm');
+})();
+// Figure 6: one after the other, in four steps.
+(function () {
+  const s = document.getElementById('f6');
+  const t = 64, st = 52;
+  const steps = [
+    { placed: ['A'], placing: null, lines: ['1. A stays', 'the image with the most', 'holes in its overlaps'] },
+    { placed: ['A'], placing: 'B', lines: ['2. B against A', 'fits at −0.7, +0.3, +1.3', 'takes +0.3, the nearest', 'right'] },
+    { placed: ['A', 'B'], placing: 'C', lines: ['3. C against A', 'fits at −1, 0, +1', 'takes 0, the nearest', 'right'] },
+    { placed: ['A', 'B', 'C'], placing: 'D', lines: ['4. D against B and C', 'one shift for both overlaps', 'fits both at −0.4 or +0.6', 'takes −0.4, the nearest:', 'one pitch off, logged'] },
+  ];
+  steps.forEach((stp, i) => {
+    const x0 = 8 + i * 188, ox = x0 + 26, oy = 14;
+    if (i) line(s, x0 - 5, 8, x0 - 5, 242, 'grid');
+    const pos = { A: [ox, oy], B: [ox + st, oy], C: [ox, oy + st], D: [ox + st, oy + st] };
+    const neighbours = { B: ['A'], C: ['A'], D: ['B', 'C'] };
+    for (const k in pos) if (stp.placed.includes(k)) add(s, 'rect', { x: pos[k][0], y: pos[k][1], width: t, height: t, class: 'tilebg' });
+    if (stp.placing) {
+      const [px, py] = pos[stp.placing];
+      for (const n of neighbours[stp.placing]) {   // the overlap of the image being placed with a placed neighbour
+        const [nx, ny] = pos[n];
+        const x1 = Math.max(px, nx), y1 = Math.max(py, ny), x2 = Math.min(px, nx) + t, y2 = Math.min(py, ny) + t;
+        add(s, 'rect', { x: x1, y: y1, width: x2 - x1, height: y2 - y1, class: 'ov-strong' });
+      }
+    }
+    for (const k in pos) {
+      const cls = stp.placed.includes(k) ? 'tileline' : (k === stp.placing ? 'placing' : 'wait');
+      add(s, 'rect', { x: pos[k][0], y: pos[k][1], width: t, height: t, class: cls });
+      const lc = stp.placed.includes(k) ? 't tb' : (k === stp.placing ? 't tb c-sem' : 'tm');
+      const cxk = pos[k][0] + (k === 'A' || k === 'C' ? 20 : 44), cyk = pos[k][1] + (k === 'A' || k === 'B' ? 26 : 48);
+      text(s, cxk, cyk, k, lc, 'middle');
+    }
+    if (stp.placing) {
+      const [px, py] = pos[stp.placing];
+      const ax = px + (stp.placing === 'C' ? 20 : 44), ay = py + (stp.placing === 'B' ? 46 : 28);
+      arrow(s, ax - 13, ay, ax + 13, ay, 'var(--sem)', 1.8, true);
+    }
+    stp.lines.forEach((l, j) => {
+      const last = j === stp.lines.length - 1;
+      const cls = j === 0 ? 't tb' : (i === 3 && last ? 't tb c-off' : (last && i > 0 ? 't c-sem' : 't'));
+      text(s, x0 + 6, 152 + j * 18, l, cls);
+    });
+  });
+})();
+
+// Figure 7: every overlap, with the holes numbered.
+(function () {
+  const s = document.getElementById('f7');
+  const cols = [
+    { x: 20, title: 'All overlaps', rows: [[-0.25, '¼ pitch off'], [0.25, '¼ pitch off'], [-0.25, '¼ pitch off'], [-0.75, '¾ pitch off']],
+      foot: ['Every overlap off; every image moved.', 'Each hole still has a partner nearby,', 'so the pairing sees nothing wrong.'] },
+    { x: 400, title: 'One after the other', rows: [[0, 'on'], [0, 'on'], [-1, 'one pitch off:'], [-1, 'one pitch off:']],
+      foot: ['A, B, C right; D one pitch off.', 'A failure too, but D\'s alone,', 'and the log names D as a guess.'] },
+  ];
+  const names = ['A–B', 'A–C', 'B–D', 'C–D'], hp = 32;
+  cols.forEach(col => {
+    text(s, col.x, 24, col.title, 't tb');
+    s.lastChild.style.fontSize = '15px';
+    col.rows.forEach(([off, verdict], i) => {
+      const y = 78 + i * 68, gx = col.x + 64;
+      text(s, col.x, y + 5, names[i], 't tb');
+      add(s, 'rect', { x: gx - 18, y: y - 34, width: 4 * hp + 36, height: 66, rx: 4, class: 'strip' });
+      const g = clipped(s, gx - 18, y - 34, 4 * hp + 36, 66);
+      for (let n = 1; n <= 9; n++) {
+        const xd = gx + (n - 3) * hp, xr = gx + (n - 3 + off) * hp;
+        dot(g, xd, y);
+        ring(g, xr, y, 9);
+        text(g, xd, y - 16, String(n), 'tm', 'middle');
+        text(g, xr, y + 26, String(n), 'tm c-sem', 'middle');
+      }
+      const bad = off !== 0, vx = gx + 4 * hp + 32;
+      text(s, vx, y + (off === -1 ? -2 : 5), verdict, bad ? 't tb c-off' : 't tb');
+      if (off === -1) text(s, vx, y + 15, 'on the next hole', 't c-off');
+    });
+    col.foot.forEach((l, j) => text(s, col.x, 340 + j * 18, l, j === 0 ? 't tb' : 't'));
+  });
+  line(s, 380, 10, 380, 375, 'grid');
+})();
+
+// Figure 8: after the placement one after the other, the walk comes back to zero.
+(function () {
+  const s = document.getElementById('f8');
+  const xs = [110, 250, 390, 530, 670], names = ['A', 'B', 'D', 'C', 'A'];
+  const Y = v => 100 - v * 70;
+  line(s, 80, Y(0), 700, Y(0), 'axis');
+  line(s, 80, Y(1), 700, Y(1), 'grid');
+  line(s, 80, Y(-1), 700, Y(-1), 'grid');
+  text(s, 74, Y(0) + 4, '0', 'tm', 'end');
+  text(s, 74, Y(1) + 4, '+1', 'tm', 'end');
+  text(s, 74, Y(-1) + 4, '−1', 'tm', 'end');
+  xs.forEach((x, i) => text(s, x, 205, names[i], 't tb', 'middle'));
+  const placed = [0, 0.3, -0.4, 0, 0], truth = [0, 0.3, 0.6, 0, 0];
+  add(s, 'path', { d: placed.map((v, i) => (i ? 'L' : 'M') + xs[i] + ',' + Y(v).toFixed(1)).join(''), style: 'fill:none;stroke:var(--sem);stroke-width:2.6' });
+  placed.forEach((v, i) => add(s, 'circle', { cx: xs[i], cy: Y(v), r: 4.5, style: 'fill:var(--sem)' }));
+  truth.forEach((v, i) => add(s, 'circle', { cx: xs[i], cy: Y(v), r: 8, style: 'fill:none;stroke:var(--fg);stroke-width:1.5' }));
+  text(s, xs[2] + 14, Y(0.6) + 4, 'true place of D', 't');
+  text(s, xs[2] + 14, Y(-0.4) + 4, 'D placed one pitch off', 't c-off');
+  text(s, xs[4] - 6, Y(0) - 14, 'back at 0: nothing left over', 't tb c-sem', 'end');
+})();
+
+// Figure 9: a pattern that does not repeat nearby.
+(function () {
+  const s = document.getElementById('f9');
+  const X = v => 380 + v * 200, Y = v => 150 - v * 100;
+  const f = v => Math.max(score(Math.abs(v - 0.3)), 0.22 * score(Math.abs(v + 0.9)), 0.15 * score(Math.abs(v - 1.25)));
+  add(s, 'rect', { x: X(-0.5), y: 30, width: X(0.5) - X(-0.5), height: 120, class: 'band' });
+  curve(s, X, Y, -1.5, 1.5, f);
+  line(s, X(-1.5), 150, X(1.5), 150, 'axis');
+  line(s, X(0), 26, X(0), 150, 'stageline');
+  text(s, X(0) - 8, 24, 'where the stage puts B', 't c-stage', 'end');
+  add(s, 'circle', { cx: X(0.3), cy: Y(1), r: 5.5, style: 'fill:var(--sem)' });
+  text(s, X(0.3) + 10, Y(1) + 4, 'one peak: taken = true', 't tb c-sem');
+  text(s, X(1.05), Y(0.15) - 8, 'partial look-alikes stay low', 'tm', 'middle');
+  text(s, 380, 172, 'how far B is moved from where the stage put it', 'tm', 'middle');
+})();
+
+// Figure 10: all overlaps with the undecided ones left out.
+(function () {
+  const s = document.getElementById('f10');
+  const defs = add(s, 'defs');
+  const pat = add(defs, 'pattern', { id: 'hatch', width: 7, height: 7, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
+  add(pat, 'line', { x1: 0, y1: 0, x2: 0, y2: 7, style: 'stroke:var(--muted);stroke-width:2;opacity:.55' });
+  tiles(s, SQUARE, T);
+  strip(s, 'AB', 'ov-strong'); strip(s, 'AC', 'ov-strong');
+  for (const k of ['BD', 'CD']) { const [x, y, w, h] = STRIPS[k]; add(s, 'rect', { x, y, width: w, height: h, style: 'fill:url(#hatch)' }); }
+  outlines(s, SQUARE, T);
+  letters(s, false);
+  // legend with small curves
+  const x = 350;
+  const mini = (y, f, label1, label2) => {
+    const X = v => x + 50 + v * 36, Y = v => y + 30 - v * 30;
+    curve(s, X, Y, -1.35, 1.35, f);
+    line(s, X(-1.35), y + 30, X(1.35), y + 30, 'axis');
+    text(s, x + 112, y + 14, label1, 't tb');
+    text(s, x + 112, y + 32, label2, 't');
+  };
+  add(s, 'rect', { x: x - 30, y: 34, width: 18, height: 12, class: 'ov-strong' });
+  mini(20, v => Math.max(score(Math.abs(v)), 0.2 * score(Math.abs(v - 1)), 0.2 * score(Math.abs(v + 1))), 'one peak: the overlap decides', 'A–B and A–C: used in the solve');
+  add(s, 'rect', { x: x - 30, y: 104, width: 18, height: 12, style: 'fill:url(#hatch);stroke:var(--muted);stroke-width:.8' });
+  mini(90, repeating(0), 'equal peaks: it cannot decide', 'B–D and C–D: left out');
+  text(s, x, 186, '1.  A, B and C are solved together', 't tb');
+  text(s, x, 204, '     from the overlaps that decide.', 't');
+  text(s, x, 234, '2.  D, which no overlap decides, is placed', 't tb');
+  text(s, x, 252, '     one after the other against B and C, as now.', 't');
+})();
+</script>
+</body>
+</html>
