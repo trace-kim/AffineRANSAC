@@ -29,13 +29,26 @@ def overlapping_pairs(centers: np.ndarray, fovs: np.ndarray):
     overlaps, which usually hold few contacts).
 
     centers, fovs: (N, 2) tile centres and (width, height), nm.
+    Every tile is compared with all the later ones at once (overlap_box's arithmetic on whole arrays: the same
+    boxes in the same order), a block of tiles at a time, so that thousands of tiles take seconds less.
     """
+    centers, fovs = np.asarray(centers, dtype=float), np.asarray(fovs, dtype=float)
+    n = len(centers)
+    if not (np.isfinite(centers).all() and np.isfinite(fovs).all()):  # as overlap_box compares them, one by one
+        return [(i, j, box) for i in range(n) for j in range(i + 1, n)
+                if (box := overlap_box(centers[i], fovs[i], centers[j], fovs[j])) is not None]
+    low, high = centers - fovs / 2, centers + fovs / 2
     pairs = []
-    for i in range(len(centers)):
-        for j in range(i + 1, len(centers)):
-            box = overlap_box(centers[i], fovs[i], centers[j], fovs[j])
-            if box is not None:
-                pairs.append((i, j, box))
+    block = max(1, 2_000_000 // max(n, 1))  # tiles compared at once: about 2 million pairs of tiles in memory
+    for start in range(0, n, block):
+        first = np.arange(start, min(start + block, n))
+        box_low = np.maximum(low[first, None, :], low[None, :, :])     # (block, n, 2): x_min, y_min
+        box_high = np.minimum(high[first, None, :], high[None, :, :])  # x_max, y_max
+        overlap = (box_low < box_high).all(axis=2) & (np.arange(n)[None, :] > first[:, None])
+        rows, others = np.nonzero(overlap)  # row by row, the other tile ascending
+        boxes = np.column_stack([box_low[rows, others, 0], box_high[rows, others, 0],
+                                 box_low[rows, others, 1], box_high[rows, others, 1]])
+        pairs.extend((i, j, tuple(box)) for i, j, box in zip(first[rows].tolist(), others.tolist(), boxes))
     return pairs
 
 

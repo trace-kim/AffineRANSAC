@@ -47,3 +47,17 @@ def test_overlapping_pairs():
     assert [(i, j) for i, j, _ in pairs] == [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
     assert pairs[0][2] == (400, 500, -500, 500)    # side neighbours: a 100 x 1000 strip
     assert pairs[2][2] == (400, 500, -500, -400)   # diagonal neighbours: a 100 x 100 corner
+
+
+def test_overlapping_pairs_of_many_tiles_are_those_of_overlap_box_in_its_order():
+    # Tiles of several sizes at random places, some just touching: the pairs, their order and their boxes must be
+    # those of overlap_box taken pair by pair, whatever the size of the blocks compared at once.
+    rng = np.random.default_rng(0)
+    centers = np.round(rng.uniform(0, 6000, (90, 2)), -2)  # multiples of 100 nm, so that edges often just touch
+    fovs = rng.choice([800.0, 1000.0, 1200.0], (90, 2))
+    expected = [(i, j, overlap_box(centers[i], fovs[i], centers[j], fovs[j]))
+                for i in range(90) for j in range(i + 1, 90)]
+    expected = [pair for pair in expected if pair[2] is not None]
+
+    assert overlapping_pairs(centers, fovs) == expected
+    assert overlapping_pairs(np.empty((0, 2)), np.empty((0, 2))) == []
