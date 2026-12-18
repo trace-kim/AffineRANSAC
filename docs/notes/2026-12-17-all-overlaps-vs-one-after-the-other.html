@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>All overlaps or one image after the other</title>
+<meta name="claude:search" content="An illustrated explainer comparing two ways of stitching overlapping microscope images: every overlap measured on its own then solved together, against placing one image after the other. Follows one square of four images on a repeating hole array through both methods, with diagrams of overlaps, fit curves and positions. A step-by-step technical note.">
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -19,20 +21,28 @@
   --mono: "JetBrains Mono", Consolas, "Courier New", monospace;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #141816; --fg: #e4e8e3; --muted: #a2aba4; --rule: #2c3430; --panel: #1c2320;
     --sem: #4dc3cf; --stage: #e4a34c; --off: #ef6b5f; --path2: #b49be0; color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+  --bg: #141816; --fg: #e4e8e3; --muted: #a2aba4; --rule: #2c3430; --panel: #1c2320;
+  --sem: #4dc3cf; --stage: #e4a34c; --off: #ef6b5f; --path2: #b49be0; color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 html { background: var(--bg); }
 body {
   margin: 0; background: var(--bg); color: var(--fg);
   font-family: var(--sans); font-size: 17px; line-height: 1.55;
-  padding-block: 2.5rem 4rem;
-  padding-left: max(16px, env(safe-area-inset-left, 0px));
-  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
+/* The desktop layout is 848 px wide; on a narrower screen the script scales the whole page down to fit. */
+#fit { overflow: hidden; }
+#page { padding: 2.5rem 24px 4rem; }
+body.fit #page { width: 848px; transform-origin: 0 0; }
 main { max-width: 800px; margin: 0 auto; }
 h1, h2 { font-family: var(--serif); font-weight: 600; line-height: 1.2; text-wrap: balance; margin: 0; }
 h1 { font-size: 2.1rem; }
@@ -84,6 +94,7 @@ code { font-family: var(--mono); font-size: .88em; }
 </style>
 </head>
 <body>
+<div id="fit"><div id="page">
 <main>
 
 <div class="eyebrow">MaskReg · stitching · 17 December 2026</div>
@@ -201,6 +212,7 @@ code { font-family: var(--mono); font-size: .88em; }
 </div>
 
 </main>
+</div></div>
 <script>
 const NS = 'http://www.w3.org/2000/svg';
 function add(parent, tag, attrs, content) {
@@ -600,6 +612,29 @@ function letters(p, truthText) {
   text(s, x, 234, '2.  D, which no overlap decides, is placed', 't tb');
   text(s, x, 252, '     one after the other against B and C, as now.', 't');
 })();
+
+// On a screen narrower than the desktop layout, scale the whole page down to its width (layout unchanged).
+{
+  const DESKTOP = 848;
+  const fit = document.getElementById('fit'), page = document.getElementById('page');
+  const scalePage = () => {
+    const width = fit.clientWidth;
+    if (width >= DESKTOP) {
+      document.body.classList.remove('fit');
+      page.style.transform = '';
+      fit.style.height = '';
+      return;
+    }
+    document.body.classList.add('fit');
+    const s = width / DESKTOP;
+    page.style.transform = `scale(${s})`;
+    fit.style.height = page.offsetHeight * s + 'px';
+  };
+  const pageWatch = new ResizeObserver(scalePage);
+  pageWatch.observe(page);
+  addEventListener('resize', scalePage);
+  scalePage();
+}
 </script>
 </body>
 </html>
