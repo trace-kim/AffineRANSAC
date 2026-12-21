@@ -123,7 +123,9 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
   pattern that extends beyond a single image doesn't get a position value", so no registration data from the
   core/peri patterns; asked for a robust method "for any type of contours", proposal first. **Being built since
   2026-12-21** (user: "Review what needs to be done and implement what is needed so that I can test the pipeline
-  using real data on a remote PC"): step 1 built (D215, log only). **Code checked, so
+  using real data on a remote PC"): step 1 built (D215, log only); **step 2 built (D216, `ANALYSIS` 13)**: every
+  pattern measured once from every image that sees it, a long one in pieces (`piece_nm`), the two-way ones the
+  calibration's points; the one-way ones logged only. Steps 3 and 4 not built yet. **Code checked before D216, so
   certain:** by rule, not by a failed detection. An outline its clip's frame cuts is never a point (D209,
   `outline_observations`); the part of it inside one image mostly has edges facing one way across the cut, so it is
   not measured both ways either (D208); an outline within two gates of the frame is measured from part of its edges;

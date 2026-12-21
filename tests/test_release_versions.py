@@ -121,6 +121,9 @@ RESULTS[11] = RESULTS[10]
 # 12 (D214): the stitching by contours sums its searches in whole numbers (pattern-contours runs only). These folders
 # are contacts, stitched by their contacts: their numbers are those of 11.
 RESULTS[12] = RESULTS[11]
+# 13 (D216): pattern contours measured once from every image that sees them, in pieces where long (pattern-contours
+# runs only). These folders are contacts: their numbers are those of 12.
+RESULTS[13] = RESULTS[12]
 
 # Per FORMAT: the arrays (without the optional contact_sizes/* and intrafield/*, D141) and the info keys of a run file.
 STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia/lengths", "pairs/ib/data",

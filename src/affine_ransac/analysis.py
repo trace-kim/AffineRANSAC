@@ -256,6 +256,8 @@ class Settings:
                                            "distance of a design corner (where the outline turns by 45 degrees or "
                                            "more), which the mask rounds, from each pattern's shift and size change. "
                                            "0 = off")
+    piece_nm: float = setting(0.0, "Pattern contours against the design: a pattern too long to measure whole is "
+                                   "measured in pieces at most this long, nm. 0: a tenth of the image's shorter side")
     min_match_fraction: float = setting(0.5, "A design tone is accepted if at least this fraction of the SEM "
                                              "contacts match it")
     min_contrast: float = setting(0.0, "Drop detected contacts whose mean grey level differs from a 3 px ring "
@@ -275,14 +277,14 @@ RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by th
                 "pattern", "calibration", "inner_contours",          # (release/analysis.py, its contour
                 "inner_from_design", "max_edge_noise_px",            # diagnosis)
                 "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px",
-                "corner_margin_nm", "coarse_search_px"}
+                "corner_margin_nm", "piece_nm", "coarse_search_px"}
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
                "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px",
                "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px",
-               "corner_margin_nm", "coarse_search_px"}
+               "corner_margin_nm", "piece_nm", "coarse_search_px"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
@@ -352,6 +354,7 @@ def check_settings(s: Settings, kind: str):
               "ransac_delay_ms": (s.ransac_delay_ms >= 0, "must be >= 0"),
               "tile_margin_nm": (s.tile_margin_nm >= 0, "must be >= 0"),
               "corner_margin_nm": (s.corner_margin_nm >= 0, "must be >= 0 (0: off)"),
+              "piece_nm": (s.piece_nm >= 0, "must be >= 0 (0: a tenth of the image's shorter side)"),
               "min_contrast": (s.min_contrast >= 0, "must be >= 0"),
               "min_match_fraction": (0 < s.min_match_fraction <= 1, "must be in (0, 1]"),
               "background_px": (s.background_px == 0 or s.background_px >= 3, "must be 0 (off) or >= 3"),

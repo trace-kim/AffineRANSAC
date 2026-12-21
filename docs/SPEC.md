@@ -476,9 +476,9 @@ contrast check. With `detection` band the mask is everything but the band, so ea
 inner and its outer side. Upscaled, the contours are given in the image's own pixels (`in_image_contours`). The
 window's contour layers draw them (closed ones closed, open ones as they are; no centres) and its line gives the
 number of contours, how many are closed and how many open. A run with `pattern` contours stitches the images by
-these contours (S5, *Stitching by contours*, D156), places each image's design on them and measures every design
-outline there (S6, *Contours against the design*, D207, D208), and calibrates the patterns measured both ways as
-contacts are (D209); a run with lines is refused. Synthetic (`tests/test_contours.py`, bright patterns
+these contours (S5, *Stitching by contours*, D156), places each image's design on them and measures every pattern
+there once, from every image that sees it, a long one in pieces (S6, *Contours against the design*, D207, D215,
+D216), and calibrates the patterns measured both ways as contacts are (D209); a run with lines is refused. Synthetic (`tests/test_contours.py`, bright patterns
 rendered at known sub-pixel positions): vertical lines through the image, one open contour per edge within 0.05 px,
 facing out of its line; a line 30° off the x axis, both edges within 0.1 px; a ring, outer and inner radius within
 0.1 px, the inner contour facing the centre; contacts (`render_tile`): the closed contours are the contacts
@@ -663,8 +663,8 @@ which constrains only the position perpendicular to the line. Code in S4–S8 sh
 `Feature` interface, not assume "always a 2-D point". For v1, only the point implementation
 exists; the line edges of D153 and the contours of any pattern of D155 (edge points with the direction they face) are
 found per image; the contours stitch the images (S5, *Stitching by contours*, D156) and each image's design is placed
-on them and every design outline measured there (S6, *Contours against the design*, D207, D208); the whole ones
-measured both ways go to S7–S8 as contacts do (D209), those measured across only not yet.
+on them and every pattern measured there, a long one in pieces (S6, *Contours against the design*, D207, D216);
+those measured both ways go to S7–S8 as contacts do (D209), those measured across only not yet.
 
 ### S3 — Nominal placement
 Apply pixel → tile-local → nominal stage using the metadata and `R_stage` (§3). This is the
@@ -1217,7 +1217,7 @@ distance across the edges between the two images' paired edges, the check that n
 The run (`release/analysis.stitch_by_contours`): every image's contours in worker processes, the placement (one
 process; the status bar counts the images placed; `lined_up` only on the image's edge points in its overlaps), the two
 summary log lines and the extraction/stitching timings (D164/D165); then each image's design placed on its contours
-and every design outline measured there (S6, *Contours against the design*, D207, D208); then the whole outlines
+and every pattern measured there (S6, *Contours against the design*, D207, D215, D216); then the patterns
 measured both ways calibrated as contacts are, and the run saved (D209). **Without a design clip it stops** after
 the stitching, as an `AnalysisFailed` marked `stitched_only`, whose result (no contacts; the corrections in `stitch`)
 the Stitching tab shows; nothing is saved. The tab's status shows those log lines; *Load contours*
@@ -1355,60 +1355,6 @@ D199, the pattern 2.5, −1.5 nm off its clips): the offset within 0.1 nm, eithe
 told, three images on a repeating lattice on one copy though the first lies over half a pitch off; in the run every
 image placed within 0.6 nm (an image seeing y only on two holes and a rounded bar end: 0.5 nm), either tone.
 
-Step 2 (D208), built: **every design outline measured** (`outline_fits`, after the placement). Each contour edge
-point of a placed image, moved onto the design by its image's offset, is paired once with the nearest edge point of
-its image's own clip within `design_tolerance_nm` facing the same way, where the design is complete (two gates
-inside the clip's field); an outline is not looked for elsewhere. With `corner_margin_nm` > 0 (default 0, off;
-*Parameters*, Advanced), the pairs whose design point lies closer than it to a corner are left out: the mask rounds
-corners, so the contour there lies inside the design's edges. Every outline with at least `MIN_OUTLINE_PAIRS` (6,
-twice the three unknowns) pairs is fitted (`outline_shift`): least squares of the distances across the edges with a
-move and one growth shared by its edges, then again without the pairs beyond three robust spreads of what the fit
-leaves. A way is **measured only where the outline's edges face both ways along it** (`facing_both_ways`: along the
-two axes of its normals, the lesser side's weight at least `WELL_MEASURED` of the largest axis weight), so that a move
-is told from a size change: a hole or a contact both ways; a line across only (its ends are too short); an outline
-the frame or the compared area cuts to one side, not across the cut; a straight edge alone, nothing. Its shift
-SEM − design is its image's offset less the fit's move, given only along the ways measured (`shift` both ways;
-`across`, a unit vector, and `shift_across` for one; NaN otherwise, never zero); its growth (how far its contour edges
-lie outside its design edges, the way the contours face) only if a way is measured; the rms left across its edges.
-Per image: its contour edge points where the design is complete, those on a design edge, those near a corner left
-out. An outline the image has no contour edge on (`seen` false, near a corner or not) that the frame does not cut is
-missing. The log: the outlines measured both ways, across only, not measured (edges facing one way), with too few
-points, and the whole ones missing; for those measured, the median and robust sigma of the shift less the image's
-offset and of the growth, and the rms left; the median share of an image's contour edge points on a design edge; with
-`corner_margin_nm` the pairs left out; with `!!` the images with missing outlines and how many. Synthetic
-(`tests/test_contour_design.py`): holes each moved its own way,
-edges 1.5 nm out, noise 0.2 nm: every whole one's shift within 0.05 nm, growth within 0.05 nm; a line across only and a
-square cut to one side up and down only, never a shift both ways; a square whose contour is rounded at its corners
-(radius 14 nm): growth 1.43 nm, with `corner_margin_nm` 16 nm 1.50 nm; a hole without contour missing. In the run
-(`tests/test_release_contour_design.py`) the shifts less the images' offsets within 0.1 nm, a hole drawn only in one
-clip named.
-
-Step 3 (D209), built: **the patterns measured both ways calibrated as contacts are** (`outline_observations`, then the
-contact run's own steps). Every outline measured both ways and whole in its clip is an observation
-(`registration.DesignErrors`): design, its centroid where the design was stitched; SEM, that moved by its shift; its
-nominal design position, the centroid less its clip's stitching. An outline the clip's frame cuts is left out (logged
-with its count): its centroid there is not the pattern's, so a pattern seen by two images would give two points at
-two places. The observations of one pattern seen by several images are merged within `group_radius_nm`
-(`merge_observations`, as contacts in overlaps), and the merged patterns are the run's `sem_nm`, `design_nm`,
-`observations` and `members`, calibrated by `calibrated` (moving window or RANSAC affine, as chosen; τ as always);
-the stripes' groups as for contacts (`stripe_groups`). Per image, `sem_points` and `design_points` hold its patterns
-at the nominal placement, so the Stitching tab draws them as centres. Fewer than 3 patterns: a failed run (not
-`stitched_only`), the images not placed named. The run is saved with `design_offsets` (optional in the run file; a
-saved run with the inner side from the design takes its `.oas` paths as the clips *Load contours* reads), and its
-calibration can be redone alone (D193). The window counts *patterns*; the Contact size tab, which measures contacts,
-is not added to a contour run. `ANALYSIS` stays 11: a contact run gives the same numbers, and no contour run was saved
-before. Synthetic (`tests/test_release_contour_design.py`): the four images' 313 outlines measured both ways merge
-into 290 patterns; the pattern moved as a whole, so the calibration leaves under 0.2 nm rms; saved and opened again
-with every image's offset; in the window, Stitching and Registration tabs and no Contact size tab.
-Time (D210): every step of the comparison logs its time as soon as it is done (*Design comparison time: step: s*:
-read the clips, tell which way the clips draw, stitch the clips, place every image's design, measure the outlines;
-the clips' line counts their outlines; the searches add where their time went and their work in brackets: the clips'
-stitching as the images', the image-on-its-own-clip searches their offsets on the grid, grid cells and candidate
-offsets compared, the placement its lining up; the stitching's work, the images' too, counts its `grid_cells`),
-the status bar counts the images while the design is placed and the patterns
-measured, and the run's last line gives each stage's time (contour extraction, stitching, design comparison, merging
-the patterns, calibration) and names the slowest. Each outline's pairs are taken by one sort of the image's pairs,
-not one pass over them per outline (the same rows; that pass grew with the outlines times the pairs).
 **The clips' outlines joined across the clips (D215;** `contour_units.joined_outlines`, after the clips' stitching,
 before the images' design is placed; the first step of measuring the patterns wherever the image frames fall,
 `docs/notes/2026-12-17-patterns-across-images-plan.md`). In each clip an outline's kept points (`design_edges`) fall
@@ -1425,13 +1371,93 @@ inverse makes every design edge count once where two clips draw it. The log: the
 make; the stretches cut by a clip's frame, how many go on in a neighbour's clip and how many end where no other clip
 reaches; how far apart two clips draw the same edge (across it: median, 95th percentile); with `!!` the cut stretches
 that end inside a neighbour's field by more than `group_radius_nm` plus the frame though its clip draws no such edge
-(clips that do not agree; those patterns stay cut there); its time as a *Design comparison time* line. Nothing reads
-the outlines yet: the run's results are unchanged. `around_rows` is the one selection of the design around an image
+(clips that do not agree; those patterns stay cut there); its time as a *Design comparison time* line. The units of
+D216 are cut from these outlines. `around_rows` is the one selection of the design around an image
 (its clip, and beyond its field less `FRAME_PX` its neighbours'), used by `design_offsets`. Synthetic
 (`tests/test_contour_units.py`; the four-image folder: 376 stretches in 4 clips make 343 outlines, either tone).
+Step 2 (D216, replaces D208), built: **every pattern measured once, from every image that sees it**
+(`contour_units`, after the placement; the brief `docs/notes/2026-12-17-patterns-across-images-plan.md`, its step 2).
+**Units** (`design_units`, from the design alone, every edge counted once: weight 1 / `held`). An outline of the
+stitched design no longer than the smallest image's field along both axes, whose edges face both ways along both
+their axes (`facing_ways`: along the two axes of its normals, the lesser side's weight at least `WELL_MEASURED` of the
+larger axis's whole weight) and that has at least `MIN_OUTLINE_PAIRS` (6) points, is a **whole pattern**: one unit,
+wherever the images' and the clips' frames cut it. Every other outline is cut in **pieces** (`pieces`): in two across
+its longer way, again and again; always while it is longer than one image, so that nothing farther apart than one
+image is measured together (the images' stitching errors stay out of a unit); while longer than `piece_nm` only if
+both halves keep edges facing both ways along some way, so that a line is cut along itself and never between its two
+sides. Each piece facing both ways along some way is a unit. The pieces that face one way only on their own (a line
+that never ends in the measured area has its two sides as two outlines) are put together, whatever outline they come
+from, and cut the same way, by place (**together**); what then still faces one way only is not measured (counted).
+`piece_nm`: default 0, a tenth of the smallest image's shorter side (*Parameters*, Advanced). A unit's place is the
+middle of its points' box, where the design was stitched.
+**Pairs** (`image_pairs`): each contour edge point of a placed image, moved onto the design by its image's offset, is
+paired with the nearest design edge point within `design_tolerance_nm` facing the same way, of its own clip and,
+beyond its field less `FRAME_PX`, its neighbours' (`around_rows`). With `corner_margin_nm` > 0 (default 0, off;
+*Parameters*, Advanced) the pairs whose design point lies closer than it to a corner are left out: the mask rounds
+corners, so the contour there lies inside the design's edges. Only the pairs on a unit are kept, stored compactly
+(image int32, design point int32, distance float32: the log gives their memory). A pair's distance is measured where
+the two stitchings put them: how far the contour edge point lies beyond its design edge point, along the design's
+normal.
+**Fit** (`measured_units`, `group_fit`): every unit with at least `MIN_OUTLINE_PAIRS` pairs is fitted once, from the
+pairs of all the images together: least squares of the distances with a shift and one growth shared by its edges,
+again without the pairs beyond three robust spreads of what the first fit leaves; unweighted (two images' points on
+one edge are two measurements). All units at once: normal equations summed per unit and solved by a pseudo-inverse
+that leaves out the ways measured under 1e-8 of the best, medians per unit by one sort, in chunks of about
+`FIT_CHUNK` (10 million) pairs. A way is **measured only where its kept edges face both ways along it**, every design
+edge counted once (a kept pair weighs 1 / (the kept pairs on its design point × `held`), whichever images saw it): a
+move is then told from a size change. Both ways: `shift` (SEM − design, nm). One way: `across` (a unit vector, its
+larger component positive) and `shift_across`. Otherwise not measured: NaN, never zero. Its growth (how far its
+contour edges lie outside its design edges, the way they face) if a way is measured; the rms left across its edges;
+the images its kept pairs came from and their mean offset; per unit and image the mean distance the fit left on that
+image's pairs. A whole pattern lying more than two gates inside a placed image's clip field that no image has a
+contour edge on is missing there.
+The log: the units (whole patterns, pieces of how many longer patterns, pieces put together, left facing one way;
+`piece_nm`); the units measured both ways, across only (along x, along y, oblique: within `AXIS_TOLERANCE`, 0.01, of
+an axis), not measured, with too few points, and how many took their edges from several images; for those measured
+both ways and for those across only, the median and robust sigma of the shift less their images' mean offset and of
+the growth (both ways: the rms left too); on the units measured from several images, how far apart two images put
+the same unit's contour (the difference of their mean distance left by the fit; median, largest); the median share of
+an image's contour edge points on a design edge; with `corner_margin_nm` the pairs left out; with `!!` the images
+with whole patterns missing and how many; the pairs' memory. Synthetic (`tests/test_contour_units.py`: a hole, a blob
+on the seam of two clips, a line, a bar that runs out of both clips, each moved its own way, edges 1.5 nm out, noise
+0.2 nm): the hole and the blob whole, measured from both images, shifts within 0.05 nm; the line's pieces at most
+`piece_nm` long, each holding both its sides, across only (x), shift within 0.08 nm, never both ways; the bar's two
+sides together, across only (y); growth within 0.08 nm; the blob counted twice where both clips draw it would not
+face both ways; a lone straight edge not measured, no unit of a pad wider than one image spanning more than one
+image; an image not placed gives no pair; a hole without contour missing; a square with rounded corners (radius
+14 nm): growth under 1.46 nm, with `corner_margin_nm` 16 nm within 0.02 nm of 1.5 nm. In the run
+(`tests/test_release_contour_design.py`): 290 whole patterns measured both ways, their shifts less the images'
+offsets within 0.1 nm, the pieces' too across; a blob 60 × 160 nm that no clip draws whole, across the seam of two
+images and along the frame of the two others, one whole pattern measured both ways from the four images.
 
-Not yet built: the outlines measured across only in the calibrations (one-direction observations, map arrows across
-only), and the growth shown.
+Step 3 (D209, its points from D216), built: **the patterns measured both ways calibrated as contacts are**
+(`unit_observations`, then the contact run's own steps). Every unit measured both ways is a point: design, its place
+where the design was stitched; SEM, that moved by its shift. It gives one observation (`registration.DesignErrors`)
+per image whose kept pairs it took, all alike, so that a calibration per stripe or per group of stripes corrects it
+by each stripe that saw it (`members`); the nominal design position is the place less that image's clip stitching.
+Nothing is merged: each pattern is measured once (D216 replaces D209's merging of the whole outlines' centroids
+within `group_radius_nm`, and its leaving out the outlines a clip's frame cuts). The units are the run's `sem_nm`,
+`design_nm`, `observations` and `members`, calibrated by `calibrated` (moving window or RANSAC affine, as chosen; τ as
+always); the stripes' groups as for contacts (`stripe_groups`). Per image, `sem_points` and `design_points` hold its
+patterns at the nominal placement, so the Stitching tab draws them as centres. Fewer than 3 patterns: a failed run
+(not `stitched_only`), the images not placed named. The run is saved with `design_offsets` (optional in the run file;
+a saved run with the inner side from the design takes its `.oas` paths as the clips *Load contours* reads), and its
+calibration can be redone alone (D193). The window counts *patterns*; the Contact size tab, which measures contacts,
+is not added to a contour run. `ANALYSIS` 13 (D216; a contact run gives the numbers of 12). Synthetic
+(`tests/test_release_contour_design.py`): the four images' 290 whole patterns are the calibration's points; the
+pattern moved as a whole, so the calibration leaves under 0.2 nm rms; saved and opened again with every image's
+offset; in the window, Stitching and Registration tabs and no Contact size tab.
+Time (D210): every step of the comparison logs its time as soon as it is done (*Design comparison time: step: s*:
+read the clips, tell which way the clips draw, stitch the clips, join the outlines across the clips, place every
+image's design, cut the outlines into units, measure the units; the searches add where their time went and their
+work in brackets: the clips' stitching as the images', the image-on-its-own-clip searches their offsets on the grid,
+grid cells and candidate offsets compared, the placement its lining up; the stitching's work, the images' too,
+counts its `grid_cells`), the status bar counts the images while the design is placed and the patterns measured, and
+the run's last line gives each stage's time (contour extraction, stitching, design comparison, calibration) and names
+the slowest.
+
+Not yet built: the units measured across only in the calibrations (one-direction values in the moving window and the
+RANSAC affine, map arrows across only), and the growth shown.
 
 **Realignment (D91, D93, D104, D105, rare case, off by default):** if the SEM alignment failed, every image shows
 the design some µm away from its own `.oas` (often more than one field of view), so no tile matches. With `realign`
@@ -2547,8 +2573,9 @@ AffineRANSAC/
 │  ├─ report.py              # CSV/JSON/plots
 │  ├─ pipeline.py            # S2–S5 steps for a set of tiles
 │  ├─ contour_stitching.py   # S5 for pattern contours: images placed by their contours (D156)
-│  ├─ contour_design.py      # S6 for pattern contours: each image's design placed on its contours, every outline
-│  │                         # measured, the calibration's points (D207–D209)
+│  ├─ contour_design.py      # S6 for pattern contours: each image's design placed on its contours (D207)
+│  ├─ contour_units.py       # S6 for pattern contours: the clips' outlines joined, every pattern measured once from
+│  │                         # every image that sees it, the calibration's points (D215, D216)
 │  ├─ analysis.py            # end-to-end flow of one folder (contour CSVs / images), D62
 │  ├─ results_file.py        # save / load an AnalysisResult (.npz), D63
 │  ├─ spectrum.py            # frequency analysis of a registration profile (Lomb–Scargle), D173

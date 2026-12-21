@@ -28,8 +28,9 @@ A run that stitched the tiles but measured too few contacts raises AnalysisFaile
 (the stitching, every tile's centres) and why each tile was not measured, so the app can show it.
 
 Pattern contours (D155, D156): the images are stitched by their contours (stitch_by_contours), their .oas clips
-stitched by their outlines, each image's design placed on its contours (placed_on_design, D207), every design
-outline measured against them (D208), and the whole outlines measured both ways calibrated as contacts are (D209).
+stitched by their outlines and their outlines joined across the clips (D215), each image's design placed on its
+contours (placed_on_design, D207), every pattern measured once from every image that sees it, a long one in pieces
+(D216), and those measured both ways calibrated as contacts are.
 Without a design clip the run stops after the stitching, as an AnalysisFailed marked stitched_only.
 Horizontal L/S (D170) stitches and calibrates the heights of closed line and space contours.
 
@@ -62,13 +63,12 @@ from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HO
                                    uses_edges_before_denoise, uses_inner_contours, uses_smoothing)
 from affine_ransac.contour_compute import computing, current
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
-from affine_ransac.contour_design import (FRAME_PX, MIN_OUTLINE_PAIRS, DesignPlacement, OutlineFits, clip_tone,
-                                          design_edges, design_offsets, outline_fits, outline_observations,
-                                          placed_clips)
-from affine_ransac.contour_units import JoinedOutlines, joined_outlines
+from affine_ransac.contour_design import FRAME_PX, DesignPlacement, clip_tone, design_edges, design_offsets, placed_clips
+from affine_ransac.contour_units import (MIN_OUTLINE_PAIRS, PIECE, TOGETHER, WHOLE, JoinedOutlines, UnitFits, Units,
+                                         design_units, joined_outlines, measured_units, unit_observations)
 from affine_ransac.contour_memory import bounded_results, contour_workers
-from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
-                                                 moving_window_per_stripe)
+from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, moving_window_affine,
+                                                 moving_window_per_group, moving_window_per_stripe)
 from affine_ransac.fitting.ransac import ransac_affine_steps, ransac_result
 from affine_ransac.geometry.affine import report_terms
 from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
@@ -95,14 +95,16 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 12  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 13  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
               # always the formula, the node map removed (D146); 10: ten x slices per horizontal L/S band (D171);
               # 11: stripes from the measurement order, windows along the direction of travel, per group of stripes
               # side by side, a window of fewer than 3 contacts skipped (D192); 12: the stitching by contours
-              # sums its searches in whole numbers, the same on the CPU and on any GPU (D214)
+              # sums its searches in whole numbers, the same on the CPU and on any GPU (D214); 13: pattern contours
+              # measured once from every image that sees them, a long pattern in pieces, the clips' outlines joined
+              # (D216)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -117,6 +119,7 @@ PARAMETERS = {"contour CSV": COMMON + ["tile_margin_nm"],
                                                                         "edges_before_denoise", "max_edge_noise_px",
                                                                         "smooth_window", "design_search_nm",
                                                                         "design_tolerance_nm", "corner_margin_nm",
+                                                                        "piece_nm",
                                                                         "min_match_fraction", "realign",
                                                                         "coarse_search_px"]}
 LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: by far the longest step)
@@ -209,8 +212,8 @@ class ReleaseResult:
     contour_clips: list[str] = field(default_factory=list)
     # pattern contours (D207): per tile its offset SEM − design where the two stitchings put them, nm (NaN: not placed
     # on its design); empty: other patterns, a contour run not compared with the design, or a run before D207; saved
-    # (D209). A contour run's contacts (sem_nm, design_nm, ...) are its patterns: the whole design outlines measured
-    # both ways (contour_design.outline_observations)
+    # (D209). A contour run's contacts (sem_nm, design_nm, ...) are its patterns: the units measured both ways, whole
+    # patterns and pieces of longer ones (contour_units.unit_observations, D216)
     design_offsets: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
 
     @property
@@ -575,9 +578,9 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     (contour_stitching.placed_by_contours; search up to max_match_nm from the stage position, on the pixel grid, or
     coarse to fine with coarse_search_px > 1, D213; the placement's fingerprint logged either way),
     and how far the edges of every overlap then lie apart (overlap_distances), then each image's design placed on its
-    contours and every design outline measured (placed_on_design, D207, D208), the whole outlines measured both ways
-    merged as a contact run merges its contacts and calibrated as they are (outline_observations, calibrated, D209),
-    logged with record (lines: the log so far). Returns the calibrated result, or the AnalysisFailed to raise: without
+    contours and every pattern measured (placed_on_design, D207, D215, D216), the patterns measured both ways
+    calibrated as a contact run's contacts are (contour_units.unit_observations, calibrated), logged with record
+    (lines: the log so far). Returns the calibrated result, or the AnalysisFailed to raise: without
     a design clip stitched_only (its result, the stitching alone, shows on the Stitching tab and is not saved); with
     fewer than 3 patterns measured, a failed run. store (release.store.Store, D193): the images stored with the key of
     what their worker would be sent are read from it; the others are extracted and stored as each is done."""
@@ -729,29 +732,22 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
                               "the design (the log says why).", result, {}, stitched_only=True)
 
     s, design_corrections, placement, fits = on_design
-    progress(CALIBRATION_SHARE, "Merging the patterns seen by several images")
-    start = time.perf_counter()
-    observations, sem_points, design_points = outline_observations(fits, corrections, design_corrections,
-                                                                   placement.skipped)
-    patterns = merge_observations(observations, design_corrections, s.group_radius_nm)
-    stages["merging the patterns"] = time.perf_counter() - start
-    cut = int(((fits.directions == 2) & ~fits.whole).sum())
-    record(f"{len(observations.tile)} patterns measured both ways and whole in their clip -> {len(patterns.count)} "
-           f"patterns (those seen by several images merged within group_radius_nm), the calibration's points; "
-           f"{cut} measured both ways but cut by their clip's frame left out (their centroid there is not the "
-           f"pattern's)")
+    progress(CALIBRATION_SHARE, "Taking the patterns measured as the calibration's points")
+    observations, members, sem_nm, design_nm, sem_points, design_points = unit_observations(
+        fits, corrections, design_corrections, placement.skipped)
+    record(f"{len(sem_nm)} patterns measured both ways: the calibration's points")
     of_stripe, _ = stripe_groups(scan.stripe, scan.direction, tile_neighbours(centers, sizes))
     s = replace(s, first_stripe_upward=scan.first_upward)
     oas_paths = [str(r.oas_path) if r.oas_path is not None else "" for r in records]
     found = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, scan.stripe, sem_points, design_points,
                           StitchResult([], [], corrections), StitchResult([], [], design_corrections),
-                          patterns.sem_nm, patterns.design_nm, None, image_paths, lines, oas_paths, centers,
+                          sem_nm, design_nm, None, image_paths, lines, oas_paths, centers,
                           stripe_direction=scan.direction, group=of_stripe[scan.stripe],
                           observations=Observations(observations.tile, observations.sem_nm, observations.design_nm),
-                          members=patterns.members, contour_clips=clips if side else [],
+                          members=members, contour_clips=clips if side else [],
                           design_offsets=placement.offsets)
-    if len(patterns.count) < 3:
-        return AnalysisFailed(f"Only {len(patterns.count)} pattern(s) measured both ways against the design. The "
+    if len(sem_nm) < 3:
+        return AnalysisFailed(f"Only {len(sem_nm)} pattern(s) measured both ways against the design. The "
                               f"Stitching tab shows the images, their contours and design, and why each image was "
                               f"not placed", found, placement.skipped)
     start = time.perf_counter()
@@ -768,16 +764,18 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
 
 def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], centers: np.ndarray, sizes: np.ndarray,
                      corrections: np.ndarray, pixel_nm: float, record, progress
-                     ) -> tuple[Settings, np.ndarray, DesignPlacement, OutlineFits] | None:
+                     ) -> tuple[Settings, np.ndarray, DesignPlacement, UnitFits] | None:
     """Pattern contours (D207): each image's design placed on its stitched contours. Every image's .oas clip read as
     edge points (contour_design.design_edges; the layer found as contact runs find it, detect_layer); which way the
     clips draw told on the image with the most edge points (clip_tone), every clip then taken to draw that way; the
     clips stitched by their outlines (contour_stitching.placed_by_contours, up to design_max_match_nm: the files do not
-    quite agree in their overlaps, D30); every image's offset SEM − design where the two stitchings put them
-    (design_offsets: up to design_search_nm on its own, edges within design_tolerance_nm); every design outline
-    measured there (outline_fits, D208; corners left out on request, corner_margin_nm), all logged with record.
-    edges: per image its edge points, mask nm at its stage position. Returns (s with the layer, the design corrections,
-    the placement, the outlines measured), or None, logged with !!, without a clip or a single layer to read."""
+    quite agree in their overlaps, D30) and their outlines joined across the clips (contour_units.joined_outlines,
+    within group_radius_nm, D215); every image's offset SEM − design where the two stitchings put them (design_offsets:
+    up to design_search_nm on its own, edges within design_tolerance_nm); the units cut from the design
+    (design_units, piece_nm, D216) and each measured once from every image that sees it (measured_units; corners left
+    out on request, corner_margin_nm), all logged with record. edges: per image its edge points, mask nm at its stage
+    position. Returns (s with the layer, the design corrections, the placement, the units measured), or None, logged
+    with !!, without a clip or a single layer to read."""
     n, tile_ids = len(records), [r.tile_id for r in records]
     if not any(r.oas_path is not None and Path(r.oas_path).is_file() for r in records):
         record("!! Not compared with the design: no image has an .oas clip")
@@ -797,7 +795,7 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
             progress(0.2 * (k + 1) / n, f"Reading the design clip of image {k + 1} of {n}")
     record(f"Design clips: {sum(c is not None for c in clips)} of {n} images have one (layer {layer[0]}/{layer[1]}, "
            f"the only layer with shapes); their outlines give {sum(len(c.points.xy) for c in clips if c)} edge "
-           f"points, those along the clips' frames left out; {sum(len(c.centroids) for c in clips if c)} outlines")
+           f"points, those along the clips' frames left out")
 
     def took(step, work: StepLog | None = None):  # each step's time as soon as it is done, so that a run stopped
         detail = ""                                   # later still says it; with work, where it went
@@ -839,8 +837,8 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     progress(0.8, "Joining the design outlines across the clips")
     neighbours = tile_neighbours(centers, sizes)
     with timed(timing, "join the outlines across the clips"):
-        joined = joined_outlines(placed_clips(clips, design_corrections, centers, sizes), neighbours,
-                                 s.group_radius_nm, FRAME_PX * pixel_nm)
+        placed = placed_clips(clips, design_corrections, centers, sizes)
+        joined = joined_outlines(placed, neighbours, s.group_radius_nm, FRAME_PX * pixel_nm)
     for line in joined_text(joined, s.group_radius_nm):
         record(line)
     took("join the outlines across the clips")
@@ -852,20 +850,28 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
                                    s.design_search_nm, s.design_tolerance_nm, pixel_nm, known,
                                    lambda done, total: progress(0.8 + 0.1 * done / total,
                                                                 f"Placing the design of image {done + 1} of {total}"),
-                                   placement_work)
+                                   placement_work, placed)
     for line in design_placement_text(placement, tile_ids, neighbours, s):
         record(line)
     took("place every image's design", placement_work)
 
-    progress(0.9, "Measuring every pattern against its design")
-    with timed(timing, "measure the outlines"):
-        fits = outline_fits(edges, clips, corrections, design_corrections, centers, sizes, placement,
-                            s.design_tolerance_nm, s.corner_margin_nm,
-                            lambda done, total: progress(0.9 + 0.1 * done / total,
-                                                         f"Measuring the patterns of image {done + 1} of {total}"))
-    for line in outline_text(fits, placement.offsets, tile_ids, s):
+    progress(0.9, "Cutting the design into the units measured")
+    image_nm = sizes.min(axis=0)
+    piece_nm = s.piece_nm or float(image_nm.min()) / 10
+    with timed(timing, "cut the outlines into units"):
+        units = design_units(joined, image_nm, piece_nm)
+    record(units_text(units))
+    took("cut the outlines into units")
+
+    progress(0.92, "Measuring every pattern against its design")
+    with timed(timing, "measure the units"):
+        fits = measured_units(edges, joined, units, corrections, placement.offsets, neighbours, s.design_tolerance_nm,
+                              FRAME_PX * pixel_nm, s.corner_margin_nm,
+                              lambda done, total: progress(0.92 + 0.08 * done / total,
+                                                           f"Measuring the patterns of image {done + 1} of {total}"))
+    for line in unit_text(fits, tile_ids, s):
         record(line)
-    took("measure the outlines")
+    took("measure the units")
     return s, design_corrections, placement, fits
 
 
@@ -960,51 +966,67 @@ def design_placement_text(placed: DesignPlacement, tile_ids: list[str], neighbou
     return lines
 
 
-def outline_text(fits: OutlineFits, offsets: np.ndarray, tile_ids: list[str], s: Settings) -> list[str]:
-    """Every design outline measured against its image's contours (contour_design.outline_fits, D208), in words: how
-    many were measured both ways, across only or not, their shifts within their images (less the image's offset,
-    offsets: per image) and their growth, how much of the contours lies on the design; with !! the images with whole
-    outlines that have no contour."""
-    if len(fits.image) == 0:
-        return []
-    image_offsets = offsets[fits.image]
-    both, across = fits.directions == 2, fits.directions == 1
-    one_way = (fits.directions == 0) & (fits.pairs >= MIN_OUTLINE_PAIRS)
-    few = (fits.pairs < MIN_OUTLINE_PAIRS) & fits.seen
-    missing = fits.whole & ~fits.seen
-    lines = [f"Patterns against their design: {len(fits.image)} design outlines in {len(np.unique(fits.image))} "
-             f"images: {both.sum()} measured both ways, {across.sum()} across only (straight edges: along them not "
-             f"measured), {one_way.sum()} not measured (their edges face one way only), {few.sum()} with under "
-             f"{MIN_OUTLINE_PAIRS} contour edge points on them; {missing.sum()} whole outlines with no contour edge "
-             f"within {s.design_tolerance_nm:g} nm"]
+def units_text(units: Units) -> str:
+    """The units the patterns are measured in (contour_units.design_units, D216), in words."""
+    kind = np.bincount(units.kind, minlength=3)
+    return (f"Patterns to measure: {len(units.kind)} units = {kind[WHOLE]} whole patterns (no longer than one image, "
+            f"their outline facing both ways along both axes), {kind[PIECE]} pieces of {units.long} longer patterns, "
+            f"{kind[TOGETHER]} pieces measured together (outlines that face one way on their own); {units.one_way} "
+            f"left facing one way only. Pieces up to {units.piece_nm:g} nm (piece_nm)")
+
+
+def unit_text(fits: UnitFits, tile_ids: list[str], s: Settings) -> list[str]:
+    """Every unit measured against the contours of the images that see it (contour_units.measured_units, D216), in
+    words: how many measured both ways, across only (along x, y or oblique) or not, how many from several images;
+    their shifts less their images' offsets and their growth; how far apart two images put the same unit's contour;
+    how much of the contours lies on the design; with !! the images with whole patterns that have no contour."""
+    both, one = fits.directions == 2, fits.directions == 1
+    few = fits.pairs < MIN_OUTLINE_PAIRS
+    none = ~both & ~one & ~few
+    along_x = one & (np.abs(fits.across[:, 1]) <= AXIS_TOLERANCE)
+    along_y = one & (np.abs(fits.across[:, 0]) <= AXIS_TOLERANCE)
+    several = (both | one) & (fits.images > 1)
+    lines = [f"Patterns against their design: {both.sum()} measured both ways, {one.sum()} across only (x "
+             f"{along_x.sum()}, y {along_y.sum()}, oblique {(one & ~along_x & ~along_y).sum()}), {none.sum()} not "
+             f"measured (their edges face one way only), {few.sum()} with under {MIN_OUTLINE_PAIRS} contour edge "
+             f"points ({(fits.pairs == 0).sum()} with none); {several.sum()} of those measured took their edges from "
+             f"several images"]
 
     def spread(values: np.ndarray) -> str:  # median and robust sigma
         middle = np.median(values)
         return f"{middle:.2f} ± {1.4826 * np.median(np.abs(values - middle)):.2f}"
     if both.any():
-        within = fits.shift[both] - image_offsets[both]
-        lines.append(f"Measured both ways (median ± robust sigma): shift from the design less the image's offset x "
+        within = fits.shift[both] - fits.offset[both]
+        lines.append(f"Measured both ways (median ± robust sigma): shift from the design less its images' offset x "
                      f"{spread(within[:, 0])} nm, y {spread(within[:, 1])} nm; the contour edges lie "
                      f"{spread(fits.growth[both])} nm outside the design edges (negative: inside); "
                      f"{spread(fits.rms_nm[both])} nm across the edges left after the fit")
-    if across.any():
-        within = fits.shift_across[across] - (image_offsets[across] * fits.across[across]).sum(axis=1)
-        lines.append(f"Measured across only (median ± robust sigma): shift across less the image's offset "
-                     f"{spread(within)} nm; the contour edges lie {spread(fits.growth[across])} nm outside the design "
+    if one.any():
+        within = fits.shift_across[one] - (fits.offset[one] * fits.across[one]).sum(axis=1)
+        lines.append(f"Measured across only (median ± robust sigma): shift across less its images' offset "
+                     f"{spread(within)} nm; the contour edges lie {spread(fits.growth[one])} nm outside the design "
                      f"edges (negative: inside)")
+    by_unit = fits.seen_unit[np.isin(fits.seen_unit, np.flatnonzero(several))]
+    if len(by_unit):
+        left = fits.seen_left[np.isin(fits.seen_unit, np.flatnonzero(several))]
+        apart = np.maximum.reduceat(left, np.r_[0, np.flatnonzero(np.diff(by_unit)) + 1]) - \
+            np.minimum.reduceat(left, np.r_[0, np.flatnonzero(np.diff(by_unit)) + 1])
+        lines.append(f"Measured from several images: on the same unit, two images' contours lie {np.median(apart):.2f} "
+                     f"nm apart (the difference of their mean distance left by the fit; median over the units), "
+                     f"{apart.max():.2f} nm at most")
     counted = fits.edge_points > 0
     if counted.any():
         share = np.median(fits.on_design[counted] / fits.edge_points[counted])
-        lines.append(f"Contour edge points where the design is complete: median {share:.0%} of an image's lie on a "
-                     f"design edge (the rest on none within {s.design_tolerance_nm:g} nm: contours the design does "
-                     f"not have)")
+        lines.append(f"Contour edge points: median {share:.0%} of an image's lie on a design edge (the rest on none "
+                     f"within {s.design_tolerance_nm:g} nm: contours the design does not have)")
     if s.corner_margin_nm > 0:
         lines.append(f"Corners: {fits.near_corner.sum()} of {fits.on_design.sum()} contour edge points lie on a design "
                      f"edge within corner_margin_nm {s.corner_margin_nm:g} nm of a corner, left out of the fits")
-    without = {tile_ids[k]: int(count) for k, count in zip(*np.unique(fits.image[missing], return_counts=True))}
+    without = {tile_ids[k]: int(fits.missing[k]) for k in np.flatnonzero(fits.missing)}
     if without:
-        lines.append(f"!! {len(without)} image(s) with whole design outlines that have no contour (a pattern missing, "
-                     f"or not found): {dict(list(without.items())[:10])}{' ...' if len(without) > 10 else ''}")
+        lines.append(f"!! {len(without)} image(s) with whole patterns in their field that have no contour (a pattern "
+                     f"missing, or not found): {dict(list(without.items())[:10])}{' ...' if len(without) > 10 else ''}")
+    lines.append(f"Pairs retained: {fits.pairs_bytes / 2 ** 30:.3f} GiB")
     return lines
 
 

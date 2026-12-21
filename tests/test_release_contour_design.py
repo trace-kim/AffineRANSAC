@@ -72,12 +72,17 @@ def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_
                      r"where no other clip reaches; where two clips draw the same edge, the two lie 0.00 nm apart", text)
     assert "Design comparison time: join the outlines across the clips: " in text
     assert "!!" not in text
-    # every outline (D208): the pattern moved as a whole, so each one's shift is its image's offset
-    assert re.search(r"Patterns against their design: \d+ design outlines in 4 images: \d+ measured both ways", text)
-    assert "; 0 whole outlines with no contour edge within 10 nm" in text
-    x, y = (float(v) for v in re.search(r"less the image's offset x (\S+) ± \S+ nm, y (\S+) ±", text).groups())
+    # every pattern (D216): moved as a whole, so each one's shift is its images' offset
+    assert re.search(r"Patterns to measure: \d+ units = 290 whole patterns \(no longer than one image, their outline "
+                     r"facing both ways along both axes\), \d+ pieces of \d+ longer patterns", text)
+    assert re.search(r"Patterns against their design: 290 measured both ways, \d+ across only \(x \d+, y \d+, oblique "
+                     r"\d+\), 0 not measured \(their edges face one way only\), 0 with under 6 contour edge points", text)
+    x, y = (float(v) for v in re.search(r"less its images' offset x (\S+) ± \S+ nm, y (\S+) ±", text).groups())
     assert abs(x) < 0.1 and abs(y) < 0.1
-    assert "Contour edge points where the design is complete: median" in text and "Corners:" not in text
+    across = float(re.search(r"shift across less its images' offset (\S+) ±", text).group(1))
+    assert abs(across) < 0.1
+    assert re.search(r"Measured from several images: on the same unit, two images' contours lie 0\.\d\d nm apart", text)
+    assert "Contour edge points: median" in text and "Corners:" not in text and "Pairs retained: " in text
     assert result.oas_paths == [str(r.oas_path) for r in records] and np.allclose(result.oas_centers, CENTRES)
     assert np.allclose(result.design_stitch.corrections, 0, atol=0.05)  # the clips agree
     assert np.allclose(nominal_offsets(result), SHIFT, atol=0.6)
@@ -111,21 +116,21 @@ def test_the_whole_patterns_measured_both_ways_are_calibrated_and_the_run_saved(
     takes it out and little is left. Saved and opened again, with every image's offset."""
     records = write_folder(tmp_path / "data")
     result, text = run(tmp_path / "data", records)
-    measured = re.search(r"(\d+) patterns measured both ways and whole in their clip -> (\d+) patterns", text)
-    assert measured and int(measured[1]) == len(result.observations.tile) and int(measured[2]) == len(result.sem_nm)
-    assert len(result.sem_nm) < len(result.observations.tile)  # the overlaps' patterns merged
+    measured = re.search(r"(\d+) patterns measured both ways: the calibration's points", text)
+    assert measured and int(measured[1]) == len(result.sem_nm) == len(result.members)
+    assert len(result.sem_nm) < len(result.observations.tile)  # a pattern seen by several images: one per image
     assert len(result.sem_nm) > 100 and result.moving is not None
     assert (np.sqrt(np.nanmean(result.moving.residuals ** 2, axis=0)) < 0.2).all()
     assert sum(len(p) for p in result.sem_points) == len(result.observations.tile)  # per image, at the stage position
     k = result.observations.tile == 1
     assert np.allclose(result.sem_points[1], result.observations.sem_nm[k] - result.stitch.corrections[1])
     # each design step's time as soon as it is done, and every stage's at the end with the slowest named
-    for step in ("read the clips", "stitch the clips", "place every image's design", "measure the outlines"):
+    for step in ("read the clips", "stitch the clips", "join the outlines across the clips",
+                 "place every image's design", "cut the outlines into units", "measure the units"):
         assert f"Design comparison time: {step}: " in text
     stages = re.search(r"Pattern contours run time: contour extraction [\d.]+ s, stitching [\d.]+ s, design "
-                       r"comparison [\d.]+ s, merging the patterns [\d.]+ s, calibration [\d.]+ s; slowest: (.+)", text)
-    assert stages and stages[1] in ("contour extraction", "stitching", "design comparison", "merging the patterns",
-                                    "calibration")
+                       r"comparison [\d.]+ s, calibration [\d.]+ s; slowest: (.+)", text)
+    assert stages and stages[1] in ("contour extraction", "stitching", "design comparison", "calibration")
 
     save_cache(result, tmp_path / "user")
     opened, _ = load_cache(tmp_path / "data", tmp_path / "user")
@@ -161,10 +166,27 @@ def test_a_pattern_the_image_does_not_have_is_named_and_corners_can_be_left_out(
     contour edge points it left out."""
     records = write_folder(tmp_path, extra_hole=3)
     _, text = run(tmp_path, records, replace(ON_DESIGN, corner_margin_nm=10.0))
-    assert ("!! 1 image(s) with whole design outlines that have no contour (a pattern missing, or not found): "
+    assert ("!! 1 image(s) with whole patterns in their field that have no contour (a pattern missing, or not found): "
             "{'T3': 1}") in text
     assert re.search(r"Corners: [1-9]\d* of \d+ contour edge points lie on a design edge within corner_margin_nm 10 nm",
                      text)
+
+
+def test_a_pattern_no_clip_draws_whole_is_one_point_measured_from_every_image_that_sees_it(tmp_path, monkeypatch):
+    """D216: a blob 60 × 160 nm across the seam of T0 and T2 (their overlap is 100 nm), its right part also inside T1
+    and T3, its left side along their frame: no clip draws it whole, yet joined it is one whole pattern, measured both
+    ways from the four images (its left side, seen by four images and drawn by two clips, counted once), one point of
+    the calibration."""
+    import test_release_design_side
+    monkeypatch.setattr(test_release_design_side, "BARS", test_release_design_side.BARS + [(-50.0, -80.0, 10.0, 80.0)])
+    records = write_folder(tmp_path)
+    result, text = run(tmp_path, records)
+    assert "Patterns to measure: " in text and "!!" not in text
+    seam = np.argmin(np.hypot(*(result.design_nm - (-20.0, 0.0)).T))
+    assert np.allclose(result.design_nm[seam], (-20.0, 0.0), atol=0.6)
+    assert sorted(result.observations.tile[result.members[seam]].tolist()) == [0, 1, 2, 3]
+    within = (result.sem_nm[seam] - result.design_nm[seam]) - result.design_offsets.mean(axis=0)
+    assert np.abs(within).max() < 0.2
 
 
 def replace_clip(record):

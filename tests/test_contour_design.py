@@ -3,7 +3,7 @@ about the real images."""
 
 import numpy as np
 
-from affine_ransac.contour_design import best_offset, clip_tone, design_edges, design_offsets, outline_fits
+from affine_ransac.contour_design import best_offset, clip_tone, design_edges, design_offsets
 from affine_ransac.contour_stitching import EdgePoints
 from affine_ransac.pipeline import tile_neighbours
 
@@ -39,16 +39,15 @@ def test_the_outline_is_sampled_inside_each_side_facing_out_of_the_shape_the_cli
     cut = np.array([[150.0, -20.0], [250.0, -20.0], [250.0, 20.0], [150.0, 20.0]])  # runs out of the 400 nm field
     edges = design_edges([[square, hole], [cut]], FOV, PIXEL)
     xy, n = edges.points.xy, edges.points.normals
-    on_square, in_hole = edges.outline == 0, edges.outline == 1  # every closed outline on its own
+    on_square, in_hole, on_bar = (edges.stretch == k for k in range(3))  # every closed outline on its own
     assert np.allclose(np.abs((xy[on_square] * n[on_square]).sum(axis=1)), 50)  # each faces straight out of its side
     assert ((xy[on_square] * n[on_square]).sum(axis=1) > 0).all()
     assert ((xy[in_hole] * n[in_hole]).sum(axis=1) < 0).all()  # into the hole
     assert on_square.sum() == 400 and in_hole.sum() == 80      # one point per pixel of side, none on a corner
-    assert np.allclose(edges.centroids[:2], 0) and np.allclose(edges.centroids[2], (200, 0))
-    assert edges.whole.tolist() == [True, True, False]          # the bar runs out of the clip
-    assert xy[edges.outline == 2, 0].max() < 200 - 3 * PIXEL    # the clip's frame at 200 nm: no edge there
+    assert not edges.end[on_square | in_hole].any() and edges.end[on_bar].sum() == 2  # the bar runs out of the clip
+    assert xy[on_bar, 0].max() < 200 - 3 * PIXEL                # the clip's frame at 200 nm: no edge there
     assert np.isclose(edges.to_corner[on_square].min(), 0.5) and np.isclose(edges.to_corner[on_square].max(), 49.5)
-    assert edges.to_corner[edges.outline == 2].max() < 47       # from its corners at x = 150 (those at 250 are further)
+    assert edges.to_corner[on_bar].max() < 47                   # from its corners at x = 150 (those at 250 are further)
 
 
 def test_an_images_offset_from_its_clip_and_which_way_the_clip_draws():
@@ -106,63 +105,3 @@ def test_an_image_without_a_clip_or_not_stitched_is_not_placed_and_says_why():
     placed = design_offsets(sem[:1], [empty], np.zeros((1, 2)), np.zeros((1, 2)), centres[:1], FOV[None], [], 30.0,
                             10.0, PIXEL)
     assert placed.skipped == {0: "no edge in its design clip"}
-
-
-def one_image(shapes, sem: EdgePoints, corner_margin_nm=0.0):
-    """One image at the origin, not moved by either stitching: its design placed (design_offsets) and its outlines
-    measured (outline_fits)."""
-    clip = design_edges(shapes, FOV, PIXEL)
-    zero = np.zeros((1, 2))
-    placed = design_offsets([sem], [clip], zero, zero, zero, FOV[None], [], 30.0, 10.0, PIXEL)
-    return placed, outline_fits([sem], [clip], zero, zero, zero, FOV[None], placed, 10.0, corner_margin_nm)
-
-
-def test_every_outline_is_measured_on_its_own_a_shift_and_a_growth():
-    """Holes each moved its own way from the design, every edge 1.5 nm out: each whole outline's shift and growth."""
-    shapes = lattice(-160, 161, -160, 161)
-    rng = np.random.default_rng(1)
-    shifts = rng.uniform(-2, 2, (len(shapes), 2))
-    sem = sem_points([[ring + d for ring in rings] for rings, d in zip(shapes, shifts)], np.zeros(2), np.zeros(2))
-    placed, fits = one_image(shapes, sem)
-    whole = fits.whole
-    assert whole.sum() > 50 and (fits.directions[whole] == 2).all() and fits.seen.all()
-    assert np.allclose(fits.shift[whole], shifts[fits.outline[whole]], atol=0.05)
-    assert np.allclose(fits.growth[whole], 1.5, atol=0.05) and (fits.rms_nm[whole] < 0.3).all()
-    assert np.allclose(fits.centroid, [shapes[r][0].mean(axis=0) for r in fits.outline], atol=1e-6)
-    assert fits.on_design[0] == fits.edge_points[0] and fits.near_corner[0] == 0
-
-
-def test_a_line_is_measured_across_only_and_an_outline_cut_to_one_side_not_across_its_cut():
-    """A line (its ends too short to tell along it) and a square cut by the clip's frame so that only its left side
-    and parts of its top and bottom are in the field: the line across only, the square up and down only."""
-    line = np.array([[-100.0, -150.0], [-80.0, -150.0], [-80.0, 150.0], [-100.0, 150.0]])
-    square = np.array([[100.0, -60.0], [300.0, -60.0], [300.0, 60.0], [100.0, 60.0]])
-    shapes = [[line], [square]]
-    shift = np.array([1.2, -0.7])
-    sem = sem_points([[ring + shift for ring in rings] for rings in shapes], np.zeros(2), np.zeros(2))
-    _, fits = one_image(shapes, sem)
-    assert fits.whole.tolist() == [True, False] and fits.directions.tolist() == [1, 1]
-    assert np.isnan(fits.shift).all()  # never a shift both ways
-    assert np.allclose(np.abs(fits.across), [[1, 0], [0, 1]], atol=1e-9)
-    assert np.allclose(fits.shift_across[:, None] * fits.across, [[shift[0], 0], [0, shift[1]]], atol=0.05)
-    assert np.allclose(fits.growth, 1.5, atol=0.05)
-
-
-def test_an_outline_without_a_contour_is_missing_and_rounded_corners_can_be_left_out():
-    """A square whose contour is rounded at its corners (radius 14 nm, its edges 1.5 nm out elsewhere), and a hole
-    the image does not have: the square's growth is pulled in by the corners (here to 1.43 nm) unless
-    corner_margin_nm leaves them out (1.50 nm); the hole is missing (whole, no contour edge on it)."""
-    square = np.array([[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]])
-    angle = np.linspace(0, np.pi / 2, 16)
-    arc = 14 * np.column_stack([np.cos(angle), np.sin(angle)])
-    rounded = np.concatenate([corner + arc @ np.array([[c, 0], [0, s]]).T  # each corner's quarter circle
-                              for corner, c, s in (((17.5, 17.5), 1, 1), ((-17.5, 17.5), -1, 1),
-                                                   ((-17.5, -17.5), -1, -1), ((17.5, -17.5), 1, -1))])
-    rounded = rounded[np.argsort(np.arctan2(rounded[:, 1], rounded[:, 0]))]  # anticlockwise round the centre
-    sem = sem_points([[rounded]], np.zeros(2), np.zeros(2), bias=0.0)  # rounded already lies 1.5 nm out
-    shapes = [[square], [circle(120, 120)]]
-    _, fits = one_image(shapes, sem)
-    assert fits.seen.tolist() == [True, False] and fits.whole.all() and fits.pairs[1] == 0
-    assert fits.growth[0] < 1.46  # the corners lie inside the square's edges
-    _, fits = one_image(shapes, sem, corner_margin_nm=16.0)
-    assert abs(fits.growth[0] - 1.5) < 0.02 and fits.near_corner[0] > 0 and fits.seen.tolist() == [True, False]

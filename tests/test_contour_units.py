@@ -4,11 +4,14 @@ on synthetic edge points: what the code does, nothing about the real images."""
 import klayout.db as kdb
 import numpy as np
 
+from dataclasses import replace
+
 from affine_ransac.contour_design import FRAME_PX, design_edges, placed_clips
-from affine_ransac.contour_units import joined_outlines
+from affine_ransac.contour_units import (PIECE, TOGETHER, WHOLE, design_units, joined_outlines, measured_units,
+                                         unit_observations)
 from affine_ransac.io.design import drawn_shapes
 from affine_ransac.pipeline import tile_neighbours
-from test_contour_design import circle
+from test_contour_design import circle, sem_points
 
 PIXEL, FOV = 1.0, np.array([400.0, 400.0])
 CENTRES = np.array([[0.0, 0.0], [300.0, 0.0]])  # two images, 100 nm overlap (x 100 to 200)
@@ -39,12 +42,13 @@ def test_a_whole_outline_is_one_stretch_and_one_the_frame_cuts_one_per_run_throu
     """In the left clip: the hole whole (one stretch, no end); the blob cut on its right (its kept points run through
     its first point: one stretch, two ends); the bar cut on both sides (its top and its bottom, two stretches)."""
     clip = clips_of(SHAPES)[0]
-    hole, blob, bar = (clip.outline == r for r in range(3))
+    xy = clip.points.xy
+    hole, blob = np.hypot(xy[:, 0] - 150, xy[:, 1] + 100) < 11, np.abs(xy[:, 1]) <= 20.5
+    top, bottom = np.abs(xy[:, 1] - 140) < 0.5, np.abs(xy[:, 1] - 100) < 0.5
     assert len(np.unique(clip.stretch[hole])) == 1 and not clip.end[hole].any()
     assert len(np.unique(clip.stretch[blob])) == 1 and clip.end[blob].sum() == 2
-    assert len(np.unique(clip.stretch[bar])) == 2 and clip.end[bar].sum() == 4
-    top = clip.points.xy[bar, 1] > 0 + 120 - 0.1
-    assert len(np.unique(clip.stretch[bar][top])) == 1 and len(np.unique(clip.stretch[bar][~top])) == 1
+    assert len(np.unique(clip.stretch[top])) == 1 and len(np.unique(clip.stretch[bottom])) == 1
+    assert clip.stretch[top][0] != clip.stretch[bottom][0] and clip.end[top | bottom].sum() == 4
     assert len(np.unique(clip.stretch)) == 4 and clip.stretch.max() == 3
 
 
@@ -99,3 +103,126 @@ def test_clips_that_do_not_agree_are_not_joined_and_a_missing_clip_ends_the_patt
     assert (alone.held == 1).all() and len(alone.apart) == 0
     not_stitched = joined(clips, np.array([[0.0, 0.0], [np.nan, np.nan]]))
     assert not_stitched.stretches == 4 and not_stitched.unjoined == 0
+
+
+LINE = [rectangle(-150.0, -180.0, -130.0, 60.0)]  # inside the left image, short ends: across only
+PIECE_NM = 40.0
+
+
+def units_of(shapes, corrections=np.zeros((2, 2))):
+    found = joined(clips_of(shapes), corrections)
+    return found, design_units(found, FOV, PIECE_NM)
+
+
+def unit_at(units, x, y) -> int:
+    return int(np.argmin(np.hypot(units.place[:, 0] - x, units.place[:, 1] - y)))
+
+
+def test_whole_patterns_are_one_unit_long_ones_pieces_and_the_sides_of_a_line_leaving_the_area_go_together():
+    found, units = units_of([HOLE, BLOB, LINE, BAR])
+    xy = found.clips.points.xy
+    hole, blob = unit_at(units, 150, -100), unit_at(units, 150, 0)
+    assert units.kind[hole] == units.kind[blob] == WHOLE  # the blob on the seam too, whole once joined
+    on_blob = (np.abs(xy[:, 1]) <= 20.5) & (xy[:, 0] > 60)
+    assert np.allclose(units.place[blob], (150, 0), atol=0.6) and (units.of_point[on_blob] == blob).all()
+    assert (units.kind == WHOLE).sum() == 2
+    on_line = (xy[:, 0] > -151) & (xy[:, 0] < -129) & (xy[:, 1] < 61)
+    line = np.unique(units.of_point[on_line])
+    assert len(line) >= 240 / PIECE_NM and (units.kind[line] == PIECE).all()
+    for u in line:  # each piece holds both sides of the line, and is at most piece_nm long
+        mine = xy[units.of_point == u]
+        assert np.ptp(mine[:, 0]) > 19 and np.ptp(mine[:, 1]) <= PIECE_NM + 1e-9
+    on_bar = (xy[:, 1] > 99) & (xy[:, 1] < 141)
+    bar = np.unique(units.of_point[on_bar])
+    assert (units.kind[bar] == TOGETHER).all() and (bar >= 0).all()  # its two sides, two outlines, put together
+    for u in bar:
+        mine = xy[units.of_point == u]
+        assert np.ptp(mine[:, 1]) > 39 and np.ptp(mine[:, 0]) <= PIECE_NM + 1e-9
+    assert units.long == 3 and units.one_way == 0  # the line, and the bar's two sides
+
+
+def test_every_edge_counts_once_or_the_seam_blob_would_not_face_both_ways():
+    """Counted twice where both clips draw it, the blob's sides outweigh its ends (40 nm against 508 nm of sides,
+    under WELL_MEASURED): it would not be measured along its length."""
+    found, units = units_of([BLOB])
+    assert units.kind.tolist() == [WHOLE]
+    twice = design_units(replace(found, held=np.ones_like(found.held)), FOV, PIECE_NM)
+    assert WHOLE not in twice.kind.tolist()
+
+
+def test_a_lone_straight_edge_is_not_measured_and_a_pad_wider_than_one_image_not_across_its_width():
+    """A pad that only its right side shows (the rest beyond both clips) is one straight edge: not measured. A pad
+    660 nm wide, wider than one image: its left and right sides are never measured together, so no unit of it
+    measures x."""
+    _, units = units_of([[rectangle(-260.0, -260.0, -170.0, 260.0)]])
+    assert len(units.kind) == 0 and units.one_way >= 1
+    found, units = units_of([[rectangle(-180.0, -150.0, 480.0, 150.0)]])
+    assert len(units.kind) and WHOLE not in units.kind.tolist()
+    xy = found.clips.points.xy
+    for u in range(len(units.kind)):
+        assert np.ptp(xy[units.of_point == u, 0]) <= 400  # no unit spans more than one image
+
+
+def measured(shapes, moves, offsets=np.zeros((2, 2)), bias=1.5):
+    """Every pattern moved its own way (moves, nm), each image's contours its edges bias nm out, both images at their
+    stage positions: the units and their fits."""
+    found, units = units_of(shapes)
+    moved = [[ring + d for ring in rings] for rings, d in zip(shapes, moves)]
+    sem = [sem_points(moved, c, c, bias=bias, seed=k) for k, c in enumerate(CENTRES)]
+    return units, measured_units(sem, found, units, np.zeros((2, 2)), offsets, tile_neighbours(CENTRES, FOVS), 10.0,
+                                 FRAME_PX * PIXEL)
+
+
+def test_every_pattern_is_measured_its_own_way_the_lines_across_only_never_zero_along():
+    moves = np.array([[1.0, -0.5], [-0.8, 0.6], [0.7, 0.3], [0.4, -0.9]])  # hole, blob, line, bar
+    units, fits = measured([HOLE, BLOB, LINE, BAR], moves)
+    hole, blob = unit_at(units, 150, -100), unit_at(units, 150, 0)
+    assert fits.directions[hole] == fits.directions[blob] == 2
+    assert np.allclose(fits.shift[[hole, blob]], moves[:2], atol=0.05)
+    assert fits.images[hole] == fits.images[blob] == 2  # each from both images
+    line = units.kind == PIECE
+    assert (fits.directions[line] == 1).all() and np.isnan(fits.shift[line]).all()
+    assert np.allclose(fits.across[line], (1, 0), atol=1e-9) and np.allclose(fits.shift_across[line], 0.7, atol=0.08)
+    bar = units.kind == TOGETHER
+    assert (fits.directions[bar] == 1).all() and np.allclose(fits.across[bar], (0, 1), atol=1e-9)
+    assert np.allclose(fits.shift_across[bar], -0.9, atol=0.08)  # pieces of ~150 points, noise 0.2 nm
+    measured_ = fits.directions > 0
+    assert np.allclose(fits.growth[measured_], 1.5, atol=0.08) and (fits.rms_nm[measured_] < 0.3).all()
+    assert (fits.missing == 0).all() and (fits.on_design == fits.edge_points).all()
+    # the calibration's points: the units measured both ways, one observation per image that saw each
+    observations, members, sem, design, sem_points_, design_points = unit_observations(
+        fits, np.zeros((2, 2)), np.zeros((2, 2)), {})
+    assert len(sem) == 2 and np.allclose(sem - design, moves[:2], atol=0.05)
+    assert [len(m) for m in members] == [2, 2] and sorted(observations.tile.tolist()) == [0, 0, 1, 1]
+    assert sum(len(p) for p in sem_points_) == len(observations.tile)
+
+
+def test_an_image_not_placed_gives_no_pair_and_a_pattern_without_a_contour_is_missing():
+    moves = np.zeros((2, 2))
+    units, fits = measured([HOLE, BLOB], moves, offsets=np.array([[0.0, 0.0], [np.nan, np.nan]]))
+    assert fits.edge_points[1] == 0 and (fits.images == 1).all()
+    # the blob seen by the left image alone: its right end beyond that image, so measured up and down only
+    assert fits.directions[unit_at(units, 150, -100)] == 2 and fits.directions[unit_at(units, 150, 0)] == 1
+    hole = [circle(-100.0, 100.0)]  # drawn, not in the image
+    found, units = units_of([HOLE, hole])
+    sem = [sem_points([HOLE], c, c, seed=k) for k, c in enumerate(CENTRES)]
+    fits = measured_units(sem, found, units, np.zeros((2, 2)), np.zeros((2, 2)), tile_neighbours(CENTRES, FOVS),
+                          10.0, FRAME_PX * PIXEL)
+    assert fits.missing.tolist() == [1, 0] and fits.pairs[unit_at(units, -100, 100)] == 0
+
+
+def test_rounded_corners_can_be_left_out():
+    """A square whose contour is rounded at its corners (radius 14 nm, its edges 1.5 nm out elsewhere): its growth is
+    pulled in by the corners unless corner_margin_nm leaves them out."""
+    square = [rectangle(-80.0, -30.0, -20.0, 30.0)]
+    angle = np.linspace(0, np.pi / 2, 16)
+    arc = 14 * np.column_stack([np.cos(angle), np.sin(angle)])
+    rounded = np.concatenate([np.array(corner) + arc @ np.array([[c, 0], [0, s]]).T
+                              for corner, c, s in (((-32.5, 17.5), 1, 1), ((-67.5, 17.5), -1, 1),
+                                                   ((-67.5, -17.5), -1, -1), ((-32.5, -17.5), 1, -1))])
+    rounded = rounded[np.argsort(np.arctan2(rounded[:, 1], rounded[:, 0] + 50))]  # anticlockwise round the centre
+    found, units = units_of([square])
+    sem = [sem_points([[rounded]], c, c, bias=0.0, seed=k) for k, c in enumerate(CENTRES)]
+    grown = [measured_units(sem, found, units, np.zeros((2, 2)), np.zeros((2, 2)), tile_neighbours(CENTRES, FOVS),
+                            10.0, FRAME_PX * PIXEL, corner_margin_nm=margin) for margin in (0.0, 16.0)]
+    assert grown[0].growth[0] < 1.46 and abs(grown[1].growth[0] - 1.5) < 0.02 and grown[1].near_corner[0] > 0

@@ -3,7 +3,13 @@ against the design*; docs/notes/2026-12-17-patterns-across-images-plan.md).
 
 - joined_outlines(): the clips' outlines joined across the clips: where two neighbouring clips draw the same edge, the
   stretches of outline it lies on are one outline of the stitched design, so a pattern the frame of one clip cuts goes
-  on in the next. Per edge point, how many clips draw its edge, so that every edge of the design counts once.
+  on in the next. Per edge point, how many clips draw its edge, so that every edge of the design counts once (D215).
+- design_units(): the units measured, from the design alone: a pattern no longer than one image whose edges face both
+  ways along both its axes is one unit; any other outline is cut along itself into pieces (D216).
+- measured_units(): every image's contour edge points paired with the design around it, and each unit fitted once,
+  from the pairs of every image that sees it: a shift and a growth, the shift given only along the ways its edges
+  face both ways (D216).
+- unit_observations(): the units measured both ways as the calibration's points (D216).
 """
 
 from dataclasses import dataclass
@@ -12,9 +18,15 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from affine_ransac.contour_design import PlacedClips
-from affine_ransac.contour_stitching import EdgePoints, facing_tree
+from affine_ransac.contour_compute import current
+from affine_ransac.contour_design import PlacedClips, adjacent_images, around_rows
+from affine_ransac.contour_stitching import WELL_MEASURED, EdgePoints, facing_tree
 from affine_ransac.overlap import points_in_box
+from affine_ransac.registration import DesignErrors, registration_error
+
+MIN_OUTLINE_PAIRS = 6     # a unit is fitted from at least this many paired edge points: twice its three unknowns
+WHOLE, PIECE, TOGETHER = 0, 1, 2  # how a unit was made: a whole pattern, a piece of an outline, pieces of several
+FIT_CHUNK = 10_000_000    # the units are fitted in chunks of about this many pairs, to bound the memory used
 
 
 @dataclass
@@ -86,3 +98,328 @@ def unjoined_ends(clips: PlacedClips, alone: np.ndarray, neighbours: list[tuple[
                 inside = points_in_box(clips.points.xy[mine], clips.boxes[b], -inset_nm)
                 found[clips.stretch[mine[inside]]] = True
     return found
+
+
+def facing_ways(normals: np.ndarray, weight: np.ndarray, group: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per group of edge points (group: each point's, 0 to n - 1; weight: each point's), the two ways its edges face
+    most (axes, (n, 2, 2), as columns) and whether each is measured ((n, 2)): its edges face both ways along it, the
+    lesser side's weight at least WELL_MEASURED of the larger axis's whole weight, so that a move along it is told from
+    a size change. A straight edge alone, or an outline cut so that only one side of it is left, measures nothing
+    along its normal; a line, only across itself."""
+    nx, ny = normals[:, 0], normals[:, 1]
+    xx, xy, yy = (np.bincount(group, weight * a * b, minlength=n) for a, b in ((nx, nx), (nx, ny), (ny, ny)))
+    _, axes = np.linalg.eigh(np.stack([np.stack([xx, xy], -1), np.stack([xy, yy], -1)], 1))
+    facing = np.einsum("pi,pij->pj", normals, axes[group])
+    forth, back = (np.stack([np.bincount(group, weight * np.clip(sign * facing[:, c], 0, None) ** 2, minlength=n)
+                             for c in (0, 1)], 1) for sign in (1, -1))
+    return axes, np.minimum(forth, back) >= np.maximum(WELL_MEASURED * (forth + back).max(axis=1, keepdims=True),
+                                                       1e-12)
+
+
+def measurable(normals: np.ndarray, weight: np.ndarray) -> bool:
+    """Edges facing both ways along some way, every edge counted once (weight: 1 / the clips that draw it), and at
+    least MIN_OUTLINE_PAIRS of them."""
+    return bool(weight.sum() >= MIN_OUTLINE_PAIRS
+                and facing_ways(normals, weight, np.zeros(len(weight), dtype=np.int64), 1)[1].any())
+
+
+def pieces(xy: np.ndarray, normals: np.ndarray, weight: np.ndarray, rows: np.ndarray, piece_nm: float,
+           image_nm: np.ndarray) -> list[np.ndarray]:
+    """The rows of one outline (or of several, put together) cut in two across its longer way, again and again: always
+    while it is longer than one image (image_nm, per axis), so that nothing farther apart than one image is measured
+    together; while longer than piece_nm only if both halves keep edges facing both ways along some way (measurable).
+    So a line is cut along itself and never between its two sides. Returns the pieces' rows."""
+    low, high = xy[rows].min(axis=0), xy[rows].max(axis=0)
+    for axis in np.argsort(low - high):  # the longer way first
+        if high[axis] - low[axis] <= piece_nm:
+            break
+        left = xy[rows, axis] < (low[axis] + high[axis]) / 2
+        a, b = rows[left], rows[~left]
+        if high[axis] - low[axis] > image_nm[axis] or (measurable(normals[a], weight[a])
+                                                       and measurable(normals[b], weight[b])):
+            return (pieces(xy, normals, weight, a, piece_nm, image_nm)
+                    + pieces(xy, normals, weight, b, piece_nm, image_nm))
+    return [rows]
+
+
+@dataclass
+class Units:
+    """The units the patterns are measured in (design_units), from the design alone."""
+    of_point: np.ndarray  # (P,) int32 the unit of each point of the joined clips (JoinedOutlines.clips); -1: none
+    place: np.ndarray     # (U, 2) the middle of each unit's points' box, mask nm where the design was stitched
+    kind: np.ndarray      # (U,) WHOLE, PIECE or TOGETHER
+    long: int             # outlines of the stitched design cut in pieces (not whole patterns)
+    one_way: int          # pieces that face one way only even put together: not measured
+    piece_nm: float       # how long a piece is at most, unless its halves would not face both ways
+
+
+def design_units(joined: JoinedOutlines, image_nm: np.ndarray, piece_nm: float) -> Units:
+    """The units, from the outlines of the stitched design, every edge counted once (weight 1 / held):
+    1. a whole pattern: an outline no longer than one image (image_nm, per axis) whose edges face both ways along both
+       their axes (facing_ways), with at least MIN_OUTLINE_PAIRS points: one unit, as a hole;
+    2. any other outline is cut in pieces (pieces); each piece whose edges face both ways along some way is a unit;
+    3. the pieces that face one way only on their own (a line that never ends inside the measured area has its two
+       sides as two outlines) are put together, whatever outline they are from, and cut the same way: by place;
+    4. what then still faces one way only is not measured (counted)."""
+    xy, normals = joined.clips.points.xy, joined.clips.points.normals
+    weight, outline = 1.0 / joined.held, joined.outline
+    n = int(outline.max()) + 1 if len(outline) else 0
+    order = np.argsort(outline, kind="stable")
+    starts = np.searchsorted(outline[order], np.arange(n + 1))  # every outline has points
+    low, high = (np.column_stack([reduce.reduceat(xy[order, c], starts[:-1]) for c in (0, 1)]) if n
+                 else np.empty((0, 2)) for reduce in (np.minimum, np.maximum))
+    _, ways = facing_ways(normals, weight, outline, n)
+    whole = (((high - low) <= image_nm).all(axis=1) & ways.all(axis=1)
+             & (np.bincount(outline, weight, minlength=n) >= MIN_OUTLINE_PAIRS))
+    made, alone = [], []  # the pieces that are units (their rows and kind); those facing one way only
+    for o in np.flatnonzero(~whole):
+        for rows in pieces(xy, normals, weight, order[starts[o]:starts[o + 1]], piece_nm, image_nm):
+            if measurable(normals[rows], weight[rows]):
+                made.append((rows, PIECE))
+            else:
+                alone.append(rows)
+    one_way = 0
+    if alone:
+        for rows in pieces(xy, normals, weight, np.concatenate(alone), piece_nm, image_nm):
+            if measurable(normals[rows], weight[rows]):
+                made.append((rows, TOGETHER))
+            else:
+                one_way += 1
+    of_point = np.full(len(xy), -1, dtype=np.int32)
+    of_point[whole[outline]] = np.cumsum(whole)[outline[whole[outline]]] - 1
+    for u, (rows, _) in enumerate(made, start=int(whole.sum())):
+        of_point[rows] = u
+    places = [(low[whole] + high[whole]) / 2] + [(xy[rows].min(axis=0) + xy[rows].max(axis=0))[None] / 2
+                                                 for rows, _ in made]
+    kinds = np.concatenate([np.full(int(whole.sum()), WHOLE), np.array([kind for _, kind in made], dtype=int)])
+    return Units(of_point, np.concatenate(places), kinds, int((~whole).sum()), one_way, piece_nm)
+
+
+def grouped_median(values: np.ndarray, group: np.ndarray, n: int) -> np.ndarray:
+    """(n,) the median of the values of each group (NaN for a group without values)."""
+    if len(values) == 0:
+        return np.full(n, np.nan)
+    order = np.lexsort((values, group))
+    counts = np.bincount(group, minlength=n)
+    starts = np.cumsum(counts) - counts
+    ranked = values[order]
+    low = ranked[np.minimum(starts + np.maximum(counts - 1, 0) // 2, len(values) - 1)]
+    high = ranked[np.minimum(starts + counts // 2, len(values) - 1)]
+    return np.where(counts > 0, (low + high) / 2, np.nan)
+
+
+def grouped_solve(rows: np.ndarray, values: np.ndarray, group: np.ndarray, n: int) -> np.ndarray:
+    """(n, k) per group the least squares solution of rows @ x = values (rows (Q, k)), of least norm where its rows do
+    not fix x (the pseudo-inverse of the normal equations, directions measured under 1e-8 of the best left out)."""
+    k = rows.shape[1]
+    normal, right = np.zeros((n, k, k)), np.zeros((n, k))
+    for i in range(k):
+        right[:, i] = np.bincount(group, rows[:, i] * values, minlength=n)
+        for j in range(i, k):
+            normal[:, i, j] = normal[:, j, i] = np.bincount(group, rows[:, i] * rows[:, j], minlength=n)
+    return (np.linalg.pinv(normal, rcond=1e-8, hermitian=True) @ right[:, :, None])[:, :, 0]
+
+
+@dataclass
+class GroupFit:
+    """A shift and a growth fitted per group of paired edges (group_fit)."""
+    solution: np.ndarray  # (n, 3): the shift x, y and the growth
+    keep: np.ndarray      # (Q,) bool: the pairs the fit kept
+    left: np.ndarray      # (Q,) the distance across the edge each pair leaves after the fit
+    axes: np.ndarray      # (n, 2, 2) the two ways the kept edges face most (facing_ways)
+    ways: np.ndarray      # (n, 2) bool: which of them are measured
+    rms_nm: np.ndarray    # (n,) the distance left across its edges, each pair counted up to three robust spreads
+
+
+def group_fit(normals: np.ndarray, beyond: np.ndarray, point: np.ndarray, held: np.ndarray, group: np.ndarray,
+              n: int) -> GroupFit:
+    """Per group, its pairs' distances beyond the design edges (beyond, along the design's normals) fitted with a shift
+    and one growth shared by its edges, in the least squares sense; again without the pairs beyond three robust
+    spreads of what the first fit leaves. The fit is unweighted (two images' points on one edge are two measurements);
+    which ways it measures counts every design edge once: each kept pair weighs 1 / (the kept pairs on its design point
+    × the clips that draw that edge, held), whichever images saw it (point: each pair's design point)."""
+    rows = np.column_stack([normals, np.ones(len(beyond))])
+    left = beyond - (rows * grouped_solve(rows, beyond, group, n)[group]).sum(axis=1)
+    centred = np.abs(left - grouped_median(left, group, n)[group])
+    keep = centred <= 3 * 1.4826 * grouped_median(centred, group, n)[group] + 1e-9
+    solution = grouped_solve(rows[keep], beyond[keep], group[keep], n)
+    left = beyond - (rows * solution[group]).sum(axis=1)
+    _, on_point, pairs_on_point = np.unique(point[keep], return_inverse=True, return_counts=True)
+    axes, ways = facing_ways(normals[keep], 1.0 / (pairs_on_point[on_point] * held[keep]), group[keep], n)
+    spread = np.abs(left - grouped_median(left, group, n)[group])
+    limit = 3 * 1.4826 * grouped_median(spread, group, n) + 1e-9  # as contour_stitching.capped_rms
+    with np.errstate(invalid="ignore"):
+        rms = np.sqrt(np.bincount(group, np.minimum(np.abs(left), limit[group]) ** 2, minlength=n)
+                      / np.bincount(group, minlength=n))
+    return GroupFit(solution, keep, left, axes, ways, rms)
+
+
+@dataclass
+class UnitFits:
+    """Every unit measured against the contours of every image that sees it (measured_units). Rows: the units."""
+    place: np.ndarray         # (U, 2) its design position (Units.place), mask nm where the design was stitched
+    kind: np.ndarray          # (U,) WHOLE, PIECE or TOGETHER
+    pairs: np.ndarray         # (U,) contour edge points paired with its design edges, from every image
+    used: np.ndarray          # (U,) of those, the ones the fit kept
+    images: np.ndarray        # (U,) the images its kept pairs came from
+    directions: np.ndarray    # (U,) ways measured (its edges facing both ways along them): 2, 1 or 0
+    shift: np.ndarray         # (U, 2) SEM − design, nm; NaN unless measured both ways
+    across: np.ndarray        # (U, 2) the one way measured (unit vector, its larger component positive); NaN unless
+                              # measured one way
+    shift_across: np.ndarray  # (U,) the shift SEM − design along `across`, nm; NaN unless measured one way
+    growth: np.ndarray        # (U,) how far its contour edges lie outside its design edges (the way they face), nm;
+                              # NaN if nothing is measured
+    rms_nm: np.ndarray        # (U,) the distance left across its edges after the fit, nm
+    offset: np.ndarray        # (U, 2) the mean offset SEM − design (design_offsets) of the images it was measured in
+    seen_unit: np.ndarray     # (V,) per unit and image that gave it kept pairs, in the order of the units: the unit,
+    seen_image: np.ndarray    # (V,) the image,
+    seen_left: np.ndarray     # (V,) and the mean distance the fit left across that image's kept pairs, nm
+    edge_points: np.ndarray   # (n,) per image: its contour edge points
+    on_design: np.ndarray     # (n,) of those, paired with a design edge
+    near_corner: np.ndarray   # (n,) of those, paired near a corner and left out (corner_margin_nm)
+    missing: np.ndarray       # (n,) whole patterns well inside its field with no contour edge on them
+    pairs_bytes: int          # the memory the pairs took
+
+
+def image_pairs(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, sem_corrections: np.ndarray,
+                offsets: np.ndarray, adjacent: list[list[int]], gate_nm: float, margin_nm: float,
+                corner_margin_nm: float, progress) -> tuple:
+    """Every edge point of every placed image (offsets not NaN) paired with the nearest design edge point within
+    gate_nm that faces the same way, of its own clip and, beyond its field, its neighbours' (around_rows): moved onto
+    the design by its image's offset to find its design edge, then measured where the two stitchings put them: how far
+    the contour edge lies beyond its design edge, along the design's normal. With corner_margin_nm > 0 the pairs whose
+    design point lies closer than it to a corner are left out (the mask rounds corners). Only pairs on a unit are kept.
+    Returns (image, design point, beyond) per pair (int32, int32, float32) and per image its edge points, those paired,
+    those left out near a corner."""
+    clips, n = joined.clips, len(sem)
+    edge_points, on_design, near_corner = (np.zeros(n, dtype=np.int64) for _ in range(3))
+    images, points, beyond = [], [], []
+    placed = [k for k in np.flatnonzero(np.isfinite(offsets[:, 0])) if k in clips.boxes]
+    for done, k in enumerate(placed):
+        progress(done, len(placed))
+        rows = around_rows(k, clips, adjacent, margin_nm)
+        edge_points[k] = len(sem[k].xy)
+        if len(rows) == 0 or len(sem[k].xy) == 0:
+            continue
+        tree = facing_tree(EdgePoints(clips.points.xy[rows], clips.points.normals[rows], clips.points.step_nm), gate_nm)
+        mine = sem[k].moved(sem_corrections[k] - offsets[k])  # on the design, only to find each point's design edge
+        distance, index = tree.query(np.hstack([mine.xy, 2 * gate_nm * mine.normals]), distance_upper_bound=gate_nm,
+                                     workers=current().workers(len(mine.xy)))
+        found = np.flatnonzero(np.isfinite(distance))
+        point = rows[index[found]]
+        on_design[k] = len(point)
+        away = clips.to_corner[point] >= corner_margin_nm if corner_margin_nm > 0 else np.ones(len(point), bool)
+        near_corner[k] = int((~away).sum())
+        keep = away & (units.of_point[point] >= 0)
+        found, point = found[keep], point[keep]
+        contour = sem[k].xy[found] + sem_corrections[k]  # where the SEM stitching put it
+        images.append(np.full(len(point), k, dtype=np.int32))
+        points.append(point.astype(np.int32))
+        beyond.append(((contour - clips.points.xy[point]) * clips.points.normals[point]).sum(axis=1).astype(np.float32))
+    empty = [np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float32)]
+    joined_parts = [np.concatenate(part) if part else e for part, e in zip((images, points, beyond), empty)]
+    return (*joined_parts, edge_points, on_design, near_corner)
+
+
+def measured_units(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, sem_corrections: np.ndarray,
+                   offsets: np.ndarray, neighbours: list[tuple[int, int]], gate_nm: float, margin_nm: float,
+                   corner_margin_nm: float = 0.0, progress=lambda done, total: None) -> UnitFits:
+    """Every unit measured once, from the pairs of every image that sees it (image_pairs; sem: per image its contour
+    edge points, mask nm at its stage position; sem_corrections: the images' stitching; offsets: per image SEM − design
+    where the two stitchings put them, design_offsets; neighbours: (i, j) of overlapping images; margin_nm: how far
+    inside its field a clip's edges stop). A unit with at least MIN_OUTLINE_PAIRS pairs is fitted (group_fit, in chunks
+    of about FIT_CHUNK pairs): its shift SEM − design both ways if its kept edges face both ways along both axes, else
+    along the one way they do (`across`: along the line, NaN, never zero), else not measured; its growth if a way is.
+    progress(done, total) before each placed image is paired."""
+    n, n_units = len(sem), len(units.place)
+    image, point, beyond, edge_points, on_design, near_corner = image_pairs(
+        sem, joined, units, sem_corrections, offsets, adjacent_images(n, neighbours), gate_nm, margin_nm,
+        corner_margin_nm, progress)
+    pairs_bytes = image.nbytes + point.nbytes + beyond.nbytes
+    unit = units.of_point[point]
+    counts = np.bincount(unit, minlength=n_units)
+    fitted = counts >= MIN_OUTLINE_PAIRS
+    nan2 = np.full((n_units, 2), np.nan)
+    out = dict(used=np.zeros(n_units, dtype=np.int64), directions=np.zeros(n_units, dtype=np.int64),
+               solution=np.full((n_units, 3), np.nan), axes=np.full((n_units, 2, 2), np.nan),
+               ways=np.zeros((n_units, 2), bool), rms=np.full(n_units, np.nan))
+    seen = []  # (unit, image, mean left) per unit and image with kept pairs
+    order = np.argsort(unit, kind="stable")  # the pairs unit by unit
+    order = order[fitted[unit[order]]]
+    ends = np.cumsum(np.where(fitted, counts, 0))
+    breaks = np.searchsorted(ends, np.arange(FIT_CHUNK, max(int(ends[-1]) if n_units else 0, 1), FIT_CHUNK))
+    for first, last in zip(np.r_[0, breaks], np.r_[breaks, n_units]):
+        if last <= first:
+            continue
+        rows = order[ends[first] - np.where(fitted, counts, 0)[first]:ends[last - 1]]
+        if len(rows) == 0:
+            continue
+        group = unit[rows] - first
+        normals = joined.clips.points.normals[point[rows]]
+        fit = group_fit(normals, beyond[rows].astype(float), point[rows], joined.held[point[rows]], group,
+                        last - first)
+        mine = slice(first, last)
+        out["used"][mine] = np.bincount(group[fit.keep], minlength=last - first)
+        out["solution"][mine], out["axes"][mine], out["ways"][mine] = fit.solution, fit.axes, fit.ways
+        out["rms"][mine] = fit.rms_nm
+        key = group[fit.keep].astype(np.int64) * n + image[rows][fit.keep]
+        keys, inverse = np.unique(key, return_inverse=True)
+        mean_left = np.bincount(inverse, fit.left[fit.keep]) / np.bincount(inverse)
+        seen.append((keys // n + first, keys % n, mean_left))
+    out["directions"] = np.where(fitted & (out["used"] >= MIN_OUTLINE_PAIRS), out["ways"].sum(axis=1), 0)
+    both, one = out["directions"] == 2, out["directions"] == 1
+    shift = np.where(both[:, None], out["solution"][:, :2], np.nan)
+    across = nan2.copy()
+    if one.any():
+        lone = out["axes"][one, :, np.argmax(out["ways"][one], axis=1)]  # (m, 2): the measured axis
+        lone *= np.where(np.abs(lone[:, 0]) >= np.abs(lone[:, 1]), np.sign(lone[:, 0]), np.sign(lone[:, 1]))[:, None]
+        across[one] = lone
+    shift_across = np.where(one, (across * out["solution"][:, :2]).sum(axis=1), np.nan)
+    growth = np.where(out["directions"] > 0, out["solution"][:, 2], np.nan)
+    seen_unit, seen_image, seen_left = (np.concatenate([s[c] for s in seen]) if seen else np.empty(0)
+                                        for c in range(3))
+    seen_unit, seen_image = seen_unit.astype(np.int64), seen_image.astype(np.int64)
+    images = np.bincount(seen_unit, minlength=n_units)
+    with np.errstate(invalid="ignore"):
+        offset = np.column_stack([np.bincount(seen_unit, offsets[seen_image, c], minlength=n_units)
+                                  for c in (0, 1)]) / images[:, None]
+    missing = missing_patterns(units, counts, joined.clips, offsets, 2 * gate_nm)
+    return UnitFits(units.place, units.kind, counts, out["used"], images, out["directions"], shift, across,
+                    shift_across, growth, out["rms"], offset, seen_unit, seen_image, seen_left, edge_points,
+                    on_design, near_corner, missing, pairs_bytes)
+
+
+def missing_patterns(units: Units, counts: np.ndarray, clips: PlacedClips, offsets: np.ndarray,
+                     inset_nm: float) -> np.ndarray:
+    """(n,) per placed image, the whole patterns lying inside its clip's field by more than inset_nm that no contour
+    edge point of any image lies on (a pattern missing, or not found)."""
+    missing = np.zeros(len(offsets), dtype=np.int64)
+    alone = units.place[(units.kind == WHOLE) & (counts == 0)]
+    for k in np.flatnonzero(np.isfinite(offsets[:, 0])):
+        if k in clips.boxes and len(alone):
+            missing[k] = len(points_in_box(alone, clips.boxes[k], -inset_nm))
+    return missing
+
+
+def unit_observations(fits: UnitFits, sem_corrections: np.ndarray, design_corrections: np.ndarray,
+                      skipped: dict) -> tuple:
+    """The units measured both ways as the calibration's points, as a contact run's contacts (D216): design, the
+    unit's place; SEM, that moved by its shift. One observation per unit and image that gave it kept pairs, all of a
+    unit alike, so that a calibration per stripe or per group of stripes corrects a unit by each stripe that saw it
+    (D123). sem_corrections, design_corrections: (n, 2) the two stitchings'; skipped: image -> why it was not placed.
+    Returns (the observations (registration.DesignErrors), per unit its observations (members), the units' SEM and
+    design positions, per image its SEM points and design points at the nominal placement)."""
+    n, both = len(sem_corrections), np.flatnonzero(fits.directions == 2)
+    rows = np.isin(fits.seen_unit, both)
+    unit, tile = fits.seen_unit[rows], fits.seen_image[rows]
+    design = fits.place[unit]
+    sem = design + fits.shift[unit]
+    nominal = design - design_corrections[tile]
+    observations = DesignErrors(tile, design, sem, registration_error(sem, design), nominal, dict(skipped))
+    members = np.split(np.arange(len(unit)), np.flatnonzero(np.diff(unit)) + 1) if len(unit) else []
+    by_tile = np.argsort(tile, kind="stable")
+    cuts = np.searchsorted(tile[by_tile], np.arange(n + 1))
+    sem_points = [sem[by_tile[cuts[k]:cuts[k + 1]]] - sem_corrections[k] for k in range(n)]
+    design_points = [nominal[by_tile[cuts[k]:cuts[k + 1]]] for k in range(n)]
+    return (observations, members, fits.place[both] + fits.shift[both], fits.place[both], sem_points,
+            design_points)

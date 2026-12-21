@@ -25,6 +25,8 @@ import numpy as np
 from affine_ransac.fitting.ransac import residuals
 from affine_ransac.geometry.affine import fit_affine
 
+AXIS_TOLERANCE = 0.01  # a value measured one way lies along an axis if the sine of its angle to it is at most this
+
 
 @dataclass
 class MovingWindowResult:

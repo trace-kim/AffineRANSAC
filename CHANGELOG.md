@@ -157,6 +157,13 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   clips' outlines join across the clips (where two clips draw the same edge, a pattern one clip's frame cuts goes on
   in the next), and how far apart two clips draw the same edge; `!!` where they do not agree. The results are not
   changed (D215).
+- Pattern contours against the design: **every pattern is measured, also one that runs past an image**. A pattern no
+  longer than one image is measured whole, once, from every image that sees part of it; a longer one (a line, a long
+  bar) in pieces along itself, at most *piece_nm* long (new, *Parameters*, Advanced; 0, the default, is a tenth of
+  the image's shorter side). The patterns measured both ways are the calibration's points; those measured across only
+  (the pieces of lines) are counted and summed up in the log, not yet calibrated. New log lines: *Patterns to
+  measure*, *Patterns against their design* (both ways, across only along x, y or oblique), *Measured from several
+  images* (how far apart two images put the same pattern), *Pairs retained* (D216). **Analysis 13**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a
