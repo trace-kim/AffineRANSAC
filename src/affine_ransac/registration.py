@@ -76,14 +76,22 @@ def registration_error(sem: np.ndarray, design: np.ndarray) -> np.ndarray:
 
 
 def error_summary(error_nm: np.ndarray) -> dict:
-    """Count, mean and 3σ per axis, and the largest error length, in nm."""
+    """Count, mean and 3σ per axis, and the largest error length, in nm. A component not measured (NaN, D217: a
+    pattern measured one way only) is left out of its axis's numbers, and a contact without both of the largest
+    length; NaN where nothing is left."""
     if len(error_nm) == 0:
         return {"count": 0}
+    x, y = (error_nm[np.isfinite(error_nm[:, c]), c] for c in (0, 1))
+    length = np.linalg.norm(error_nm, axis=1)
+    length = length[np.isfinite(length)]
+
+    def of(values, statistic):
+        return float(statistic(values)) if len(values) else float("nan")
     return {
         "count": len(error_nm),
-        "mean_x_nm": float(error_nm[:, 0].mean()), "mean_y_nm": float(error_nm[:, 1].mean()),
-        "3sigma_x_nm": float(3 * error_nm[:, 0].std()), "3sigma_y_nm": float(3 * error_nm[:, 1].std()),
-        "max_nm": float(np.linalg.norm(error_nm, axis=1).max()),
+        "mean_x_nm": of(x, np.mean), "mean_y_nm": of(y, np.mean),
+        "3sigma_x_nm": of(x, lambda v: 3 * v.std()), "3sigma_y_nm": of(y, lambda v: 3 * v.std()),
+        "max_nm": of(length, np.max),
     }
 
 
@@ -506,8 +514,18 @@ def group_rows(design_y: np.ndarray, gap_nm: float = 10.0) -> np.ndarray:
     return rows
 
 
+def finite_means(group: np.ndarray, values: np.ndarray, n: int) -> np.ndarray:
+    """(n,) per group the mean of its finite values (NaN: a component not measured, D217, left out); NaN where it
+    has none. Without NaN the plain mean, to the last bit."""
+    finite = np.isfinite(values)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (np.bincount(group, weights=np.where(finite, values, 0.0), minlength=n)
+                / np.bincount(group, weights=finite, minlength=n))
+
+
 def row_means(design_y: np.ndarray, values: np.ndarray, gap_nm: float = 10.0):
-    """Mean of values (N,) or (N, k) over the contacts of each row (group_rows).
+    """Mean of values (N,) or (N, k) over the contacts of each row (group_rows), each value over the contacts that
+    have it (finite_means).
 
     Returns (row_y, mean, count): the mean design y of each row (nm), the mean value(s) per row
     and the number of contacts per row, from the lowest row up.
@@ -517,7 +535,7 @@ def row_means(design_y: np.ndarray, values: np.ndarray, gap_nm: float = 10.0):
     row_y = np.bincount(rows, weights=design_y) / count
     values = np.asarray(values, dtype=float)
     columns = values.reshape(len(values), -1)
-    mean = np.column_stack([np.bincount(rows, weights=c) / count for c in columns.T]).reshape(
+    mean = np.column_stack([finite_means(rows, c, len(count)) for c in columns.T]).reshape(
         (len(count),) + values.shape[1:])
     return row_y, mean, count
 
@@ -527,15 +545,15 @@ def grid_means(points: np.ndarray, values: np.ndarray, cell_nm: float):
     starts at the lowest x and y of the points.
 
     Returns (corner, mean, count): the grid's lower-left corner (2,) nm, the mean values per cell
-    (rows, cols, k), NaN where a cell holds no point, and the points per cell (rows, cols); row 0 is the lowest.
+    (rows, cols, k), each over the points that have it (finite_means), NaN where a cell holds none, and the points
+    per cell (rows, cols); row 0 is the lowest.
     """
     corner = points.min(axis=0)
     index = np.floor((points - corner) / cell_nm).astype(int)
     cols, rows = index.max(axis=0) + 1
     cell = index[:, 1] * cols + index[:, 0]
     count = np.bincount(cell, minlength=rows * cols)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        mean = np.column_stack([np.bincount(cell, weights=v, minlength=rows * cols) / count for v in values.T])
+    mean = np.column_stack([finite_means(cell, v, rows * cols) for v in values.T])
     return corner, mean.reshape(rows, cols, -1), count.reshape(rows, cols)
 
 
@@ -543,14 +561,14 @@ def band_means(position: np.ndarray, values: np.ndarray, width_nm: float):
     """Mean of values (N, k) over the points in each band of width_nm along one axis, the first band starting at the
     lowest position: the rows (position y) or the columns (x) of grid_means' cells.
 
-    Returns (centre, mean, count) of the bands that hold a point: the band's centre (nm), the mean values (B, k) and
-    the points per band, from the lowest band up.
+    Returns (centre, mean, count) of the bands that hold a point: the band's centre (nm), the mean values (B, k), each
+    over the points that have it (finite_means; NaN if none does), and the points per band, from the lowest band up.
     """
     start = position.min()
     band = np.floor((position - start) / width_nm).astype(int)
     count = np.bincount(band)
     held = np.flatnonzero(count)
-    mean = np.column_stack([np.bincount(band, weights=v)[held] / count[held] for v in values.T])
+    mean = np.column_stack([finite_means(band, v, len(count))[held] for v in values.T])
     return start + (held + 0.5) * width_nm, mean, count[held]
 
 

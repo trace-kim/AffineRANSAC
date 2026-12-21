@@ -64,3 +64,27 @@ def test_recentre_moves_the_reference_point_but_not_the_mapping():
     moved = recentre(m, offset)
     np.testing.assert_allclose(apply_affine(moved, points - offset) + offset, apply_affine(m, points), atol=1e-9)
     np.testing.assert_allclose(moved[:2, :2], m[:2, :2])
+
+
+def test_fit_affine_across_takes_values_measured_one_way():
+    """D217: two-way points as fit_affine (to 1e-9, not to the last bit); points measured along x alone tell the x row
+    and leave the y row the identity's; a mix of holes, vertical and horizontal lines and an oblique one gives the
+    whole affine."""
+    from affine_ransac.geometry.affine import fit_affine_across
+    rng = np.random.default_rng(5)
+    m = known_affine(theta_urad=40, mx_ppm=25, my_ppm=-15, skew_urad=10, t=(3.0, -2.0))
+    src = rng.uniform(-20_000, 20_000, (60, 2))
+    dst = apply_affine(m, src)
+    both = np.full((60, 2), np.nan)
+    assert np.allclose(fit_affine_across(src, dst, both), fit_affine(src, dst), atol=1e-9)
+    along_x = np.tile([1.0, 0.0], (60, 1))
+    x_only = fit_affine_across(src, dst, along_x)
+    assert np.allclose(x_only[0], m[0], atol=1e-9) and np.allclose(x_only[1:], np.eye(3)[1:])
+    mixed = both.copy()
+    mixed[20:35] = (1.0, 0.0)
+    mixed[35:50] = (0.0, 1.0)
+    mixed[50:] = np.array([3.0, 4.0]) / 5
+    moved = dst.copy()
+    for rows, way in ((slice(20, 35), 1), (slice(35, 50), 0)):  # each line's place along itself not known: any
+        moved[rows, way] += rng.normal(0, 50, 15)
+    assert np.allclose(fit_affine_across(src, moved, mixed), m, atol=1e-9)

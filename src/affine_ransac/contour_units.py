@@ -401,19 +401,33 @@ def missing_patterns(units: Units, counts: np.ndarray, clips: PlacedClips, offse
     return missing
 
 
+@dataclass
+class UnitPoints:
+    """The calibration's points (unit_observations): every unit measured, as a contact run's contacts."""
+    observations: DesignErrors   # one per unit and image whose kept pairs it took (registration.DesignErrors)
+    across: np.ndarray           # (N, 2) per observation the one way its unit is measured; NaN rows: both ways
+    members: list[np.ndarray]    # per unit, its observations
+    sem_nm: np.ndarray           # (M, 2) per unit its place moved by its shift (one way: along that way alone)
+    design_nm: np.ndarray        # (M, 2) its place where the design was stitched
+    unit_across: np.ndarray      # (M, 2) the one way it is measured; NaN rows: both ways
+    sem_points: list[np.ndarray]     # per image its units' SEM positions at the nominal placement
+    design_points: list[np.ndarray]  # and their design positions
+
+
 def unit_observations(fits: UnitFits, sem_corrections: np.ndarray, design_corrections: np.ndarray,
-                      skipped: dict) -> tuple:
-    """The units measured both ways as the calibration's points, as a contact run's contacts (D216): design, the
-    unit's place; SEM, that moved by its shift. One observation per unit and image that gave it kept pairs, all of a
-    unit alike, so that a calibration per stripe or per group of stripes corrects a unit by each stripe that saw it
-    (D123). sem_corrections, design_corrections: (n, 2) the two stitchings'; skipped: image -> why it was not placed.
-    Returns (the observations (registration.DesignErrors), per unit its observations (members), the units' SEM and
-    design positions, per image its SEM points and design points at the nominal placement)."""
-    n, both = len(sem_corrections), np.flatnonzero(fits.directions == 2)
-    rows = np.isin(fits.seen_unit, both)
+                      skipped: dict) -> UnitPoints:
+    """The units measured as the calibration's points, as a contact run's contacts (D216, D217): design, the unit's
+    place; SEM, that moved by its shift, both ways, or along its one way (across) for a unit measured one way only,
+    whose place along the other way is not known (D217: the fits read it along across alone). One observation per
+    unit and image that gave it kept pairs, all of a unit alike, so that a calibration per stripe or per group of
+    stripes corrects a unit by each stripe that saw it (D123). sem_corrections, design_corrections: (n, 2) the two
+    stitchings'; skipped: image -> why it was not placed."""
+    n, measured = len(sem_corrections), np.flatnonzero(fits.directions > 0)
+    move = np.where((fits.directions == 2)[:, None], fits.shift, fits.across * fits.shift_across[:, None])
+    rows = np.isin(fits.seen_unit, measured)
     unit, tile = fits.seen_unit[rows], fits.seen_image[rows]
     design = fits.place[unit]
-    sem = design + fits.shift[unit]
+    sem = design + move[unit]
     nominal = design - design_corrections[tile]
     observations = DesignErrors(tile, design, sem, registration_error(sem, design), nominal, dict(skipped))
     members = np.split(np.arange(len(unit)), np.flatnonzero(np.diff(unit)) + 1) if len(unit) else []
@@ -421,5 +435,5 @@ def unit_observations(fits: UnitFits, sem_corrections: np.ndarray, design_correc
     cuts = np.searchsorted(tile[by_tile], np.arange(n + 1))
     sem_points = [sem[by_tile[cuts[k]:cuts[k + 1]]] - sem_corrections[k] for k in range(n)]
     design_points = [nominal[by_tile[cuts[k]:cuts[k + 1]]] for k in range(n)]
-    return (observations, members, fits.place[both] + fits.shift[both], fits.place[both], sem_points,
-            design_points)
+    return UnitPoints(observations, fits.across[unit], members, fits.place[measured] + move[measured],
+                      fits.place[measured], fits.across[measured], sem_points, design_points)

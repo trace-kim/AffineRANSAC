@@ -226,3 +226,70 @@ def test_groups_of_stripes_are_fitted_each_along_its_own_direction():
     other = len(along_x) + int(np.flatnonzero((along_y == along_x[k]).all(axis=1))[0])
     expected = (own[0].residuals[k] + own[1].residuals[other - len(along_x)]) / 2
     np.testing.assert_allclose(result.residuals[k], expected)
+
+
+def lines_and_holes():
+    """DESIGN with every third column vertical lines (measured along x only) and every third row of the rest
+    horizontal lines (along y only); the rest holes, both ways."""
+    across = np.full(DESIGN.shape, np.nan)
+    column, row = np.round(DESIGN / 200).astype(int).T
+    across[column % 3 == 0] = (1.0, 0.0)
+    across[(column % 3 != 0) & (row % 3 == 0)] = (0.0, 1.0)
+    return across
+
+
+def test_values_measured_one_way_are_fitted_and_each_gets_its_value_along_its_way():
+    """D217: a window of lines and holes removes one affine; a line's residual is its value along its way, in dx or
+    dy as it lies, the other NaN (never zero); an oblique one in across_nm alone. Its place along itself (here
+    moved 40 nm) changes nothing."""
+    from affine_ransac.fitting.moving_window import corrected, error_vectors
+    true = np.array([[1 + 20e-6, -5e-6, 30.0], [8e-6, 1 - 10e-6, -12.0], [0, 0, 1]])
+    across = lines_and_holes()
+    across[7] = np.array([3.0, 4.0]) / 5  # one oblique piece
+    sem = apply_affine(np.linalg.inv(true), DESIGN)
+    one = np.isfinite(across[:, 0])
+    sem[one] += 40.0 * across[one][:, ::-1] * [1, -1]  # moved along the line, not across it
+    noise = np.random.default_rng(4).normal(0, 0.3, len(DESIGN))
+    sem[one] += noise[one, None] * across[one]  # each line's value along its way off by its noise
+
+    result = moving_window_affine(sem, DESIGN, 40_000, 5_000, across=across)
+
+    on_x, on_y = across[:, 0] == 1, across[:, 1] == 1
+    np.testing.assert_allclose(result.residuals[~one], 0, atol=0.05)
+    np.testing.assert_allclose(result.residuals[on_x, 0], noise[on_x], atol=0.05)
+    assert np.isnan(result.residuals[on_x, 1]).all() and np.isnan(result.residuals[on_y, 0]).all()
+    assert np.isnan(result.residuals[7]).all() and abs(result.across_nm[7] - noise[7]) < 0.05
+    assert np.isnan(result.across_nm[~one]).all() and corrected(result).all()
+    vectors = error_vectors(result, across)
+    np.testing.assert_allclose(vectors[7], result.across_nm[7] * across[7])
+    np.testing.assert_allclose(vectors[~one], result.residuals[~one])
+
+
+def test_without_one_way_values_nothing_changes_to_the_last_bit():
+    sem = DESIGN + np.random.default_rng(6).normal(0, 0.3, DESIGN.shape)
+    plain = moving_window_affine(sem, DESIGN, 40_000, 5_000)
+    given = moving_window_affine(sem, DESIGN, 40_000, 5_000, across=np.full(DESIGN.shape, np.nan))
+    assert np.array_equal(plain.residuals, given.residuals) and len(given.across_nm) == 0
+
+
+def test_per_stripe_a_contact_takes_the_mean_of_each_component_its_observations_have():
+    """D217: a line seen by two stripes: its value the mean of both stripes' values along its way."""
+    design, stripe, groups = two_stripes()
+    across = np.full(design.shape, np.nan)
+    columns = np.round(design[:, 0] / 200).astype(int)
+    across[columns % 2 == 0] = (1.0, 0.0)
+    sem = design + np.random.default_rng(3).normal(0, 0.2, design.shape)
+
+    result = moving_window_per_stripe(sem, design, stripe, groups, 20_000, 5_000, across=across)
+
+    per_stripe = np.full(len(design), np.nan)
+    for s in (0, 1):
+        mine = stripe == s
+        per_stripe[mine] = moving_window_affine(sem[mine], design[mine], 20_000, 5_000,
+                                                across=across[mine]).across_nm
+    lines = [k for k, g in enumerate(groups) if np.isfinite(across[g[0], 0])]
+    twice = [k for k in lines if len(groups[k]) == 2]
+    assert twice
+    np.testing.assert_allclose(result.across_nm[lines], [per_stripe[groups[k]].mean() for k in lines])
+    np.testing.assert_allclose(result.residuals[lines, 0], result.across_nm[lines])
+    assert np.isnan(result.residuals[lines, 1]).all()

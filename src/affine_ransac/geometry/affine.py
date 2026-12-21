@@ -16,6 +16,26 @@ def fit_affine(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
     return np.vstack([params.T, [0.0, 0.0, 1.0]])
 
 
+def fit_affine_across(src: np.ndarray, dst: np.ndarray, across: np.ndarray, rcond: float = 1e-9) -> np.ndarray:
+    """Least-squares affine mapping src (N, 2) onto dst (N, 2) where some points are measured one way only (D217):
+    across (N, 2) the unit vector a point is measured along (NaN rows: both ways). A two-way point gives two
+    equations; a one-way point one, along its across (its place along the other way is not known). The unknowns are
+    the affine's difference from the identity, the coordinates scaled; of least norm, so a term the values cannot
+    tell (an x-only set says nothing of y) stays the identity's. Not fit_affine to the last bit where every point is
+    two-way: callers keep fit_affine then."""
+    one = np.isfinite(across[:, 0])
+    scale = max(float(np.abs(src).max()) if len(src) else 0.0, 1e-12)
+    basis = np.column_stack([src / scale, np.ones(len(src))])
+    zero = np.zeros_like(basis)
+    rows = np.vstack([np.hstack([basis[~one], zero[~one]]), np.hstack([zero[~one], basis[~one]]),
+                      np.hstack([across[one, :1] * basis[one], across[one, 1:] * basis[one]])])
+    move = dst - src
+    values = np.concatenate([move[~one, 0], move[~one, 1], (move[one] * across[one]).sum(axis=1)])
+    model = np.eye(3)
+    model[:2] += np.linalg.lstsq(rows, values, rcond=rcond)[0].reshape(2, 3) / [scale, scale, 1.0]
+    return model
+
+
 def apply_affine(matrix: np.ndarray, points: np.ndarray) -> np.ndarray:
     """matrix applied to points (N, 2)."""
     return points @ matrix[:2, :2].T + matrix[:2, 2]

@@ -100,6 +100,8 @@ def run_arrays(result: ReleaseResult) -> dict:
         _put_parts(arrays, "members", result.members, np.empty(0, dtype=np.int64))
     if len(result.design_offsets):  # optional (D209): a pattern-contours run's offset of every image from its design
         arrays["design_offsets"] = result.design_offsets
+    if len(result.across):  # optional (D217): a pattern-contours run's one way each contact is measured (NaN: both)
+        arrays["across"] = result.across
     info = {"format": FORMAT, "version": result.version, "analysis": result.analysis,
             "saved": time.strftime("%Y-%m-%d %H:%M"), "folder": result.folder, "kind": result.kind,
             "settings": asdict(result.settings), "tile_ids": result.tile_ids, "image_paths": result.image_paths,
@@ -213,5 +215,6 @@ def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:
             # pattern contours (D209): every image's offset from its design; with the inner side from the design,
             # the clips the contours were kept by (Load contours reads those), the run's own
             design_offsets=arrays["design_offsets"] if "design_offsets" in arrays else np.zeros((0, 2)),
+            across=arrays["across"] if "across" in arrays else np.zeros((0, 2)),  # D217: none, every contact both ways
             contour_clips=list(info["oas_paths"]) if uses_design_side(settings) else [])
     return result, info["saved"]

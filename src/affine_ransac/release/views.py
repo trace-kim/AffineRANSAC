@@ -76,6 +76,7 @@ from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, Stit
                                     contact_stripes, pair_kind, stripe_boxes)
 from affine_ransac.registration import band_means, error_summary, grid_means, largest_ramp, noise_sigma, row_means
 from affine_ransac.release import horizontal_ls, style
+from affine_ransac.fitting.moving_window import corrected, error_vectors
 from affine_ransac.release.analysis import (ReleaseResult, pin_sources_in, pins_not_for, ransac_text, stitching_points,
                                            tile_affines)
 from affine_ransac.release.areas import Area, in_areas
@@ -663,7 +664,7 @@ class StitchingView(QtWidgets.QWidget):
         if mode == "nominal":
             end = np.full_like(start, np.nan)
         else:
-            delta = r.moving.residuals if mode == "corrected" else r.sem_nm - r.design_nm
+            delta = error_vectors(r.moving, r.across) if mode == "corrected" else r.sem_nm - r.design_nm
             if r.horizontal_ls:
                 delta = np.column_stack((np.zeros(len(delta)), delta[:, 1]))
             end = start + delta
@@ -997,6 +998,12 @@ def stitching_verdict(r: ReleaseResult) -> list[str]:
     if r.slipped is None:
         lines.append("This run was saved before MaskReg kept the check for overlaps paired one row off: see its log.")
     return lines
+
+
+def finite_percentile(values: np.ndarray, q: float) -> float:
+    """The q-th percentile of the finite values (D217: a component not measured is NaN), 0 without any."""
+    finite = values[np.isfinite(values)]
+    return float(np.percentile(finite, q)) if len(finite) else 0.0
 
 
 def summary_text(error_nm: np.ndarray) -> str:
@@ -1585,7 +1592,7 @@ class RegistrationView(QtWidgets.QWidget):
         self.pitch_nm = float(np.median(distance[:, 1]))
         self.dot_um = 0.4 * self.pitch_nm / 1000  # a disk of ~0.4 x the pitch when zoomed in
         self.in_stripe = contact_stripes(r.design_nm, r.centers, r.sizes, r.stripe)
-        self.corrected = np.isfinite(r.moving.residuals[:, 1])  # D192: a contact with no window of 3 has no error
+        self.corrected = corrected(r.moving)  # D192: a contact with no window of 3 has no error
         self.in_area = in_areas(r.design_nm, r.areas)
 
         # One figure: the arrow map (arrows coloured by their length dr, profiles of dr, its own colour bar), then
@@ -1819,17 +1826,22 @@ class RegistrationView(QtWidgets.QWidget):
                 self.show_band.setCurrentIndex(0)
                 self.show_band.blockSignals(False)
         self.features = SHOWN_FEATURES[self.band] if r.horizontal_ls else "contacts"
+        # Pattern contours (D217): a contact measured one way only has dx or dy alone (along an axis) or neither
+        # (oblique), NaN where not measured; its arrow is its value along its way, and it has no dr
         self.design_nm, self.error_nm = r.design_nm[shown], r.moving.residuals[shown]
+        self.arrow_nm = error_vectors(r.moving, r.across)[shown]
         if r.horizontal_ls:
             self.error_nm[:, 0] = 0  # draw vertical arrows; the run keeps the unmeasured x residual as NaN
+            self.arrow_nm = self.error_nm
+        one_way = np.isfinite(r.moving.across_nm[shown]) if len(r.moving.across_nm) else np.zeros(len(self.error_nm), bool)
         self.position_um = (self.design_nm - self.origin) / 1000
         length = np.linalg.norm(self.error_nm, axis=1)
-        self.values_nm = np.column_stack([self.error_nm, length])  # dx, dy, dr of every contact
+        self.values_nm = np.column_stack([self.error_nm, length])  # dx, dy, dr of every contact (NaN: not measured)
         self.contact_rows = row_means(self.design_nm[:, 1], self.values_nm, s.row_gap_nm)[:2]  # (y, mean)
         self.contact_columns = row_means(self.design_nm[:, 0], self.values_nm, s.row_gap_nm)[:2]  # (x, mean)
-        limit = float(np.percentile(np.abs(self.error_nm[:, self.components]), 99)) or 1.0
+        limit = finite_percentile(np.abs(self.error_nm[:, self.components]), 99) or 1.0
         self.color_bar.setLevels((-limit, limit))
-        self.dr_bar.setLevels((0.0, float(np.percentile(length, 99)) or 1.0))
+        self.dr_bar.setLevels((0.0, finite_percentile(np.linalg.norm(self.arrow_nm, axis=1), 99) or 1.0))
 
         along = windows_along(r.moving)
         window = f"moving-window affine: window {s.moving_window_um:g} µm, step {s.moving_step_um:g} µm" + \
@@ -1853,6 +1865,10 @@ class RegistrationView(QtWidgets.QWidget):
                        "X is unmeasured")
         else:
             summary = summary_text(self.error_nm)
+            if one_way.any():  # D217: dx, dy over the contacts that have them, max |error| over those measured both ways
+                oblique = int((one_way & np.isnan(self.error_nm).all(axis=1)).sum())
+                summary = (f"{(~one_way).sum()} measured both ways, {one_way.sum()} across only"
+                           + (f" ({oblique} oblique: arrows only)" if oblique else "") + f"; {summary}")
         if uncorrected:
             summary += (f". {uncorrected} {self.features} of these stripes are not corrected (no window of 3 contacts "
                         f"in their stripes) and not shown")
@@ -1904,7 +1920,7 @@ class RegistrationView(QtWidgets.QWidget):
         maps fitted again unless zoomed, then drawn."""
         self.cell.setEnabled(self.grid_mode())
         self.symbol_size.setEnabled(not self.grid_mode())  # grid average: cells, no symbols
-        corner, mean, _ = grid_means(self.design_nm, self.error_nm, self.cell.value() * 1000)
+        corner, mean, _ = grid_means(self.design_nm, self.error_nm, self.cell.value() * 1000)  # NaN skipped
         self.grid_corner_um, self.grid_mean = (corner - self.origin) / 1000, mean
         self.draw_profiles()
         vectors = self.arrow_vectors()[1]
@@ -1928,11 +1944,17 @@ class RegistrationView(QtWidgets.QWidget):
         else:
             (self.row_y, self.row_mean), (self.column_x, self.column_mean) = self.contact_rows, self.contact_columns
         row_um, column_um = (self.row_y - self.origin[1]) / 1000, (self.column_x - self.origin[0]) / 1000
+        # each profile over the rows and columns that have its component (D217: a row of pieces of vertical lines has
+        # no dy, nor dr)
         for k, (row_line, column_line) in zip((*self.components, 2), self.map_profiles + self.arrow_profiles):
-            row_line.setData(self.row_mean[:, k], row_um)
-            column_line.setData(column_um, self.column_mean[:, k])
+            rows, columns = np.isfinite(self.row_mean[:, k]), np.isfinite(self.column_mean[:, k])
+            row_line.setData(self.row_mean[rows, k], row_um[rows])
+            column_line.setData(column_um[columns], self.column_mean[columns, k])
         for lines, k in zip(self.range_lines, (2, *self.components)):
-            lines.set_profile(row_um, self.row_mean[:, k])
+            rows = np.isfinite(self.row_mean[:, k])
+            lines.setVisible(bool(rows.any()))
+            if rows.any():
+                lines.set_profile(row_um[rows], self.row_mean[rows, k])
 
     def extent(self) -> tuple[np.ndarray, np.ndarray]:
         """(low, high) x and y, µm, of what the maps show when fitted: the contacts shown with half a pitch around
@@ -2000,10 +2022,12 @@ class RegistrationView(QtWidgets.QWidget):
         """Arrow starts (µm, relative to the origin) and errors (nm): every contact, or every cell's mean at its
         centre."""
         if not self.grid_mode():
-            return self.position_um, self.error_nm
-        rows, cols = np.nonzero(np.isfinite(self.grid_mean[:, :, 0]))
+            return self.position_um, self.arrow_nm
+        # a cell with dx or dy (D217: pieces of lines give one of them; the other drawn as 0, an oblique one not at
+        # all in grid average)
+        rows, cols = np.nonzero(np.isfinite(self.grid_mean[:, :, :2]).any(axis=2))
         centres = self.grid_corner_um + (np.column_stack([cols, rows]) + 0.5) * self.cell.value()
-        return centres, self.grid_mean[rows, cols]
+        return centres, np.nan_to_num(self.grid_mean[rows, cols, :2])
 
     def show_grid_lines(self, on: bool):
         for panel in self.panels:
@@ -2036,9 +2060,10 @@ class RegistrationView(QtWidgets.QWidget):
                 image.setImage(colorize(self.grid_mean[:, :, component], self.color_bar.levels(), transparent,
                                         background=255), autoLevels=False)
                 image.setRect(QtCore.QRectF(*self.grid_corner_um, cols * cell, rows * cell))
-            else:
-                draw_map(panel.map, image, self.position_um, self.error_nm[:, component], self.color_bar.levels(),
-                         self.dot_um, self.devicePixelRatioF(), transparent, background=255,
+            else:  # the contacts that measure this component (D217)
+                has = np.isfinite(self.error_nm[:, component])
+                draw_map(panel.map, image, self.position_um[has], self.error_nm[has, component],
+                         self.color_bar.levels(), self.dot_um, self.devicePixelRatioF(), transparent, background=255,
                          size_px=self.symbol_size.value())
             image.setOpacity(self.backdrop.map_opacity())
 
@@ -2067,6 +2092,8 @@ class RegistrationView(QtWidgets.QWidget):
         profile = self.magnitude if panel is self.arrow_panel else panel.name
         axis, position, mean = (1, self.row_y, self.row_mean) if along == "rows" else \
             (0, self.column_x, self.column_mean)
+        has = np.isfinite(mean[:, k])  # the rows or columns that have this component (D217)
+        position, mean = position[has], mean[has]
         if len(np.unique(position)) < MIN_POINTS:
             QtWidgets.QMessageBox.information(self, "Frequency analysis", "This profile has too few points for a "
                                               "spectrum.")
@@ -2112,7 +2139,8 @@ class RegistrationView(QtWidgets.QWidget):
         def cells(position, mean, k):
             if k >= len(position):
                 return [""] * (1 + len(components))
-            return [f"{position[k] / 1000:.4f}", *(f"{mean[k, i]:.4f}" for i in components)]
+            return [f"{position[k] / 1000:.4f}",
+                    *("" if np.isnan(mean[k, i]) else f"{mean[k, i]:.4f}" for i in components)]  # blank: none (D217)
         length = max(len(self.row_y), len(self.column_x))
         return [header] + [cells(self.row_y, self.row_mean, k) + cells(self.column_x, self.column_mean, k)
                            for k in range(length)]

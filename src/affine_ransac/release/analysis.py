@@ -67,7 +67,7 @@ from affine_ransac.contour_design import FRAME_PX, DesignPlacement, clip_tone, d
 from affine_ransac.contour_units import (MIN_OUTLINE_PAIRS, PIECE, TOGETHER, WHOLE, JoinedOutlines, UnitFits, Units,
                                          design_units, joined_outlines, measured_units, unit_observations)
 from affine_ransac.contour_memory import bounded_results, contour_workers
-from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, moving_window_affine,
+from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, corrected, moving_window_affine,
                                                  moving_window_per_group, moving_window_per_stripe)
 from affine_ransac.fitting.ransac import ransac_affine_steps, ransac_result
 from affine_ransac.geometry.affine import report_terms
@@ -95,7 +95,7 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 13  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 14  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
@@ -104,7 +104,7 @@ ANALYSIS = 13  # 4: edge refinement at the mid-level (D122); 5: refinement none 
               # side by side, a window of fewer than 3 contacts skipped (D192); 12: the stitching by contours
               # sums its searches in whole numbers, the same on the CPU and on any GPU (D214); 13: pattern contours
               # measured once from every image that sees them, a long pattern in pieces, the clips' outlines joined
-              # (D216)
+              # (D216); 14: and the pieces measured one way only calibrated too, as one value each (D217)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -142,6 +142,9 @@ class Observations:
     tile: np.ndarray       # (N,) the tile of each observation
     sem_nm: np.ndarray     # (N, 2) its stitched SEM centre, mask nm
     design_nm: np.ndarray  # (N, 2) its stitched design centre, mask nm
+    # (N, 2) pattern contours (D217): the one way its pattern is measured (unit vector, its larger component positive),
+    # NaN rows: both ways; empty: every observation both ways (every other run, every run saved before)
+    across: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
 
 
 @dataclass
@@ -215,6 +218,11 @@ class ReleaseResult:
     # (D209). A contour run's contacts (sem_nm, design_nm, ...) are its patterns: the units measured both ways, whole
     # patterns and pieces of longer ones (contour_units.unit_observations, D216)
     design_offsets: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
+    # (M, 2) pattern contours (D217): per contact the one way it is measured (a piece of a line: across it; unit
+    # vector, its larger component positive), NaN rows: both ways. Such a contact's sem_nm is its design_nm moved along
+    # that way only: its place along the other way is not known, and nothing reads it as measured. Empty: every contact
+    # measured both ways (every other run, every run saved before); saved
+    across: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
 
     @property
     def horizontal_ls(self) -> bool:
@@ -461,7 +469,7 @@ def calibrated(r: ReleaseResult, log, not_measured: dict | None = None,
         if s.moving_window_per_stripe:  # a user who ticked it could take the RANSAC affine for one per stripe
             log("The RANSAC affine is one for the whole run: moving_window_per_stripe does not apply to it")
         try:
-            return ransac_calibration(r.sem_nm, r.design_nm, log, progress)
+            return ransac_calibration(r.sem_nm, r.design_nm, log, progress, across=r.across)
         except ValueError as error:  # every sample degenerate: the contacts on one line
             raise AnalysisFailed(f"{error}, so no contact could be corrected. The Stitching tab shows the tiles, their "
                                  f"SEM images and design", r, not_measured or {}) from None
@@ -481,7 +489,7 @@ def calibrated(r: ReleaseResult, log, not_measured: dict | None = None,
     of_stripe[r.stripe] = r.group
     moving = fitted_moving_window(o, r, r.stripe, r.stripe_direction, r.group,
                                   group_directions(of_stripe, r.stripe, r.stripe_direction), s, log)
-    if np.isnan(moving.residuals[:, 1]).all():
+    if not corrected(moving).any():
         raise AnalysisFailed("No moving window holds 3 contacts, so no contact could be corrected. The Stitching "
                              "tab shows the tiles, their SEM images and design", r, not_measured or {})
     return moving
@@ -733,21 +741,22 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
 
     s, design_corrections, placement, fits = on_design
     progress(CALIBRATION_SHARE, "Taking the patterns measured as the calibration's points")
-    observations, members, sem_nm, design_nm, sem_points, design_points = unit_observations(
-        fits, corrections, design_corrections, placement.skipped)
-    record(f"{len(sem_nm)} patterns measured both ways: the calibration's points")
+    points = unit_observations(fits, corrections, design_corrections, placement.skipped)
+    one = int(np.isfinite(points.unit_across[:, 0]).sum())
+    record(f"{len(points.sem_nm) - one} patterns measured both ways and {one} across only: the calibration's points")
     of_stripe, _ = stripe_groups(scan.stripe, scan.direction, tile_neighbours(centers, sizes))
     s = replace(s, first_stripe_upward=scan.first_upward)
     oas_paths = [str(r.oas_path) if r.oas_path is not None else "" for r in records]
-    found = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, scan.stripe, sem_points, design_points,
-                          StitchResult([], [], corrections), StitchResult([], [], design_corrections),
-                          sem_nm, design_nm, None, image_paths, lines, oas_paths, centers,
-                          stripe_direction=scan.direction, group=of_stripe[scan.stripe],
-                          observations=Observations(observations.tile, observations.sem_nm, observations.design_nm),
-                          members=members, contour_clips=clips if side else [],
-                          design_offsets=placement.offsets)
-    if len(sem_nm) < 3:
-        return AnalysisFailed(f"Only {len(sem_nm)} pattern(s) measured both ways against the design. The "
+    o = points.observations
+    found = ReleaseResult(str(folder), "images", s, tile_ids, centers, sizes, scan.stripe, points.sem_points,
+                          points.design_points, StitchResult([], [], corrections),
+                          StitchResult([], [], design_corrections), points.sem_nm, points.design_nm, None, image_paths,
+                          lines, oas_paths, centers, stripe_direction=scan.direction, group=of_stripe[scan.stripe],
+                          observations=Observations(o.tile, o.sem_nm, o.design_nm, points.across),
+                          members=points.members, contour_clips=clips if side else [],
+                          design_offsets=placement.offsets, across=points.unit_across)
+    if len(points.sem_nm) < 3:
+        return AnalysisFailed(f"Only {len(points.sem_nm)} pattern(s) measured against the design. The "
                               f"Stitching tab shows the images, their contours and design, and why each image was "
                               f"not placed", found, placement.skipped)
     start = time.perf_counter()
@@ -1226,21 +1235,25 @@ def fitted_moving_window(observations: DesignErrors | Observations, contacts: Me
     sem_nm and design_nm; contacts: the merged contacts, their sem_nm, design_nm and members (the run holds them,
     calibrated, D193). stripe, group: per tile; direction: per stripe; group_direction: per group. A window of fewer
     than 3 contacts is skipped, its contacts corrected by the nearest window of their own stripe or group; one with
-    none at all gets NaN; logged with !!."""
+    none at all gets NaN; logged with !!. Pattern contours: the contacts measured one way only (their across, D217)
+    give one value each."""
     window, step = s.moving_window_um * 1000, s.moving_step_um * 1000
+    observed, merged = across_of(observations), across_of(contacts)
     if s.moving_window_per_stripe:  # every image by its own stripe's windows, on the observations (D123)
         moving = moving_window_per_stripe(observations.sem_nm, observations.design_nm, stripe[observations.tile],
-                                          contacts.members, window, step, directions=direction, skip_sparse=True)
+                                          contacts.members, window, step, directions=direction, skip_sparse=True,
+                                          across=observed)
         log(f"Moving-window affine per stripe: {len(moving.centres_nm)} windows in {len(set(moving.stripe))} "
             f"stripe(s)")
         skipped_in = np.unique(moving.skipped)
     elif len(group_direction) == 1:
         moving = moving_window_affine(contacts.sem_nm, contacts.design_nm, window, step, direction=group_direction[0],
-                                      skip_sparse=True)
+                                      skip_sparse=True, across=merged)
         skipped_in = np.zeros(0, dtype=np.int64)
     else:
         moving = moving_window_per_group(observations.sem_nm, observations.design_nm, group[observations.tile],
-                                         contacts.members, window, step, group_direction, skip_sparse=True)
+                                         contacts.members, window, step, group_direction, skip_sparse=True,
+                                         across=observed)
         log(f"Moving-window affine per group of stripes side by side: {len(moving.centres_nm)} windows in "
             f"{len(group_direction)} groups, each along its own stripes")
         skipped_in = np.unique(stripe[np.isin(group, moving.skipped)])
@@ -1250,15 +1263,23 @@ def fitted_moving_window(observations: DesignErrors | Observations, contacts: Me
             " of their own stripes side by side" if len(group_direction) > 1 else ""
         text = (f"!! {len(moving.skipped)} moving window(s) of fewer than 3 contacts skipped{where}: their contacts "
                 f"are corrected by the nearest window{own}")
-        uncorrected = int(np.isnan(moving.residuals[:, 1]).sum())
+        uncorrected = int((~corrected(moving)).sum())
         if uncorrected:
             text += f"; {uncorrected} contact(s) with no such window are not corrected (no error, not shown)"
         log(text)
     return moving
 
 
+def across_of(points) -> np.ndarray | None:
+    """The one way each contact or observation is measured (ReleaseResult.across, Observations.across), or None when
+    every one is measured both ways (contact runs, MergedErrors, runs saved before)."""
+    across = getattr(points, "across", None)
+    return across if across is not None and len(across) else None
+
+
 def ransac_calibration(sem_nm: np.ndarray, design_nm: np.ndarray, log,
-                       progress: Callable[[float, str], None] = lambda fraction, stage: None) -> MovingWindowResult:
+                       progress: Callable[[float, str], None] = lambda fraction, stage: None,
+                       across: np.ndarray | None = None) -> MovingWindowResult:
     """One affine SEM -> design for the whole run (D195): RANSAC (S7) on the merged contacts as they are, all stripes
     together, by the research pipeline's own search (fitting.ransac.ransac_affine_steps) with its settings: τ =
     RANSAC_THRESHOLD_NM (0.5 nm, fixed), seeded. Outliers are left out of the fit only: every contact keeps its
@@ -1266,12 +1287,19 @@ def ransac_calibration(sem_nm: np.ndarray, design_nm: np.ndarray, log,
     window take it, with the inlier mask. progress at the first search step, then at most every RANSAC_REPORT_S: there
     MaskReg's Cancel stops the search. The inliers are logged plainly: on contacts that are only stitched few may lie
     within τ, which is not an error, and τ is not to be changed (hence not ransac_affine, whose warning says it may be
-    too tight)."""
-    steps = ransac_affine_steps(sem_nm, design_nm, RANSAC_THRESHOLD_NM, seed=RANSAC_SEED)
-    found = ransac_result(reported_steps(steps, progress), sem_nm, design_nm)
-    n, fitted = len(found.inliers), int(found.inliers.sum())
-    moving = MovingWindowResult(found.residuals, np.zeros(n, dtype=np.int64), found.reference[1:], found.model[None],
-                                found.reference[None], np.array([fitted]), inliers=found.inliers)
+    too tight). Pattern contours (D217): the contacts measured one way only (across) are not taken yet; they are left
+    out and get no error with it (logged)."""
+    one = np.zeros(len(sem_nm), bool) if across is None or not len(across) else np.isfinite(across[:, 0])
+    if one.any():
+        log(f"RANSAC affine: the {one.sum()} patterns measured across only are left out of it (not built yet): they "
+            f"get no error with it")
+    steps = ransac_affine_steps(sem_nm[~one], design_nm[~one], RANSAC_THRESHOLD_NM, seed=RANSAC_SEED)
+    found = ransac_result(reported_steps(steps, progress), sem_nm[~one], design_nm[~one])
+    residuals, inliers = np.full((len(sem_nm), 2), np.nan), np.zeros(len(sem_nm), bool)
+    residuals[~one], inliers[~one] = found.residuals, found.inliers
+    fitted = int(inliers.sum())
+    moving = MovingWindowResult(residuals, np.zeros(len(sem_nm), dtype=np.int64), found.reference[1:],
+                                found.model[None], found.reference[None], np.array([fitted]), inliers=inliers)
     log(f"RANSAC affine ({found.iterations} sample{'s' if found.iterations != 1 else ''} drawn): "
         f"{ransac_text(moving, design_nm)}")
     return moving
@@ -1290,10 +1318,11 @@ def reported_steps(steps, progress):
 
 
 def ransac_text(m: MovingWindowResult, design_nm: np.ndarray) -> str:
-    """A RANSAC affine (ransac_calibration) in words: its inliers among the contacts and its terms as SPEC §8.2 reports
-    them (geometry.affine.report_terms: translation in nm, magnification in ppm, rotation and orthogonality in degrees;
-    each but the translations with how far it alone moves the furthest contact)."""
-    n, fitted = len(m.inliers), int(m.inliers.sum())
+    """A RANSAC affine (ransac_calibration) in words: its inliers among the contacts it was fitted on (those with an
+    error) and its terms as SPEC §8.2 reports them (geometry.affine.report_terms: translation in nm, magnification in
+    ppm, rotation and orthogonality in degrees; each but the translations with how far it alone moves the furthest
+    contact)."""
+    n, fitted = int(corrected(m).sum()), int(m.inliers.sum())
     terms = []
     for label, value, edge in report_terms(m.models[0], design_nm - m.references[0]):
         name, unit = label[:-1].split(" (")  # "Mx (ppm)" -> "Mx", "ppm"

@@ -664,7 +664,8 @@ which constrains only the position perpendicular to the line. Code in S4–S8 sh
 exists; the line edges of D153 and the contours of any pattern of D155 (edge points with the direction they face) are
 found per image; the contours stitch the images (S5, *Stitching by contours*, D156) and each image's design is placed
 on them and every pattern measured there, a long one in pieces (S6, *Contours against the design*, D207, D216);
-those measured both ways go to S7–S8 as contacts do (D209), those measured across only not yet.
+those measured both ways go to S7–S8 as contacts do (D209), those measured across only as one value each, to the
+moving window (D217) and not yet to the RANSAC affine.
 
 ### S3 — Nominal placement
 Apply pixel → tile-local → nominal stage using the metadata and `R_stage` (§3). This is the
@@ -1430,23 +1431,61 @@ image; an image not placed gives no pair; a hole without contour missing; a squa
 offsets within 0.1 nm, the pieces' too across; a blob 60 × 160 nm that no clip draws whole, across the seam of two
 images and along the frame of the two others, one whole pattern measured both ways from the four images.
 
-Step 3 (D209, its points from D216), built: **the patterns measured both ways calibrated as contacts are**
-(`unit_observations`, then the contact run's own steps). Every unit measured both ways is a point: design, its place
-where the design was stitched; SEM, that moved by its shift. It gives one observation (`registration.DesignErrors`)
-per image whose kept pairs it took, all alike, so that a calibration per stripe or per group of stripes corrects it
-by each stripe that saw it (`members`); the nominal design position is the place less that image's clip stitching.
-Nothing is merged: each pattern is measured once (D216 replaces D209's merging of the whole outlines' centroids
-within `group_radius_nm`, and its leaving out the outlines a clip's frame cuts). The units are the run's `sem_nm`,
-`design_nm`, `observations` and `members`, calibrated by `calibrated` (moving window or RANSAC affine, as chosen; τ as
-always); the stripes' groups as for contacts (`stripe_groups`). Per image, `sem_points` and `design_points` hold its
-patterns at the nominal placement, so the Stitching tab draws them as centres. Fewer than 3 patterns: a failed run
-(not `stitched_only`), the images not placed named. The run is saved with `design_offsets` (optional in the run file;
-a saved run with the inner side from the design takes its `.oas` paths as the clips *Load contours* reads), and its
-calibration can be redone alone (D193). The window counts *patterns*; the Contact size tab, which measures contacts,
-is not added to a contour run. `ANALYSIS` 13 (D216; a contact run gives the numbers of 12). Synthetic
-(`tests/test_release_contour_design.py`): the four images' 290 whole patterns are the calibration's points; the
-pattern moved as a whole, so the calibration leaves under 0.2 nm rms; saved and opened again with every image's
-offset; in the window, Stitching and Registration tabs and no Contact size tab.
+Step 3 (D209, its points from D216 and D217), built: **the patterns measured calibrated as contacts are**
+(`unit_observations`, then the contact run's own steps). Every unit measured is a point: design, its place where the
+design was stitched; SEM, that moved by its shift, both ways, or for a unit measured one way only along that way
+(`across`) alone, its place along the other way not known and never read as measured (D217). It gives one observation
+(`registration.DesignErrors`) per image whose kept pairs it took, all alike, so that a calibration per stripe or per
+group of stripes corrects it by each stripe that saw it (`members`); the nominal design position is the place less
+that image's clip stitching. Nothing is merged: each pattern is measured once (D216 replaces D209's merging of the
+whole outlines' centroids within `group_radius_nm`, and its leaving out the outlines a clip's frame cuts). The units
+are the run's `sem_nm`, `design_nm`, `observations` and `members`, and per unit its `across` (`ReleaseResult.across`,
+per observation `Observations.across`; NaN rows: both ways), calibrated by `calibrated` (moving window or RANSAC
+affine, as chosen; τ as always); the stripes' groups as for contacts (`stripe_groups`). Per image, `sem_points` and
+`design_points` hold its patterns at the nominal placement, so the Stitching tab draws them as centres. Fewer than 3
+patterns measured, either way: a failed run (not `stitched_only`), the images not placed named. The run is saved with
+`design_offsets` and `across` (optional in the run file; a saved run with the inner side from the design takes its
+`.oas` paths as the clips *Load contours* reads), and its calibration can be redone alone (D193). The window counts
+*patterns*; the Contact size tab, which measures contacts, is not added to a contour run. `ANALYSIS` 14 (D217; a
+contact run gives the numbers of 13). Synthetic (`tests/test_release_contour_design.py`): the four images' 290 whole
+patterns measured both ways and 102 pieces across only are the calibration's points; the pattern moved as a whole,
+so the calibration leaves under 0.3 nm rms on the patterns measured both ways and under 0.5 nm on the pieces' values
+(one bar's side lies 5 px inside one image's frame, where that image's contour lies 1.35 nm off its neighbour's: the
+pieces seen by both take half of it; measured on that folder, an effect of the synthetic image's edge; the patterns
+measured both ways alone left under 0.2 nm); saved and opened again with every image's offset and every unit's way;
+in the window, Stitching and Registration tabs and no Contact size tab.
+**Values measured one way (D217), built**: the units measured across only in the moving window. Each such unit gives
+one equation, along its `across` (`geometry.affine.fit_affine_across`: a two-way point two equations, a one-way point
+one; the unknowns the affine's difference from the identity, the coordinates scaled, least norm, so a term the values
+cannot tell stays the identity's); `moving_window_affine`, `moving_window_per_stripe` and `moving_window_per_group`
+take `across` (None, or no one-way row: the code path as before, to the last bit, since `fit_affine_across` is not
+`fit_affine` to the last bit). A window still needs 3 values of either kind. A one-way contact's residual is its value
+along its way (`MovingWindowResult.across_nm`, optional in run files, NaN for the others); it is also in
+`residuals[:, c]` where its way lies along axis c within `AXIS_TOLERANCE` (|sine| ≤ 0.01: the unknown shift along it
+then adds under a hundredth of itself), the other component NaN, never zero; an oblique one is in `across_nm` alone.
+Per stripe and per group, a contact's residual is the mean per component over the observations that have it, and so
+is its `across_nm`. A contact has an error if it has dx, dy or a value across (`moving_window.corrected`: the run's
+stop when no window holds 3 contacts, the count of those not corrected, the Registration tab). **The RANSAC affine
+does not take them yet** (step 4): fitted on the units measured both ways, the others get no error with it (logged).
+The **Registration tab** (`RegistrationView`, no control added): the dx map and its profiles show the contacts that
+measure x, the dy map those that measure y; the means per row and per column and the grid average are taken per
+component over the contacts that have it (`registration.row_means`, `band_means`, `grid_means` leave NaN out for
+everyone, the same numbers to the last bit without NaN); a profile is drawn over its rows and columns that have a
+value, and its range boxes hidden if it has none. Arrows: a two-way contact its residual, a one-way one its value
+along its way (`moving_window.error_vectors`; the Stitching tab's *Stitched + affine* pairs too); an arrow's colour,
+and the colour bar's levels, take the length of the arrow drawn. Δr, its profiles and the largest |error|: the
+contacts measured both ways only (a one-way value is one component of the error and would pull a mean of lengths
+down). In grid average a cell's arrow is its mean dx and dy, a component it has none of drawn as 0; an oblique piece
+has no arrow there. The summary counts the contacts measured both ways and across only (and the oblique ones,
+arrows only); dx and dy statistics over the contacts that have them (`registration.error_summary`). *Map data* leaves
+blank what is not measured: an oblique piece's value is in neither column. The agent's review counts both kinds.
+Synthetic: `tests/test_affine.py` (`fit_affine_across`: two-way as `fit_affine` within 1e-9; x-only values give the x
+row and leave the y row; a mix of holes, vertical, horizontal and oblique lines, moved along themselves, the whole
+affine within 1e-9), `tests/test_moving_window.py` (a window of lines and holes removes one affine, each line's value
+its noise within 0.05 nm, never a value along it; without one-way values the same to the last bit; per stripe the
+mean of both stripes' values), `tests/test_release_contour_design.py` (the tab: each map and profile over its own
+component, the arrows across, the summary, *Map data*, grid average); a 5 × 5 mosaic of holes and pieces drawn
+offscreen.
 Time (D210): every step of the comparison logs its time as soon as it is done (*Design comparison time: step: s*:
 read the clips, tell which way the clips draw, stitch the clips, join the outlines across the clips, place every
 image's design, cut the outlines into units, measure the units; the searches add where their time went and their
@@ -1456,8 +1495,7 @@ counts its `grid_cells`), the status bar counts the images while the design is p
 the run's last line gives each stage's time (contour extraction, stitching, design comparison, calibration) and names
 the slowest.
 
-Not yet built: the units measured across only in the calibrations (one-direction values in the moving window and the
-RANSAC affine, map arrows across only), and the growth shown.
+Not yet built: the units measured across only in the RANSAC affine (step 4 of the brief), and the growth shown.
 
 **Realignment (D91, D93, D104, D105, rare case, off by default):** if the SEM alignment failed, every image shows
 the design some µm away from its own `.oas` (often more than one field of view), so no tile matches. With `realign`
@@ -1616,6 +1654,10 @@ group (`stripe` is then empty). With `skip_sparse` (MaskReg) a window of fewer t
 nearest window fitted; a contact whose stripe or group has no window fitted gets no correction (residual NaN,
 `window` −1; seen by two stripes or groups, the mean of those that have one). Without it such a window raises, as
 before (the research app). All these fields are optional in run files.
+**Values measured one way (D217, release only, pattern contours):** every form takes `across` (N, 2), the one way a
+contact is measured (NaN rows: both ways); such a contact gives one equation (`fit_affine_across`) and its residual
+is that one value (`MovingWindowResult.across_nm`), in dx or dy only where its way lies along that axis (S6,
+*Contours against the design*, step 3). None, or no such contact: every fit as before, to the last bit.
 
 **Row-to-row pitch (D38).** `registration.row_pitch(design_y, y, gap_nm)`: rows grouped by design y,
 row position = mean y of its contacts, pitch = difference between neighbouring rows, placed at the

@@ -164,6 +164,12 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   (the pieces of lines) are counted and summed up in the log, not yet calibrated. New log lines: *Patterns to
   measure*, *Patterns against their design* (both ways, across only along x, y or oblique), *Measured from several
   images* (how far apart two images put the same pattern), *Pairs retained* (D216). **Analysis 13**.
+- Pattern contours: **the pieces of lines measured across only are calibrated too**, one value each, by the moving
+  window. In the Registration tab a piece of a vertical line has a dx and no dy, a horizontal one a dy and no dx: each
+  map, its means per row and per column and the grid average take only the patterns that measure it; Δr only those
+  measured both ways; a piece's arrow points across its line. A piece of an oblique line is an arrow only. The
+  summary counts both kinds; *Map data* leaves blank what is not measured. The RANSAC affine does not take the pieces
+  yet: with it they have no error (the log says so) (D217). **Analysis 14**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

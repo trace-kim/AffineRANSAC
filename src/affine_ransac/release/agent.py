@@ -92,7 +92,10 @@ def review(r: ReleaseResult, saved: str = "") -> dict:
              "problems_logged": [line for line in r.log if line.startswith("!!")]}
     if r.moving is not None:  # None: a run that stopped after the stitching
         # + 0.0: no "-0.0"
-        corrected = r.moving.residuals[np.isfinite(r.moving.residuals[:, 1])]  # D192: some may have no window
+        corrected = r.moving.residuals[np.isfinite(r.moving.residuals).any(axis=1)]  # D192: some may have no window
+        if len(r.moving.across_nm):  # pattern contours (D217): some measured one way only, dx or dy alone, or neither
+            one = np.isfinite(r.moving.across_nm)
+            found["measured_both_ways"], found["measured_across_only"] = int((~one).sum()), int(one.sum())
         if r.horizontal_ls:
             dy = corrected[:, 1]
             stats = {"count": len(dy), "mean_y_nm": dy.mean(), "3sigma_y_nm": 3 * dy.std(),

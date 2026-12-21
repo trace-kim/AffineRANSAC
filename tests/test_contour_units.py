@@ -189,12 +189,16 @@ def test_every_pattern_is_measured_its_own_way_the_lines_across_only_never_zero_
     measured_ = fits.directions > 0
     assert np.allclose(fits.growth[measured_], 1.5, atol=0.08) and (fits.rms_nm[measured_] < 0.3).all()
     assert (fits.missing == 0).all() and (fits.on_design == fits.edge_points).all()
-    # the calibration's points: the units measured both ways, one observation per image that saw each
-    observations, members, sem, design, sem_points_, design_points = unit_observations(
-        fits, np.zeros((2, 2)), np.zeros((2, 2)), {})
-    assert len(sem) == 2 and np.allclose(sem - design, moves[:2], atol=0.05)
-    assert [len(m) for m in members] == [2, 2] and sorted(observations.tile.tolist()) == [0, 0, 1, 1]
-    assert sum(len(p) for p in sem_points_) == len(observations.tile)
+    # the calibration's points: every unit measured, one observation per image that saw it; one measured one way only
+    # moved along that way alone (D217)
+    points = unit_observations(fits, np.zeros((2, 2)), np.zeros((2, 2)), {})
+    both = np.isnan(points.unit_across[:, 0])
+    assert both.sum() == 2 and np.allclose(points.sem_nm[both] - points.design_nm[both], moves[:2], atol=0.05)
+    assert [len(points.members[k]) for k in np.flatnonzero(both)] == [2, 2]
+    assert len(points.sem_nm) == (fits.directions > 0).sum() == len(points.members)
+    move = points.sem_nm[~both] - points.design_nm[~both]
+    assert np.allclose(move, points.unit_across[~both] * fits.shift_across[fits.directions == 1, None])
+    assert len(points.across) == len(points.observations.tile) == sum(len(p) for p in points.sem_points)
 
 
 def test_an_image_not_placed_gives_no_pair_and_a_pattern_without_a_contour_is_missing():

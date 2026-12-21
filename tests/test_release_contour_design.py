@@ -110,17 +110,27 @@ def nominal_offsets(result) -> np.ndarray:
     return result.design_offsets - result.stitch.corrections + result.design_stitch.corrections
 
 
-def test_the_whole_patterns_measured_both_ways_are_calibrated_and_the_run_saved(tmp_path):
-    """D209: every whole outline measured both ways an observation (design: its centroid; SEM: moved by its shift),
-    those seen by several images merged; calibrated as contacts are. The pattern moved as a whole, so the affine
-    takes it out and little is left. Saved and opened again, with every image's offset."""
+def test_the_patterns_measured_are_calibrated_and_the_run_saved(tmp_path):
+    """D209, D216, D217: every unit measured an observation per image that saw it (design: its place; SEM: moved by
+    its shift, both ways or along its one way); calibrated as contacts are, a unit measured one way only as one value.
+    The pattern moved as a whole, so the affine takes it out and little is left, the pieces' values along their way
+    too. Saved and opened again, with every image's offset and every unit's way."""
     records = write_folder(tmp_path / "data")
     result, text = run(tmp_path / "data", records)
-    measured = re.search(r"(\d+) patterns measured both ways: the calibration's points", text)
-    assert measured and int(measured[1]) == len(result.sem_nm) == len(result.members)
+    measured = re.search(r"(\d+) patterns measured both ways and (\d+) across only: the calibration's points", text)
+    one = np.isfinite(result.across[:, 0])
+    assert measured and int(measured[1]) == (~one).sum() and int(measured[2]) == one.sum() > 50
+    assert len(result.sem_nm) == len(result.members) == len(result.across)
     assert len(result.sem_nm) < len(result.observations.tile)  # a pattern seen by several images: one per image
     assert len(result.sem_nm) > 100 and result.moving is not None
-    assert (np.sqrt(np.nanmean(result.moving.residuals ** 2, axis=0)) < 0.2).all()
+    # The bar at x 40 to 120 nm has its left side 10 nm (5 px) inside the frame of T2, whose contour there lies
+    # 1.35 nm off where T3 puts it (measured on this folder; every other side of the bars within 0.01 nm): its pieces,
+    # measured from both, take half of that and pull the x fits. Without the pieces the x rms was under 0.2 nm.
+    assert (np.sqrt(np.nanmean(result.moving.residuals[~one] ** 2, axis=0)) < 0.3).all()
+    across_nm = result.moving.across_nm
+    assert np.isnan(across_nm[~one]).all() and np.isfinite(across_nm[one]).all()
+    assert np.sqrt(np.mean(across_nm[one] ** 2)) < 0.5
+    assert np.isnan(result.moving.residuals[one]).any(axis=1).all()  # never a value along a line
     assert sum(len(p) for p in result.sem_points) == len(result.observations.tile)  # per image, at the stage position
     k = result.observations.tile == 1
     assert np.allclose(result.sem_points[1], result.observations.sem_nm[k] - result.stitch.corrections[1])
@@ -135,6 +145,9 @@ def test_the_whole_patterns_measured_both_ways_are_calibrated_and_the_run_saved(
     save_cache(result, tmp_path / "user")
     opened, _ = load_cache(tmp_path / "data", tmp_path / "user")
     assert np.array_equal(opened.design_offsets, result.design_offsets) and len(opened.sem_nm) == len(result.sem_nm)
+    assert np.array_equal(opened.across, result.across, equal_nan=True)
+    assert np.array_equal(opened.observations.across, result.observations.across, equal_nan=True)
+    assert np.array_equal(opened.moving.across_nm, across_nm, equal_nan=True)
     assert opened.contour_clips == []  # inner contours from the images alone: no clip kept them
 
 
@@ -223,6 +236,39 @@ def test_maskreg_shows_a_contour_run_calibrated_saves_it_and_adds_no_contact_siz
     window.size_action.setChecked(True)
     assert tabs.count() == 2
     window.close()
+
+
+def test_the_registration_tab_shows_each_piece_measured_one_way_in_its_own_map_and_its_arrow_across(tmp_path):
+    """D217: a piece of a vertical bar has dx alone, of a horizontal one dy alone: each map draws only the patterns
+    that measure its component, its profiles average only those; dr (its map's profiles) takes the patterns measured
+    both ways only; the arrow of a piece is its value along its way; the summary counts both kinds; Map data leaves
+    blank what is not measured."""
+    import io
+    from affine_ransac.release.views import RegistrationView
+    pg.mkQApp()
+    result, _ = run(tmp_path, write_folder(tmp_path))
+    view = RegistrationView(result, use_opengl=False)
+    view.resize(1400, 800)
+    view.show()
+    one = np.isfinite(result.across[:, 0])
+    on_x = one & (np.abs(result.across[:, 1]) <= 0.01)
+    assert on_x.any() and (one & ~on_x).any()
+    assert re.search(rf"{(~one).sum()} measured both ways, {one.sum()} across only \(\d+ oblique: arrows only\)",
+                     view.summary.text())
+    assert np.allclose(view.arrow_nm[on_x], result.moving.across_nm[on_x, None] * result.across[on_x])
+    assert np.isnan(view.values_nm[one, 2]).all() and np.isfinite(view.values_nm[~one, 2]).all()
+    for k in (0, 1):  # each mean per row drawn over the rows that have its component, never a NaN
+        mean, rows = view.map_profiles[k][0].getData()
+        assert len(mean) == np.isfinite(view.row_mean[:, k]).sum() > 0 and np.isfinite(mean).all()
+    assert np.isnan(view.row_mean[:, :2]).any()  # some rows hold pieces of one kind only
+    out = io.StringIO()
+    view.write_map_data(out, ",")
+    lines = out.getvalue().splitlines()[1:]
+    blank = [line.split(",") for line, k in zip(lines, range(len(lines))) if on_x[k]]
+    assert all(dx != "" and dy == "" for _, _, dx, dy in blank)
+    view.values.setCurrentIndex(1)  # grid average: an arrow for every cell with dx or dy
+    assert len(view.arrow_vectors()[0]) > 0 and np.isfinite(view.arrow_vectors()[1]).all()
+    view.close()
 
 
 def test_load_contours_draws_every_clip_where_the_run_placed_it_off_at_start(tmp_path):

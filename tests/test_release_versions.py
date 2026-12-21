@@ -124,6 +124,9 @@ RESULTS[12] = RESULTS[11]
 # 13 (D216): pattern contours measured once from every image that sees them, in pieces where long (pattern-contours
 # runs only). These folders are contacts: their numbers are those of 12.
 RESULTS[13] = RESULTS[12]
+# 14 (D217): pattern contours measured one way only calibrated as one value each (pattern-contours runs only). These
+# folders are contacts: their numbers are those of 13.
+RESULTS[14] = RESULTS[13]
 
 # Per FORMAT: the arrays (without the optional contact_sizes/* and intrafield/*, D141) and the info keys of a run file.
 STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia/lengths", "pairs/ib/data",
@@ -134,14 +137,17 @@ LAYOUT = {
     # D192 added the optional stripe_direction, group, moving/direction, moving/group and moving/skipped; D193 the
     # optional observations/* and members/* (what the calibration takes, to redo it alone); D195 the optional
     # moving/inliers (those of the RANSAC affine; empty for the moving window); D209 the optional design_offsets (a
-    # pattern-contours run's; this contour CSV run has none); D196 the optional pins in the info
+    # pattern-contours run's; this contour CSV run has none); D196 the optional pins in the info; D217 the optional
+    # moving/across_nm and observations/across (empty but in a pattern-contours run) and across (a pattern-contours
+    # run's only)
     3: {"arrays": sorted(["centers", "design_nm", "design_points/data", "design_points/lengths", "group", "info",
                           "members/data", "members/lengths",
-                          "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/inliers",
+                          "moving/across_nm", "moving/centres_nm", "moving/counts", "moving/direction", "moving/group", "moving/inliers",
                           "moving/models",
                           "moving/references", "moving/residuals", "moving/skipped",
                           "moving/stripe", "moving/window", "oas_centers",
-                          "observations/design_nm", "observations/sem_nm", "observations/tile",
+                          "observations/across", "observations/design_nm", "observations/sem_nm",
+                          "observations/tile",
                           "sem_nm", "sem_points/data", "sem_points/lengths", "sizes",
                           "slipped", "stripe", "stripe_direction"] + [f"stitch/{name}" for name in STITCH] + [f"design_stitch/{name}" for name in STITCH]),
         "info": ["analysis", "areas", "folder", "format", "image_paths", "kind", "log", "oas_paths", "pins", "saved",
