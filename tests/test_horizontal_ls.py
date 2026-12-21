@@ -397,6 +397,7 @@ def test_the_registration_tab_shows_the_lines_or_the_spaces_of_the_runs_own_erro
         np.testing.assert_array_equal(view.error_nm[:, 1], run.moving.residuals[keep, 1])  # not fitted again
         summary = view.summary.text()
         assert summary.startswith(f"<b>30 {features}</b> of all 1 stripes, 3 rows")
+        assert view.min_contacts.text() == f"1 {features[:-1]}"  # Mean per row over at least (D219)
         assert "across stripes, on every L/S centre" in summary
         view.open_spectrum(view.maps[0][0], "rows")
         _, _, subtitle, _, position, values, *_ = opened[-1]

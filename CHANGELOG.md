@@ -174,6 +174,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   inlier if its value across its line is within 0.5 nm (τ unchanged). A term its inliers cannot tell (pieces of
   vertical lines alone say nothing of Ty, My, rotation or orthogonality) is written *not measured* in the log, the
   Registration tab and the agent's review, never as a number (D218). **Analysis 15**.
+- Registration tab, **Mean per row over at least**: a point of a mean per row averaged over fewer contacts than the
+  number set (e.g. one pattern alone on its row, a spike) is left out of the line, its ranges, its frequency analysis
+  and *Copy profiles*; beside it, how many rows lost a point. *1 contact* at start: every row, as before. The maps and
+  the means per column keep every contact (D219).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

@@ -32,7 +32,8 @@ View All the maps show the contacts' full height, centred on them, at the maps' 
 other, the whole field. Each mean per row: Auto, or a range typed in the boxes just below it (D119); under them its
 range (max − min) over all rows, of its largest ramp and between two lines dragged by hand, each drawn on the graph
 when ticked (RangeLines, D127). Every mean per row and per column opens its frequency analysis in a window of its own
-(SpectrumButton, D173).
+(SpectrumButton, D173). Mean per row over at least (D219): the points of the means per row averaged over fewer
+contacts are left out of them; the maps and the means per column keep every contact.
 Stripes (StripeSelector): the maps and profiles show the contacts of the stripes ticked; Areas (D190, the same
 drop-down, none ticked at start): of those, only the contacts in the areas ticked, which the user draws in the Areas
 window (areas_dialog.py, opened by the app). Copy profiles / Export
@@ -1006,6 +1007,14 @@ def finite_percentile(values: np.ndarray, q: float) -> float:
     return float(np.percentile(finite, q)) if len(finite) else 0.0
 
 
+def value_counts(means, position: np.ndarray, values: np.ndarray, *args) -> np.ndarray:
+    """(rows, k): per row of means (row_means, or band_means; args: their gap or width) how many contacts its mean of
+    each value averages, those that have it (D217: a value not measured is NaN, left out of its mean). The mean of
+    "has it" (1 or 0) times the row's contacts."""
+    _, share, count = means(position, np.isfinite(values).astype(float), *args)
+    return np.rint(share * count[:, None]).astype(int)
+
+
 def summary_text(error_nm: np.ndarray) -> str:
     s = error_summary(error_nm)
     return (f"mean dx {s['mean_x_nm']:+.2f} nm, dy {s['mean_y_nm']:+.2f} nm; 3σ dx {s['3sigma_x_nm']:.2f} nm, "
@@ -1714,6 +1723,15 @@ class RegistrationView(QtWidgets.QWidget):
         self.line_width = QtWidgets.QSpinBox(minimum=1, maximum=10, value=2, suffix=" px")
         self.line_width.setToolTip("Width of the lines of the means per row and per column")
         self.line_width.valueChanged.connect(self.set_line_width)
+        # A point of a mean per row averaged over very few contacts (one off the others' rows) can stand out as a
+        # spike: left out on request (D219), of the means per row only. 1 at start: every row, as before
+        self.min_contacts = QtWidgets.QSpinBox(minimum=1, maximum=100000, keyboardTracking=False)
+        self.min_contacts.setToolTip("A point of a mean per row averaged over fewer contacts is left out of its line, "
+                                     "its ranges, its frequency analysis and Copy profiles. The maps and the means "
+                                     "per column keep every contact")
+        self.min_contacts.valueChanged.connect(lambda *_: self.draw_profiles())
+        self.left_out = QtWidgets.QLabel()
+        self.left_out.setToolTip("Rows whose point is left out of at least one mean per row")
         # Each mean per row has its error range in boxes just below it (D119), and under them its range three ways
         # (D127), in a row of the figure left for them: one below the maps side by side, one below each map stacked.
         self.row_ranges = [RowRange(panel.rows, self.figure) for panel in self.panels]
@@ -1771,8 +1789,9 @@ class RegistrationView(QtWidgets.QWidget):
             controls.addWidget(button)
         row_controls = QtWidgets.QHBoxLayout()
         for widget in (self.columns_box, QtWidgets.QLabel("    Symbol size"), self.symbol_size,
-                       QtWidgets.QLabel("   Line width"), self.line_width, QtWidgets.QLabel("   Ramp wiggles up to"),
-                       self.wiggle, QtWidgets.QLabel("   "), self.backdrop):
+                       QtWidgets.QLabel("   Line width"), self.line_width,
+                       QtWidgets.QLabel("   Mean per row over at least"), self.min_contacts, self.left_out,
+                       QtWidgets.QLabel("   Ramp wiggles up to"), self.wiggle, QtWidgets.QLabel("   "), self.backdrop):
             row_controls.addWidget(widget)
         row_controls.addStretch(1)
         row_controls.addWidget(map_data)
@@ -1826,6 +1845,8 @@ class RegistrationView(QtWidgets.QWidget):
                 self.show_band.setCurrentIndex(0)
                 self.show_band.blockSignals(False)
         self.features = SHOWN_FEATURES[self.band] if r.horizontal_ls else "contacts"
+        self.min_contacts.setSuffix(f" {self.features}")  # "1 contact", "3 contacts" (D219)
+        self.min_contacts.setSpecialValueText(f"1 {self.features[:-1]}")
         # Pattern contours (D217): a contact measured one way only has dx or dy alone (along an axis) or neither
         # (oblique), NaN where not measured; its arrow is its value along its way, and it has no dr
         self.design_nm, self.error_nm = r.design_nm[shown], r.moving.residuals[shown]
@@ -1838,6 +1859,7 @@ class RegistrationView(QtWidgets.QWidget):
         length = np.linalg.norm(self.error_nm, axis=1)
         self.values_nm = np.column_stack([self.error_nm, length])  # dx, dy, dr of every contact (NaN: not measured)
         self.contact_rows = row_means(self.design_nm[:, 1], self.values_nm, s.row_gap_nm)[:2]  # (y, mean)
+        self.contact_row_count = value_counts(row_means, self.design_nm[:, 1], self.values_nm, s.row_gap_nm)
         self.contact_columns = row_means(self.design_nm[:, 0], self.values_nm, s.row_gap_nm)[:2]  # (x, mean)
         limit = finite_percentile(np.abs(self.error_nm[:, self.components]), 99) or 1.0
         self.color_bar.setLevels((-limit, limit))
@@ -1936,13 +1958,17 @@ class RegistrationView(QtWidgets.QWidget):
 
     def draw_profiles(self):
         """The means per row and per column: of each row and column of contacts, or in grid average of the contacts
-        of each row and column of cells, at its centre (D125)."""
+        of each row and column of cells, at its centre (D125); the points of the means per row over too few contacts
+        left out (leave_out_rows, D219)."""
         if self.grid_mode():
             cell_nm = self.cell.value() * 1000
             self.row_y, self.row_mean, _ = band_means(self.design_nm[:, 1], self.values_nm, cell_nm)
+            row_count = value_counts(band_means, self.design_nm[:, 1], self.values_nm, cell_nm)
             self.column_x, self.column_mean, _ = band_means(self.design_nm[:, 0], self.values_nm, cell_nm)
         else:
             (self.row_y, self.row_mean), (self.column_x, self.column_mean) = self.contact_rows, self.contact_columns
+            row_count = self.contact_row_count
+        self.leave_out_rows(row_count)
         row_um, column_um = (self.row_y - self.origin[1]) / 1000, (self.column_x - self.origin[0]) / 1000
         # each profile over the rows and columns that have its component (D217: a row of pieces of vertical lines has
         # no dy, nor dr)
@@ -1955,6 +1981,18 @@ class RegistrationView(QtWidgets.QWidget):
             lines.setVisible(bool(rows.any()))
             if rows.any():
                 lines.set_profile(row_um[rows], self.row_mean[rows, k])
+
+    def leave_out_rows(self, count: np.ndarray):
+        """Mean per row over at least (D219): each point of the means per row averaged over fewer contacts (count:
+        per row and value, value_counts) made NaN, as a value not measured (D217), so that its line, its ranges, its
+        frequency analysis and Copy profiles leave it out; a row left with no point taken out (one that had none
+        before stays). While above 1, how many rows lost a point, beside the box."""
+        few = (count < self.min_contacts.value()) & np.isfinite(self.row_mean)
+        shown = np.where(few, np.nan, self.row_mean)
+        keep = np.isfinite(shown).any(axis=1) | ~np.isfinite(self.row_mean).any(axis=1)
+        self.row_y, self.row_mean = self.row_y[keep], shown[keep]
+        lost = int(few.any(axis=1).sum())
+        self.left_out.setText(f"{lost} of {len(few)} rows left out" if self.min_contacts.value() > 1 else "")
 
     def extent(self) -> tuple[np.ndarray, np.ndarray]:
         """(low, high) x and y, µm, of what the maps show when fitted: the contacts shown with half a pitch around
@@ -2101,6 +2139,8 @@ class RegistrationView(QtWidgets.QWidget):
         of = "" if self.band is None else f" of the {self.features}"  # lines or spaces only (D186)
         values = f"grid average{of}, cell {self.cell.value():g} µm" if self.grid_mode() else \
             f"every {self.features[:-1]}"
+        if along == "rows" and self.min_contacts.value() > 1:  # D219
+            values += f", rows over at least {self.min_contacts.text()}"
         window = SpectrumWindow(self, f"{profile} mean per {along[:-1]}", f"{self.stripes_text}, {values}", "xy"[axis],
                                 position, mean[:, k], (style.DX, style.DY, style.DR)[k], image_step(self.result, axis))
         window.show()

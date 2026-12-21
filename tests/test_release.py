@@ -1589,6 +1589,82 @@ def test_in_grid_average_the_profiles_average_each_row_and_column_of_cells(tmp_p
     view.close()
 
 
+def test_mean_per_row_over_at_least_leaves_out_the_points_of_too_few_contacts(tmp_path, monkeypatch):
+    """D219: a contact alone on its row, 30 nm off, is a point of every mean per row at start (1 contact); with 2 its
+    point is left out of them, of their range lines, of the frequency analysis and of Copy profiles, and the box says
+    how many rows lost a point; the maps and the means per column keep it. A row whose dx and dr come from one contact,
+    its dy from all of them (D217: the others measured along y only), keeps its dy point. In grid average the contacts
+    of a row of cells count. Back to 1: as at start."""
+    from types import SimpleNamespace
+    from affine_ransac.registration import band_means, group_rows
+    from affine_ransac.release import views
+    style.setup()
+    pg.mkQApp()
+    write_contour_folder(tmp_path)
+    with pytest.warns(UserWarning):
+        result = analyse_folder(tmp_path, "contour CSV", Settings(), log=lambda line: None)
+    design, m = result.design_nm.copy(), result.moving
+    residuals = m.residuals.copy()
+    lone = int(np.argmax(design[:, 0]))
+    design[lone, 1] += PITCH / 2  # between two rows: a row of its own
+    residuals[lone] = 30.0
+    thin = np.flatnonzero(group_rows(design[:, 1], result.settings.row_gap_nm) == 0)  # the lowest row
+    along_y = thin[1:]  # measured along y only: dy alone
+    across, across_nm = np.full((len(design), 2), np.nan), np.full(len(design), np.nan)
+    across[along_y], across_nm[along_y] = (0.0, 1.0), residuals[along_y, 1]
+    residuals[along_y, 0] = np.nan
+    run = replace(result, design_nm=design, across=across,
+                  moving=replace(m, residuals=residuals, across_nm=across_nm))
+    view = RegistrationView(run, use_opengl=False)
+    opened = []  # what the frequency analysis is given
+    monkeypatch.setattr(views, "SpectrumWindow", lambda *args: SimpleNamespace(show=lambda: opened.append(args)))
+    lines = [view.map_profiles[0][0], view.map_profiles[1][0], view.arrow_profiles[0][0]]  # dx, dy, dr per row
+    lone_y, thin_y = design[lone, 1], design[thin, 1].mean()
+
+    def um(y_nm):
+        return (y_nm - view.origin[1]) / 1000
+
+    assert view.min_contacts.text() == "1 contact" and view.left_out.text() == ""
+    before = [line.getData() for line in lines]
+    columns = [view.map_profiles[k][1].getData() for k in (0, 1)]
+    for _, y in before:
+        assert np.isclose(y, um(lone_y)).any() and np.isclose(y, um(thin_y)).any()
+
+    view.min_contacts.setValue(2)
+    assert view.min_contacts.text() == "2 contacts"
+    assert view.left_out.text() == f"2 of {len(before[1][1])} rows left out"
+    for k, (line, (mean, y)) in enumerate(zip(lines, before)):
+        kept = ~np.isclose(y, um(lone_y)) & ~(np.isclose(y, um(thin_y)) & (k != 1))  # dy keeps the thin row
+        np.testing.assert_array_equal(line.getData()[0], mean[kept])
+        np.testing.assert_array_equal(line.getData()[1], y[kept])
+    assert len(view.range_lines[1].mean) == len(lines[0].getData()[0])  # dx's ranges: of the points shown
+    for k in (0, 1):
+        np.testing.assert_array_equal(view.map_profiles[k][1].getData()[1], columns[k][1])
+    assert len(view.error_nm) == len(design)  # the maps keep every contact
+    table = view.profiles()
+    assert f"{lone_y / 1000:.4f}" not in [row[0] for row in table]
+    thin_row, = [row for row in table if row[0] == f"{thin_y / 1000:.4f}"]
+    assert thin_row[1] == "" and thin_row[2] != "" and thin_row[3] == ""  # dx, dy, dr
+    view.open_spectrum(view.maps[1][0], "rows")  # dy
+    _, _, subtitle, _, position, *_ = opened[-1]
+    assert subtitle.endswith("every contact, rows over at least 2 contacts")
+    assert not np.isclose(position, lone_y).any() and np.isclose(position, thin_y).any()
+
+    view.cell.setValue(0.5)
+    view.values.setCurrentIndex(1)  # grid average: the contacts of each row of cells
+    count = band_means(design[:, 1], np.zeros((len(design), 1)), 500.0)[2]
+    view.min_contacts.setValue(int(count.min()) + 1)
+    assert len(lines[1].getData()[0]) == (count > count.min()).sum()
+
+    view.values.setCurrentIndex(0)
+    view.min_contacts.setValue(1)
+    for line, (mean, y) in zip(lines, before):
+        np.testing.assert_array_equal(line.getData()[0], mean)
+        np.testing.assert_array_equal(line.getData()[1], y)
+    assert view.left_out.text() == ""
+    view.close()
+
+
 def test_grid_average_grid_lines_and_one_graph_images(tmp_path):
     from affine_ransac.registration import grid_means
     style.setup()
