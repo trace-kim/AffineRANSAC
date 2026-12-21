@@ -1409,6 +1409,27 @@ the status bar counts the images while the design is placed and the patterns
 measured, and the run's last line gives each stage's time (contour extraction, stitching, design comparison, merging
 the patterns, calibration) and names the slowest. Each outline's pairs are taken by one sort of the image's pairs,
 not one pass over them per outline (the same rows; that pass grew with the outlines times the pairs).
+**The clips' outlines joined across the clips (D215;** `contour_units.joined_outlines`, after the clips' stitching,
+before the images' design is placed; the first step of measuring the patterns wherever the image frames fall,
+`docs/notes/2026-12-17-patterns-across-images-plan.md`). In each clip an outline's kept points (`design_edges`) fall
+into **stretches** (`DesignEdges.stretch`): points that follow each other along the outline with no point left out
+between them; a whole outline is one stretch, one the frame cuts gives one per run, the run through the outline's
+first point being one (the outline is closed); `DesignEdges.end` marks the points next to a point left out. The
+clips are put end to end where the design stitching put them (`placed_clips`: a clip missing or not stitched takes no
+part). For every pair of neighbouring clips, both ways, each point of one inside the other's field is paired with
+the other's nearest point within `group_radius_nm` facing the same way (the tree and query of `across_distances`);
+a pair joins the two points' stretches, and the **outlines of the stitched design** are the connected groups of
+stretches. Stretches, not outlines: a clip that draws the area around the patterns has one outline round every pattern
+its frame cuts. Per point, `held`: the clips that draw its edge (1 plus the neighbours where it found a partner), whose
+inverse makes every design edge count once where two clips draw it. The log: the stretches and the outlines they
+make; the stretches cut by a clip's frame, how many go on in a neighbour's clip and how many end where no other clip
+reaches; how far apart two clips draw the same edge (across it: median, 95th percentile); with `!!` the cut stretches
+that end inside a neighbour's field by more than `group_radius_nm` plus the frame though its clip draws no such edge
+(clips that do not agree; those patterns stay cut there); its time as a *Design comparison time* line. Nothing reads
+the outlines yet: the run's results are unchanged. `around_rows` is the one selection of the design around an image
+(its clip, and beyond its field less `FRAME_PX` its neighbours'), used by `design_offsets`. Synthetic
+(`tests/test_contour_units.py`; the four-image folder: 376 stretches in 4 clips make 343 outlines, either tone).
+
 Not yet built: the outlines measured across only in the calibrations (one-direction observations, map arrows across
 only), and the growth shown.
 

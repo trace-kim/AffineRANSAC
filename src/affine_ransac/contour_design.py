@@ -42,11 +42,16 @@ class DesignEdges:
     centroids: np.ndarray  # (R, 2) area centroid of each outline, tile-local nm
     whole: np.ndarray      # (R,) bool: none of the outline cut by the clip's frame (no point of it left out)
     to_corner: np.ndarray  # (M,) nm from each point along its side to the nearest corner (CORNER_DEG) at its ends
+    # (M,) the stretch of outline each point is on, numbered in the clip: the kept points of one outline that follow
+    # each other with no point left out between them (a whole outline is one stretch; one the frame cuts, one per run)
+    stretch: np.ndarray
+    end: np.ndarray        # (M,) bool: the point ends its stretch, the point before or after it along its outline
+                           # being left out (the clip's frame cuts the outline there)
 
     def reversed(self) -> "DesignEdges":
         """The same edges facing the other way: those of a clip that draws the area around the patterns."""
         return DesignEdges(EdgePoints(self.points.xy, -self.points.normals, self.points.step_nm), self.outline,
-                           self.centroids, self.whole, self.to_corner)
+                           self.centroids, self.whole, self.to_corner, self.stretch, self.end)
 
     def moved(self, shift) -> EdgePoints:
         return self.points.moved(shift)
@@ -98,12 +103,36 @@ def design_edges(shapes: list[list[np.ndarray]], fov_nm, pixel_nm: float) -> Des
             centroids.append(polygon_centroid(ring))
     if not xy:
         return DesignEdges(EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm), np.empty(0, int),
-                           np.empty((0, 2)), np.empty(0, bool), np.empty(0))
+                           np.empty((0, 2)), np.empty(0, bool), np.empty(0), np.empty(0, int), np.empty(0, bool))
     xy, normals, owner, corners = (np.concatenate(part) for part in (xy, normals, owner, corners))
-    keep = points_in_box(xy, tile_box((0.0, 0.0), fov_nm), -FRAME_PX * pixel_nm)
+    keep = np.zeros(len(xy), bool)
+    keep[points_in_box(xy, tile_box((0.0, 0.0), fov_nm), -FRAME_PX * pixel_nm)] = True
     whole = np.bincount(owner[keep], minlength=len(centroids)) == np.bincount(owner, minlength=len(centroids))
+    stretch, end = stretches(owner, keep)
     return DesignEdges(EdgePoints(xy[keep], normals[keep], pixel_nm), owner[keep], np.array(centroids), whole,
-                       corners[keep])
+                       corners[keep], stretch[keep], end[keep])
+
+
+def stretches(owner: np.ndarray, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The stretches of the closed outlines' points (owner: each point's outline, the points of one outline following
+    each other along it; keep: the points kept): per point its stretch, numbered from 0 over all outlines (meaningful
+    for kept points only), and whether it ends its stretch. A stretch starts at a kept point whose previous point
+    along its outline is left out; a whole outline is one stretch; the kept points before an outline's first start
+    are on its last stretch, which runs through the outline's first point (the outline is closed). A stretch's ends:
+    its first and last point, next to a point left out."""
+    n = len(owner)
+    first = np.flatnonzero(np.r_[True, owner[1:] != owner[:-1]])  # each outline's first point
+    last = np.r_[first[1:], n] - 1
+    of_point = np.repeat(np.arange(len(first)), np.diff(np.r_[first, n]))  # each point's outline, 0 1 2 ...
+    previous, following = np.arange(n) - 1, np.arange(n) + 1
+    previous[first], following[last] = last, first
+    start = keep & ~keep[previous]
+    whole = np.bincount(of_point, weights=keep, minlength=len(first)) == np.diff(np.r_[first, n])
+    start[first[whole]] = True  # a whole outline: one stretch from its first point
+    count = np.cumsum(start)
+    before = np.r_[0, count[last[:-1]]][of_point]  # the starts of the outlines before
+    label = np.where(count == before, count[last][of_point], count) - 1  # before the first start: on the last
+    return label, keep & ~(keep[previous] & keep[following])
 
 
 def shift_and_growth(apart: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray, float, int]:
@@ -205,6 +234,64 @@ def clip_tone(design: DesignEdges, sem: EdgePoints, fov_nm, search_nm: float, bi
 
 
 @dataclass
+class PlacedClips:
+    """The clips with a design stitching, where it put them, their edge points end to end (placed_clips)."""
+    points: EdgePoints     # mask nm, facing as in the clips
+    start: np.ndarray      # (n + 1,) clip k's points are rows start[k]:start[k + 1] (none: no clip, or not stitched)
+    stretch: np.ndarray    # (P,) the stretch each point is on (DesignEdges.stretch), numbered over all clips
+    end: np.ndarray        # (P,) bool: the point ends its stretch at its clip's frame (DesignEdges.end)
+    to_corner: np.ndarray  # (P,) nm to the nearest corner along its side (DesignEdges.to_corner)
+    boxes: dict            # clip -> its field where it was placed (tile_box)
+
+    def rows(self, k: int) -> np.ndarray:
+        return np.arange(self.start[k], self.start[k + 1])
+
+
+def placed_clips(design: list[DesignEdges | None], design_corrections: np.ndarray, centers: np.ndarray,
+                 fovs: np.ndarray) -> PlacedClips:
+    """Every clip (design: per image, None if none) with a design stitching (design_corrections: (n, 2), NaN: not
+    stitched) moved to where it put it (centers + design_corrections), their points end to end."""
+    n, parts, boxes, first_stretch = len(design), [], {}, 0
+    start = np.zeros(n + 1, dtype=np.int64)
+    for k in range(n):
+        if design[k] is not None and not np.isnan(design_corrections[k]).any():
+            origin = centers[k] + design_corrections[k]
+            parts.append((design[k].moved(origin), design[k].stretch + first_stretch, design[k].end,
+                          design[k].to_corner))
+            boxes[k] = tile_box(origin, fovs[k])
+            first_stretch += int(design[k].stretch.max()) + 1 if len(design[k].stretch) else 0
+        start[k + 1] = start[k] + (len(parts[-1][0].xy) if k in boxes else 0)
+    if not parts:
+        empty = np.empty(0)
+        return PlacedClips(EdgePoints(np.empty((0, 2)), np.empty((0, 2)), 1.0), start, empty.astype(int),
+                           empty.astype(bool), empty, boxes)
+    points = EdgePoints(np.concatenate([p[0].xy for p in parts]), np.concatenate([p[0].normals for p in parts]),
+                        parts[0][0].step_nm)
+    return PlacedClips(points, start, *(np.concatenate([p[c] for p in parts]) for c in (1, 2, 3)), boxes)
+
+
+def adjacent_images(n: int, neighbours: list[tuple[int, int]]) -> list[list[int]]:
+    """Per image, its neighbours (neighbours: (i, j) of overlapping images), in the order of the pairs."""
+    adjacent = [[] for _ in range(n)]
+    for i, j in neighbours:
+        adjacent[i].append(j)
+        adjacent[j].append(i)
+    return adjacent
+
+
+def around_rows(k: int, clips: PlacedClips, adjacent: list[list[int]], margin: float) -> np.ndarray:
+    """The rows of clips.points that draw the design around image k: its own clip's and, beyond its field less
+    margin (its clip's frame, FRAME_PX), its neighbours' (adjacent: per image its neighbours), in that order."""
+    rows = [clips.rows(k)]
+    for j in adjacent[k]:
+        if j in clips.boxes:
+            beyond = np.ones(clips.start[j + 1] - clips.start[j], bool)
+            beyond[points_in_box(clips.points.xy[clips.rows(j)], clips.boxes[k], -margin)] = False
+            rows.append(clips.rows(j)[beyond])
+    return np.concatenate(rows)
+
+
+@dataclass
 class DesignPlacement:
     """Every image's design placed on its contours where the stitchings put them (design_offsets)."""
     offsets: np.ndarray     # (n, 2) SEM − design per image, both stitched, nm; NaN: not placed
@@ -250,29 +337,20 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
     found = DesignPlacement(np.full((n, 2), np.nan), np.zeros(n, int), np.zeros(n, int), np.zeros(n, int),
                             np.full(n, np.nan), np.zeros(n, int), np.zeros(n, bool), np.ones(n, int), {})
     margin = FRAME_PX * bin_nm
-    clips = {k: design[k].moved(centers[k] + design_corrections[k]) for k in range(n)
-             if design[k] is not None and not np.isnan(design_corrections[k]).any()}
-    boxes = {k: tile_box(centers[k] + design_corrections[k], fovs[k]) for k in clips}
+    clips = placed_clips(design, design_corrections, centers, fovs)
+    boxes = clips.boxes
     for k in range(n):
         reason = ("no design clip" if design[k] is None else "its image not stitched" if np.isnan(sem_corrections[k]).any()
-                  else "its design clip not stitched" if k not in clips else "no contour" if len(sem[k].xy) == 0
+                  else "its design clip not stitched" if k not in boxes else "no contour" if len(sem[k].xy) == 0
                   else "no edge in its design clip" if len(design[k].points.xy) == 0 else "")
         if reason:
             found.skipped[k] = reason
-    adjacent = [[] for _ in range(n)]
-    for i, j in neighbours:
-        adjacent[i].append(j)
-        adjacent[j].append(i)
+    adjacent = adjacent_images(n, neighbours)
 
     def around(k) -> EdgePoints:
         """Image k's clip and, beyond its field, its neighbours' clips, stitched."""
-        parts = [clips[k]]
-        for j in adjacent[k]:
-            if j in clips:
-                beyond = np.ones(len(clips[j].xy), bool)
-                beyond[points_in_box(clips[j].xy, boxes[k], -margin)] = False
-                parts.append(EdgePoints(clips[j].xy[beyond], clips[j].normals[beyond], bin_nm))
-        return EdgePoints(np.concatenate([p.xy for p in parts]), np.concatenate([p.normals for p in parts]), bin_nm)
+        rows = around_rows(k, clips, adjacent, margin)
+        return EdgePoints(clips.points.xy[rows], clips.points.normals[rows], bin_nm)
 
     waiting = np.zeros(n, bool)
     waiting[[k for k in range(n) if k not in found.skipped]] = True

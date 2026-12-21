@@ -66,6 +66,11 @@ def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_
     assert "The design clips draw the patterns (their edges face as the contours')" in text
     assert "Design clips stitched by their outlines: 4 of 4 placed" in text
     assert "Design placed on the contours: 4 of 4 images, 3 following their neighbours, 1 matched on their own" in text
+    # D215: the clips' outlines joined across the clips (the bars and holes cut by a frame go on in the next clip)
+    assert re.search(r"Design outlines across the clips: 376 stretches of outline in 4 clips -> 343 outlines of the "
+                     r"stitched design. 62 stretches end at a clip's frame: 14 go on in a neighbour's clip, 48 end "
+                     r"where no other clip reaches; where two clips draw the same edge, the two lie 0.00 nm apart", text)
+    assert "Design comparison time: join the outlines across the clips: " in text
     assert "!!" not in text
     # every outline (D208): the pattern moved as a whole, so each one's shift is its image's offset
     assert re.search(r"Patterns against their design: \d+ design outlines in 4 images: \d+ measured both ways", text)

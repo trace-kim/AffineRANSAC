@@ -1,6 +1,7 @@
 # Patterns measured wherever the image frames fall: brief for the session that builds it
 
-**Status:** approved by the user on 2026-12-16; **not built**. Written on 2026-12-17 by the session that found why
+**Status:** approved by the user on 2026-12-16; building since 2026-12-21: step 1 built (D215). Written on
+2026-12-17 by the session that found why
 the patterns reaching past one image get no value. The session that builds it follows `CLAUDE.md` as always: it
 reads the spec parts it touches (S6 *Contours against the design*; S8 *Moving-window affine*, *Per stripe*, *Along
 the direction of travel*; S7 and §7 for the RANSAC affine; *Versions and run files*; the rows D30, D123, D171, D192,

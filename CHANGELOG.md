@@ -153,6 +153,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   not changed. The design clips' stitching and the placing of the design use the same speed-up. GPUs need CuPy,
   once per PC: `pip install -e ".[dev,gpu]"`; without it, or without a usable GPU, the run computes on the CPU and
   the log says so. The log's *Stitching by contours computes on ...* line names what was used (D214).
+- Pattern contours against the design: the log's new line *Design outlines across the clips* says how the design
+  clips' outlines join across the clips (where two clips draw the same edge, a pattern one clip's frame cuts goes on
+  in the next), and how far apart two clips draw the same edge; `!!` where they do not agree. The results are not
+  changed (D215).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

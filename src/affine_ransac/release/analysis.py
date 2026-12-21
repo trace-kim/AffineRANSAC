@@ -62,8 +62,10 @@ from affine_ransac.analysis import (BY_IMAGE, CALIBRATIONS, CONTOUR_SETTINGS, HO
                                    uses_edges_before_denoise, uses_inner_contours, uses_smoothing)
 from affine_ransac.contour_compute import computing, current
 from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_distances, placed_by_contours
-from affine_ransac.contour_design import (MIN_OUTLINE_PAIRS, DesignPlacement, OutlineFits, clip_tone, design_edges,
-                                          design_offsets, outline_fits, outline_observations)
+from affine_ransac.contour_design import (FRAME_PX, MIN_OUTLINE_PAIRS, DesignPlacement, OutlineFits, clip_tone,
+                                          design_edges, design_offsets, outline_fits, outline_observations,
+                                          placed_clips)
+from affine_ransac.contour_units import JoinedOutlines, joined_outlines
 from affine_ransac.contour_memory import bounded_results, contour_workers
 from affine_ransac.fitting.moving_window import (MovingWindowResult, moving_window_affine, moving_window_per_group,
                                                  moving_window_per_stripe)
@@ -834,8 +836,17 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     record(design_stitching_text(design_corrections, choices, clips, tile_ids, s.design_max_match_nm))
     took("stitch the clips", clip_work)
 
+    progress(0.8, "Joining the design outlines across the clips")
+    neighbours = tile_neighbours(centers, sizes)
+    with timed(timing, "join the outlines across the clips"):
+        joined = joined_outlines(placed_clips(clips, design_corrections, centers, sizes), neighbours,
+                                 s.group_radius_nm, FRAME_PX * pixel_nm)
+    for line in joined_text(joined, s.group_radius_nm):
+        record(line)
+    took("join the outlines across the clips")
+
     progress(0.8, "Placing every image's design on its contours")
-    neighbours, placement_work = tile_neighbours(centers, sizes), StepLog()
+    placement_work = StepLog()
     with timed(timing, "place every image's design"):
         placement = design_offsets(edges, clips, corrections, design_corrections, centers, sizes, neighbours,
                                    s.design_search_nm, s.design_tolerance_nm, pixel_nm, known,
@@ -891,6 +902,24 @@ def design_stitching_text(corrections: np.ndarray, choices: list, clips: list, t
         text += (f"\n!! {len(unplaced)} design clip(s) NOT STITCHED (too few edges shared with a placed neighbour's "
                  f"clip), so their images are not compared with the design: {named(unplaced)}")
     return text
+
+
+def joined_text(joined: JoinedOutlines, radius_nm: float) -> list[str]:
+    """How the clips' outlines were joined across the clips (contour_units.joined_outlines), in words: the stretches
+    and the outlines they make, the stretches cut by a clip's frame and how many go on in a neighbour's clip, how far
+    apart two clips draw the same edge; with !! the cut stretches that should go on in a neighbour's clip and do not."""
+    apart = np.abs(joined.apart)
+    same = (f"where two clips draw the same edge, the two lie {np.median(apart):.2f} nm apart (median), "
+            f"{np.percentile(apart, 95):.2f} nm for 1 in 20" if len(apart) else "no edge is drawn by two clips")
+    lines = [f"Design outlines across the clips: {joined.stretches} stretches of outline in {len(joined.clips.boxes)} "
+             f"clips -> {len(np.unique(joined.outline))} outlines of the stitched design. {joined.cut} stretches end "
+             f"at a clip's frame: {joined.going_on} go on in a neighbour's clip, "
+             f"{joined.cut - joined.going_on - joined.unjoined} end where no other clip reaches; {same}"]
+    if joined.unjoined:
+        lines.append(f"!! {joined.unjoined} stretches end inside a neighbour's field, yet its clip draws no such edge "
+                     f"within group_radius_nm {radius_nm:g} nm: those patterns stay cut there (clips that do not "
+                     f"agree; raise group_radius_nm?)")
+    return lines
 
 
 def design_placement_text(placed: DesignPlacement, tile_ids: list[str], neighbours: list[tuple[int, int]],

@@ -121,7 +121,9 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
 - **Patterns measured wherever the image frames fall** (pattern contours against the design). User, 2026-12-16,
   after a run with D207–D209: "it can only find a contour when a pattern lies 'fully' within a single image FOV. Any
   pattern that extends beyond a single image doesn't get a position value", so no registration data from the
-  core/peri patterns; asked for a robust method "for any type of contours", proposal first. **Code checked, so
+  core/peri patterns; asked for a robust method "for any type of contours", proposal first. **Being built since
+  2026-12-21** (user: "Review what needs to be done and implement what is needed so that I can test the pipeline
+  using real data on a remote PC"): step 1 built (D215, log only). **Code checked, so
   certain:** by rule, not by a failed detection. An outline its clip's frame cuts is never a point (D209,
   `outline_observations`); the part of it inside one image mostly has edges facing one way across the cut, so it is
   not measured both ways either (D208); an outline within two gates of the frame is measured from part of its edges;
