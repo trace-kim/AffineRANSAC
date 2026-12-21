@@ -151,6 +151,38 @@ def test_the_patterns_measured_are_calibrated_and_the_run_saved(tmp_path):
     assert opened.contour_clips == []  # inner contours from the images alone: no clip kept them
 
 
+def test_the_ransac_affine_takes_the_pieces_measured_one_way_too(tmp_path):
+    """D218: with the RANSAC affine the pieces are values along their way: some are inliers, each within τ along its
+    way, and each keeps its value; with the holes they tell every term. (In this folder the stitching places the
+    right images about 1.2 nm off the left ones in x, T3 1.0 nm in y too, measured, before any of D215 to D218, where
+    the truth is no offset: the affine follows the left images' many holes, and the bars, which the right images
+    measure, are outliers that keep their errors.)"""
+    from affine_ransac.release.analysis import RANSAC_AFFINE, ransac_text
+    records = write_folder(tmp_path)
+    result, text = run(tmp_path, records, replace(ON_DESIGN, calibration=RANSAC_AFFINE))
+    one = np.isfinite(result.across[:, 0])
+    m = result.moving
+    assert m.inliers[one].any() and m.inliers[~one].any()
+    assert np.isfinite(m.across_nm[one]).all() and np.isnan(m.across_nm[~one]).all()
+    assert (np.abs(m.across_nm[one & m.inliers]) < 0.5).all()
+    line = next(line for line in text.split("\n") if line.startswith("RANSAC affine ("))
+    assert "not measured" not in line and line.endswith(ransac_text(m, result.design_nm, result.across))
+
+
+def test_terms_the_values_measured_one_way_cannot_tell_are_reported_not_measured():
+    """D218: values along x alone tell Tx and Mx; Ty, My, rotation and orthogonality are words, not numbers."""
+    from affine_ransac.fitting.moving_window import MovingWindowResult
+    from affine_ransac.release.analysis import ransac_text
+    design = np.random.default_rng(1).uniform(-5000, 5000, (40, 2))
+    across = np.tile([1.0, 0.0], (40, 1))
+    m = MovingWindowResult(np.zeros((40, 2)), np.zeros(40, dtype=np.int64), np.zeros(1), np.eye(3)[None],
+                           np.zeros((1, 2)), np.array([40]), inliers=np.ones(40, bool), across_nm=np.zeros(40))
+    text = ransac_text(m, design, across)
+    for name in ("Ty", "My", "rotation", "orthogonality"):
+        assert f"{name} not measured" in text
+    assert re.search(r"Tx \+0\.000 nm", text) and re.search(r"Mx \+0\.000 ppm \(", text)
+
+
 def test_a_clip_that_draws_the_area_around_the_patterns_is_told_and_placed_alike(tmp_path):
     records = write_folder(tmp_path, reversed_tone=True)
     result, text = run(tmp_path, records)

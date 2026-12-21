@@ -1875,7 +1875,7 @@ class RegistrationView(QtWidgets.QWidget):
         calibration, about = f"{window}, {fitted}", ""
         if s.calibration == RANSAC_AFFINE:  # one affine for the run (D195): its inliers and terms are the run's
             calibration = "RANSAC affine, one for the whole run"
-            about = f" RANSAC affine: {ransac_text(r.moving, r.design_nm)}."
+            about = f" RANSAC affine: {ransac_text(r.moving, r.design_nm, r.across)}."
         self.summary.setText(f"{note}<b>{len(self.error_nm)} {self.features}</b> of {stripes}, {len(self.contact_rows[0])} rows, "
                              f"{len(self.contact_columns[0])} columns. Error = {measured} − design after the "
                              f"{calibration}: {summary}.{about}")

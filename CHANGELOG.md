@@ -170,6 +170,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   measured both ways; a piece's arrow points across its line. A piece of an oblique line is an arrow only. The
   summary counts both kinds; *Map data* leaves blank what is not measured. The RANSAC affine does not take the pieces
   yet: with it they have no error (the log says so) (D217). **Analysis 14**.
+- Pattern contours: **the RANSAC affine takes the pieces measured across only too**, one value each: a piece is an
+  inlier if its value across its line is within 0.5 nm (τ unchanged). A term its inliers cannot tell (pieces of
+  vertical lines alone say nothing of Ty, My, rotation or orthogonality) is written *not measured* in the log, the
+  Registration tab and the agent's review, never as a number (D218). **Analysis 15**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

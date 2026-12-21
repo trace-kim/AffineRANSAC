@@ -665,7 +665,7 @@ exists; the line edges of D153 and the contours of any pattern of D155 (edge poi
 found per image; the contours stitch the images (S5, *Stitching by contours*, D156) and each image's design is placed
 on them and every pattern measured there, a long one in pieces (S6, *Contours against the design*, D207, D216);
 those measured both ways go to S7–S8 as contacts do (D209), those measured across only as one value each, to the
-moving window (D217) and not yet to the RANSAC affine.
+moving window (D217) and the RANSAC affine (D218).
 
 ### S3 — Nominal placement
 Apply pixel → tile-local → nominal stage using the metadata and `R_stage` (§3). This is the
@@ -1451,8 +1451,8 @@ contact run gives the numbers of 13). Synthetic (`tests/test_release_contour_des
 patterns measured both ways and 102 pieces across only are the calibration's points; the pattern moved as a whole,
 so the calibration leaves under 0.3 nm rms on the patterns measured both ways and under 0.5 nm on the pieces' values
 (one bar's side lies 5 px inside one image's frame, where that image's contour lies 1.35 nm off its neighbour's: the
-pieces seen by both take half of it; measured on that folder, an effect of the synthetic image's edge; the patterns
-measured both ways alone left under 0.2 nm); saved and opened again with every image's offset and every unit's way;
+pieces seen by both take half of it; measured on that folder, its cause not looked into, and the same edge places the
+right images off in the stitching, D218; the patterns measured both ways alone left under 0.2 nm); saved and opened again with every image's offset and every unit's way;
 in the window, Stitching and Registration tabs and no Contact size tab.
 **Values measured one way (D217), built**: the units measured across only in the moving window. Each such unit gives
 one equation, along its `across` (`geometry.affine.fit_affine_across`: a two-way point two equations, a one-way point
@@ -1466,7 +1466,8 @@ then adds under a hundredth of itself), the other component NaN, never zero; an 
 Per stripe and per group, a contact's residual is the mean per component over the observations that have it, and so
 is its `across_nm`. A contact has an error if it has dx, dy or a value across (`moving_window.corrected`: the run's
 stop when no window holds 3 contacts, the count of those not corrected, the Registration tab). **The RANSAC affine
-does not take them yet** (step 4): fitted on the units measured both ways, the others get no error with it (logged).
+takes them too (D218)**: one value each, an inlier if within τ along its way (S7, *Values measured one way*); a term
+its inliers cannot tell is reported *not measured*, never a number.
 The **Registration tab** (`RegistrationView`, no control added): the dx map and its profiles show the contacts that
 measure x, the dy map those that measure y; the means per row and per column and the grid average are taken per
 component over the contacts that have it (`registration.row_means`, `band_means`, `grid_means` leave NaN out for
@@ -1495,7 +1496,15 @@ counts its `grid_cells`), the status bar counts the images while the design is p
 the run's last line gives each stage's time (contour extraction, stitching, design comparison, calibration) and names
 the slowest.
 
-Not yet built: the units measured across only in the RANSAC affine (step 4 of the brief), and the growth shown.
+**The RANSAC affine with values measured one way (D218), built** (S7). Synthetic
+(`tests/test_release_contour_design.py`): on the four-image folder the affine leaves the patterns measured both ways
+0.11 nm rms in x and 0.07 nm in y (its inliers 286 of 290) and finds Tx and Ty within 0.02 nm of the folder's shift;
+50 of the 102 pieces are inliers. The other 52, the bars' pieces, are where the folder's stitching places the right
+images 1.2 nm off the left ones in x (T3 1.0 nm in y too), measured against the truth (no offset), before any of
+D215–D218: the edge that links them lies 3–7 px inside the left images' border, where their contour of it lies
+1.35 nm off (D217); they keep their errors. Terms told: x-only values report Ty, My, rotation and orthogonality *not
+measured*.
+Not yet built: the growth shown (the brief's step 5, measurement by place, only if the user asks).
 
 **Realignment (D91, D93, D104, D105, rare case, off by default):** if the SEM alignment failed, every image shows
 the design some µm away from its own `.oas` (often more than one field of view), so no tile matches. With `realign`
@@ -1574,6 +1583,23 @@ Details are in §7.
   *fitting* `G` only. They must never be dropped from the transformed output or the report.
 
 RANSAC is used **only here** (SEM↔design), not in stitching (D8).
+
+**Values measured one way (D218, MaskReg, pattern contours):** `ransac_affine_steps(..., across=)`, `across` (N, 2)
+the one way each point is measured (NaN rows: both ways; None, or no such point: the search above, to the last bit).
+A one-way point gives one equation, along its way (`geometry.affine.across_rows`; S6 step 3). A sample is drawn one
+value at a time, none twice, until its equations tell as many terms as all the values' do (`geometry.affine.
+told_space`: their singular directions within `TOLD` = 10⁻² of the largest, the coordinates scaled; below that, values
+within 0.6° of one axis would tell the other axis's terms, as `AXIS_TOLERANCE`, or points within a hundredth of the
+field a magnification): three two-way values, six one-way ones, or a mix; a sample that tells too few after
+`MAX_SAMPLE` = 12 values is degenerate (counted as an iteration). Its model: `fit_affine_across` (least norm, so a
+term the values cannot tell stays the identity's). A one-way point is an inlier if its value along its way is under
+τ (`distances`; τ unchanged, 0.5 nm). `N` takes `s` as the mean size of the samples drawn so far, rounded up
+(degenerate ones included: errs towards more samples), recomputed every iteration. Refits by `fit_affine_across` on
+the inliers. The residuals: a two-way point its dx, dy; a one-way one its value along its way (`across_nm`), in dx or
+dy only along an axis (S6 step 3). **Terms not told:** `geometry.affine.told_terms` tells, from the inliers'
+equations, which of §8.2's terms they tell (its combination of the unknowns within `TOLD` of their told directions);
+the log, the Registration tab's summary (`ransac_text`) and the agent's review (None) give the others as *not
+measured*, never a number (x-only values: Tx and Mx told; Ty, My, rotation and orthogonality not).
 
 ### S8 — Registration error and reporting
 **Final registration error (v1, D34, D35):** `RansacResult.residuals`, i.e. G(SEM) − design for
@@ -2527,7 +2553,8 @@ Module: `fitting/ransac.py`. It is used by S7 only. Keep it generic over the mod
 | `refine_iters` | Inlier-refit loops after the best model | 3 |
 
 - **Adaptive iterations:** `N = log(1 − p) / log(1 − w^s)`, where `w` is the current best
-  inlier ratio and `s = 3` is the sample size. Update `N` whenever a better model is found.
+  inlier ratio and `s = 3` is the sample size (with values measured one way, D218, the mean sample size so far,
+  recomputed every iteration). Update `N` whenever a better model is found.
   *Derivation* (Fischler & Bolles 1981; Hartley & Zisserman, *Multiple View Geometry*, 2nd ed.,
   §4.7.1): a random sample is all inliers with probability `w^s`; `N` samples all fail with
   probability `(1 − w^s)^N`; requiring this to be `≤ 1 − p` gives `N ≥ log(1 − p) / log(1 − w^s)`.

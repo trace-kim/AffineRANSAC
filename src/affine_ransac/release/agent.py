@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from affine_ransac.analysis import RANSAC_AFFINE, Settings
-from affine_ransac.geometry.affine import decompose
+from affine_ransac.geometry.affine import TERMS, decompose, told_terms
 from affine_ransac.registration import error_summary
 from affine_ransac.release.analysis import (DEFAULTS, PARAMETERS, RANSAC_THRESHOLD_NM, AnalysisFailed, ReleaseResult,
                                            analyse_folder)
@@ -106,9 +106,12 @@ def review(r: ReleaseResult, saved: str = "") -> dict:
         errors = {name: round(value, 3) + 0.0 for name, value in stats.items()}
         if r.settings.calibration == RANSAC_AFFINE:  # one affine for the whole run (D195): every contact's error
             found["registration_error_after_ransac_affine_nm"] = errors
+            told = dict.fromkeys(TERMS, True)  # pattern contours (D218): a term the values cannot tell is None
+            if len(r.across) and np.isfinite(r.across[:, 0]).any():
+                told = told_terms(r.design_nm[r.moving.inliers] - r.moving.references[0], r.across[r.moving.inliers])
             found["ransac_affine"] = {"inliers": int(r.moving.inliers.sum()), "contacts": len(r.moving.inliers),
                                       "threshold_nm": RANSAC_THRESHOLD_NM,
-                                      **{name: round(float(value), 4) + 0.0
+                                      **{name: round(float(value), 4) + 0.0 if told[name] else None
                                          for name, value in decompose(r.moving.models[0]).items()}}
         else:
             found["registration_error_after_moving_window_nm"] = errors

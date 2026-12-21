@@ -68,9 +68,10 @@ from affine_ransac.contour_units import (MIN_OUTLINE_PAIRS, PIECE, TOGETHER, WHO
                                          design_units, joined_outlines, measured_units, unit_observations)
 from affine_ransac.contour_memory import bounded_results, contour_workers
 from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, corrected, moving_window_affine,
-                                                 moving_window_per_group, moving_window_per_stripe)
+                                                 moving_window_per_group, moving_window_per_stripe, one_way,
+                                                 one_way_residuals)
 from affine_ransac.fitting.ransac import ransac_affine_steps, ransac_result
-from affine_ransac.geometry.affine import report_terms
+from affine_ransac.geometry.affine import TERMS, report_terms, told_terms
 from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.intrafield import IntrafieldMap, correct_points
@@ -95,7 +96,7 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 14  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 15  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
@@ -104,7 +105,8 @@ ANALYSIS = 14  # 4: edge refinement at the mid-level (D122); 5: refinement none 
               # side by side, a window of fewer than 3 contacts skipped (D192); 12: the stitching by contours
               # sums its searches in whole numbers, the same on the CPU and on any GPU (D214); 13: pattern contours
               # measured once from every image that sees them, a long pattern in pieces, the clips' outlines joined
-              # (D216); 14: and the pieces measured one way only calibrated too, as one value each (D217)
+              # (D216); 14: and the pieces measured one way only calibrated too, as one value each (D217); 15: by
+              # the RANSAC affine too (D218)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -1287,21 +1289,18 @@ def ransac_calibration(sem_nm: np.ndarray, design_nm: np.ndarray, log,
     window take it, with the inlier mask. progress at the first search step, then at most every RANSAC_REPORT_S: there
     MaskReg's Cancel stops the search. The inliers are logged plainly: on contacts that are only stitched few may lie
     within τ, which is not an error, and τ is not to be changed (hence not ransac_affine, whose warning says it may be
-    too tight). Pattern contours (D217): the contacts measured one way only (across) are not taken yet; they are left
-    out and get no error with it (logged)."""
-    one = np.zeros(len(sem_nm), bool) if across is None or not len(across) else np.isfinite(across[:, 0])
-    if one.any():
-        log(f"RANSAC affine: the {one.sum()} patterns measured across only are left out of it (not built yet): they "
-            f"get no error with it")
-    steps = ransac_affine_steps(sem_nm[~one], design_nm[~one], RANSAC_THRESHOLD_NM, seed=RANSAC_SEED)
-    found = ransac_result(reported_steps(steps, progress), sem_nm[~one], design_nm[~one])
-    residuals, inliers = np.full((len(sem_nm), 2), np.nan), np.zeros(len(sem_nm), bool)
-    residuals[~one], inliers[~one] = found.residuals, found.inliers
-    fitted = int(inliers.sum())
-    moving = MovingWindowResult(residuals, np.zeros(len(sem_nm), dtype=np.int64), found.reference[1:],
-                                found.model[None], found.reference[None], np.array([fitted]), inliers=inliers)
+    too tight). Pattern contours (D218): a contact measured one way only (across) is one value along that way, an
+    inlier if within τ along it, and its residual that value (moving_window.one_way_residuals)."""
+    across = one_way(across if across is not None and len(across) else None)
+    steps = ransac_affine_steps(sem_nm, design_nm, RANSAC_THRESHOLD_NM, seed=RANSAC_SEED, across=across)
+    found = ransac_result(reported_steps(steps, progress), sem_nm, design_nm)
+    residuals, across_nm = (found.residuals, np.zeros(0)) if across is None else \
+        one_way_residuals(found.residuals, across)
+    n, fitted = len(found.inliers), int(found.inliers.sum())
+    moving = MovingWindowResult(residuals, np.zeros(n, dtype=np.int64), found.reference[1:], found.model[None],
+                                found.reference[None], np.array([fitted]), inliers=found.inliers, across_nm=across_nm)
     log(f"RANSAC affine ({found.iterations} sample{'s' if found.iterations != 1 else ''} drawn): "
-        f"{ransac_text(moving, design_nm)}")
+        f"{ransac_text(moving, design_nm, across)}")
     return moving
 
 
@@ -1317,15 +1316,21 @@ def reported_steps(steps, progress):
         yield step
 
 
-def ransac_text(m: MovingWindowResult, design_nm: np.ndarray) -> str:
-    """A RANSAC affine (ransac_calibration) in words: its inliers among the contacts it was fitted on (those with an
-    error) and its terms as SPEC §8.2 reports them (geometry.affine.report_terms: translation in nm, magnification in
-    ppm, rotation and orthogonality in degrees; each but the translations with how far it alone moves the furthest
-    contact)."""
+def ransac_text(m: MovingWindowResult, design_nm: np.ndarray, across: np.ndarray | None = None) -> str:
+    """A RANSAC affine (ransac_calibration) in words: its inliers among the contacts and its terms as SPEC §8.2 reports
+    them (geometry.affine.report_terms: translation in nm, magnification in ppm, rotation and orthogonality in degrees;
+    each but the translations with how far it alone moves the furthest contact). across: the one way each contact is
+    measured (pattern contours, D218): a term its inliers' values cannot tell is "not measured", never a number."""
     n, fitted = int(corrected(m).sum()), int(m.inliers.sum())
+    told = dict.fromkeys(TERMS, True)
+    if across is not None and len(across) and np.isfinite(across[:, 0]).any():
+        told = told_terms(design_nm[m.inliers] - m.references[0], across[m.inliers])
     terms = []
-    for label, value, edge in report_terms(m.models[0], design_nm - m.references[0]):
+    for (label, value, edge), key in zip(report_terms(m.models[0], design_nm - m.references[0]), TERMS):
         name, unit = label[:-1].split(" (")  # "Mx (ppm)" -> "Mx", "ppm"
+        if not told[key]:
+            terms.append(f"{name} not measured")
+            continue
         text = f"{name} {value:+.6f}°" if unit == "°" else f"{name} {value:+.3f} {unit}"
         terms.append(text if name in ("Tx", "Ty") else f"{text} ({edge:.3f} nm at the furthest contact)")
     text = f"{fitted} of {n} contacts within {RANSAC_THRESHOLD_NM:g} nm of it (inliers, {fitted / n:.1%}), fitted on them"
