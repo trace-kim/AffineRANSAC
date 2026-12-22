@@ -63,6 +63,32 @@ def test_an_images_offset_from_its_clip_and_which_way_the_clip_draws():
     assert tone == -1 and np.allclose(fit.offset, (3.3, -2.1), atol=0.1)
 
 
+def offset_of_equal_holes(hole, pitch, off, gate):
+    """best_offset of an image whose equal holes (hole(x, y): the outline of one), pitch apart both ways, lie `off`
+    from the design's."""
+    places = np.arange(-6, 7) * pitch
+    clip = design_edges([[hole(x, y)] for x in places for y in places], FOV, PIXEL)
+    sem = sem_points([[hole(x, y) + off] for x in places for y in places], np.zeros(2), np.zeros(2), bias=0.0)
+    return best_offset(clip.points, sem, FOV, 60.0, PIXEL, gate).offset
+
+
+def test_of_equal_copies_of_a_repeating_pattern_the_nearest_is_taken_though_it_lies_between_two_pixels():
+    """D221: the pixel grid puts one copy's edges up to half a pixel off and another's on a pixel."""
+    rng = np.random.default_rng(3)
+    for _ in range(12):
+        pitch, off = rng.uniform(40, 60), rng.uniform(-18, 18, 2)
+        assert np.allclose(offset_of_equal_holes(circle, pitch, off, gate=10.0), off, atol=0.1)
+
+
+def test_edges_landing_where_the_clip_ends_do_not_choose_the_offset():
+    """D221: by the clip's border an edge's partner is cut off. With a wide gate a few such edges outweigh all others:
+    an offset 3 nm beyond a copy, where they land outside the clip, would look better than every copy."""
+    def square(x, y, half=11.625):
+        return np.array([[x - half, y - half], [x + half, y - half], [x + half, y + half], [x - half, y + half]])
+
+    assert np.allclose(offset_of_equal_holes(square, 46.5, np.array([17.0, -16.0]), gate=20.0), (17, -16), atol=0.1)
+
+
 def test_equal_lines_and_spaces_do_not_tell_which_way_the_clip_draws():
     """Lines as wide as the spaces: the clip's edges facing either way fit as well (half a pitch apart)."""
     bars = [[np.array([[x, -250.0], [x + 20, -250.0], [x + 20, 250.0], [x, 250.0]])] for x in np.arange(-260, 260, 40)]

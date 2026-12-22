@@ -98,7 +98,7 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 17  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 18  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
@@ -109,7 +109,8 @@ ANALYSIS = 17  # 4: edge refinement at the mid-level (D122); 5: refinement none 
               # measured once from every image that sees them, a long pattern in pieces, the clips' outlines joined
               # (D216); 14: and the pieces measured one way only calibrated too, as one value each (D217); 15: by
               # the RANSAC affine too (D218); 16: the images stitched by their contours all at once (D220); 17: and the
-              # design clips by their outlines (D220)
+              # design clips by their outlines (D220); 18: one image after the other, and an image on its design clip, no
+              # longer lose the right place to the pixel grid (D221)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:

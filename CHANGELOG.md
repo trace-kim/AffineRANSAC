@@ -185,6 +185,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   `contour_stitching`) goes back to *one image after the other*, the stitching as before; `coarse_search_px` works with
   that one only (D220). **Analysis 16**. The design clips are stitched the same way, by the same choice.
   **Analysis 17**.
+- Pattern contours, a fault corrected: on a repeating pattern an image could be placed a whole repeat off although the
+  right place fits as well, because the first comparison, at whole pixels, dropped the right one. It concerned *one image
+  after the other* (every run before Analysis 16) and the place of an image on its design clip, where another repeat
+  gives the same errors as long as the repeats are alike (D221). **Analysis 18**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

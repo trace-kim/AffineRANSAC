@@ -267,17 +267,19 @@ def near_passing(passing: np.ndarray, factor: int, reach: int) -> np.ndarray:
 
 
 def coarse_fit(total: np.ndarray, count: np.ndarray, bin_nm: float, step_nm: float,
-               within: np.ndarray | None = None, allowance: float = 0.0) -> np.ndarray:
+               within: np.ndarray | None = None) -> np.ndarray:
     """Of the shifts of mismatch() (total, count summed over the placed neighbours), those whose edges fit as well as
     the best one's on the search grid: a bool array of their shape.
 
     A shift is tried if it keeps MIN_POINTS edge points and MIN_SHARE of the most any shift keeps. It fits as well
     as the best if their mean squared distances differ by less than three times the spread of that difference
-    (as_good; n: its edge points counted as independent, one per SHARED_NOISE_PX pixels of edge; the rounding to
-    bins, bin²/12, added to both). The grid is a pixel wide, so this test is blind to what is smaller: it only
-    picks the shifts that exact_fit then compares.
+    (as_good; n: its edge points counted as independent, one per SHARED_NOISE_PX pixels of edge; the rounding of the
+    points to bins, bin²/12, added to both). The grid rounds a shift too, by up to half a bin each way, which adds up to
+    bin²/2 to its mean square and differs from one copy of a repeating pattern to the next: that much is allowed, so
+    that no copy is left out for its rounding. So this test is blind to what is smaller than a bin: it only picks the
+    shifts that exact_fit then compares.
     within: the only shifts whose total was computed (mismatch_at); the others are not tried. The most any shift
-    keeps is still taken over the whole count. allowance: as_good's, nm²."""
+    keeps is still taken over the whole count."""
     valid = count >= max(MIN_POINTS, MIN_SHARE * count.max())
     if within is not None:
         valid &= within
@@ -285,13 +287,13 @@ def coarse_fit(total: np.ndarray, count: np.ndarray, bin_nm: float, step_nm: flo
         return valid
     mean = np.where(valid, total / np.maximum(count, 1), np.inf) + bin_nm ** 2 / 12
     independent = np.maximum(count * step_nm / (SHARED_NOISE_PX * bin_nm), 1)
-    return valid & as_good(mean, independent, allowance)
+    return valid & as_good(mean, independent, bin_nm ** 2 / 2)
 
 
 def as_good(mean_squared: np.ndarray, n: np.ndarray, allowance: float = 0.0) -> np.ndarray:
     """Which fits are as good as the best one, up to their noise: the log of the ratio of their mean squared
     distances within three times its spread (2 / n for each, n its independent points). allowance (nm²): taken off
-    each fit's mean square before it is compared with the best's (what a coarse grid's rounding of the shift may add)."""
+    each fit's mean square before it is compared with the best's (what a grid's rounding of the shift may add)."""
     best = np.unravel_index(np.argmin(mean_squared), mean_squared.shape)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.log((mean_squared - allowance) / mean_squared[best])
@@ -554,9 +556,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
 
     def near_best(k, placed) -> np.ndarray:
         """The coarse level: the shifts of the pixel grid near those that fit as well as the best on the coarse grid
-        (its surfaces kept until k is placed). The coarse grid rounds every position by up to half a bin each way,
-        which adds up to bin²/2 to its mean square and differs from one copy of a repeating pattern to the next:
-        that much is allowed, so that no copy the pixel grid would pass is left out for its rounding."""
+        (its surfaces kept until k is placed)."""
         total, count = 0.0, 0.0
         for o in placed:
             if (k, o) not in coarse_surfaces:
@@ -566,8 +566,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
                 if log is not None:
                     log.count("coarse_grid_cells", work.counts.get("grid_cells", 0))
             total, count = total + coarse_surfaces[k, o][0], count + coarse_surfaces[k, o][1]
-        passing = coarse_fit(total, count, coarse_bin, edges[k].step_nm, allowance=coarse_bin ** 2 / 2)
-        return near_passing(passing, coarse_px, reach)
+        return near_passing(coarse_fit(total, count, coarse_bin, edges[k].step_nm), coarse_px, reach)
 
     def searched(k, placed):
         """The placed neighbours' (total, count) summed, and the shifts the total was computed at (None: all)."""

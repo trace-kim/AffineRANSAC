@@ -1,10 +1,10 @@
 # Stitching by contours all at once, in islands: the proposal, and the brief for the session that builds it
 
-**Status:** proposed to the user on 2026-12-22 and approved the same day ("Yes, that's what I meant. Go ahead with all of
-it as you listed."); being built, D220. What the code does is in `docs/SPEC.md` (S5, *All at once, in islands*), not
-here. A throwaway prototype (scratch, not in the repo) gave the numbers below, all on synthetic mosaics with a known
-truth on the development PC: they show that the method does what is intended, not how the real images behave or how
-long they take.
+**Status:** proposed to the user on 2026-12-22, approved the same day ("Yes, that's what I meant. Go ahead with all of it
+as you listed.") and built the same day, all five steps (D220, D221); not yet run on the real data. What the code does is
+in `docs/SPEC.md` (S5, *All at once, in islands*), not here. All numbers below are of synthetic mosaics with a known
+truth on the development PC, some with a throwaway prototype (scratch, not in the repo), some with the code as built, as
+each part says: they show that the method does what is intended, not how the real images behave or how long they take.
 
 ## The user's request (2026-12-22)
 
@@ -123,24 +123,26 @@ Each of these after a failure on made-up mosaics; none depends on a kind of patt
 ## Checked: is every image where it belongs?
 
 **With the code as built** (step 2), the kinds of mosaics of the table below at seeds never used before (from 30001),
-both ways on the same mosaics; one by one is today's placement, before step 5 corrects it:
+both ways on the same mosaics; one by one as it was before and as step 5 corrected it:
 
-| Mosaics | images | all at once: wrong | not named | one by one: wrong |
-|---|---|---|---|---|
-| 8 squares of 4, hole array, stage ±45 nm, holes 0.3 nm off their places | 32 | 0 | 0 | 0 |
-| 4 of 25, the same | 100 | 0 | 0 | 2 |
-| 6 of 16, the same, one image 3 nm too wide | 96 | 0 | 0 | 0 |
-| 6 of 16, the same, one image showing something else | 96 | 0 | 0 | 13 |
-| 6 of 25, the same, stage ±20 nm and a drift that adds up | 150 | 0 | 0 | 38 |
-| 6 of 25, the same, stage ±45 nm, every image distorted by 1 nm | 150 | 4 | 0 | 100 |
-| 12 of 16, holes all alike, stage ±20 nm, distorted | 192 | 0 | 0 | 109 |
-| 6 of 16, holes 1 nm off, stage ±45 nm, distorted | 96 | 0 | 0 | 11 |
-| 6 of 16, holes all alike, stage ±20 nm | 96 | 0 | 0 | 35 |
-| 4 of 16, random round shapes, stage ±70 nm | 64 | 0 | 0 | 0 |
-| 3 of 16, random round shapes, one image 3 nm too wide | 48 | 0 | 0 | 0 |
-| 3 of 16, random round shapes, distorted | 48 | 0 | 0 | 0 |
-| 4 of 16, rough straight lines (judged across them) | 64 | 0 | 0 | 0 |
-| **together** | **1232** | **4** | **0** | **308** |
+| Mosaics | images | all at once: wrong | not named | one by one, corrected: wrong | one by one, before |
+|---|---|---|---|---|---|
+| 8 squares of 4, hole array, stage ±45 nm, holes 0.3 nm off their places | 32 | 0 | 0 | 0 | 0 |
+| 4 of 25, the same | 100 | 0 | 0 | 0 | 2 |
+| 6 of 16, the same, one image 3 nm too wide | 96 | 0 | 0 | 0 | 0 |
+| 6 of 16, the same, one image showing something else | 96 | 0 | 0 | 8 | 13 |
+| 6 of 25, the same, stage ±20 nm and a drift that adds up | 150 | 0 | 0 | 27 | 38 |
+| 6 of 25, the same, stage ±45 nm, every image distorted by 1 nm | 150 | 4 | 0 | 61 | 100 |
+| 12 of 16, holes all alike, stage ±20 nm, distorted | 192 | 0 | 0 | 35 | 109 |
+| 6 of 16, holes 1 nm off, stage ±45 nm, distorted | 96 | 0 | 0 | 4 | 11 |
+| 6 of 16, holes all alike, stage ±20 nm | 96 | 0 | 0 | 0 | 35 |
+| 4 of 16, random round shapes, stage ±70 nm | 64 | 0 | 0 | 0 | 0 |
+| 3 of 16, random round shapes, one image 3 nm too wide | 48 | 0 | 0 | 0 | 0 |
+| 3 of 16, random round shapes, distorted | 48 | 0 | 0 | 0 | 0 |
+| 4 of 16, rough straight lines (judged across them) | 64 | 0 | 0 | 0 | 0 |
+| **together** | **1232** | **4** | **0** | **135** | **308** |
+
+One by one names none of its wrong images; of the 135, 119 are said to have several positions.
 
 All at once alone, seeds from 1001, 7001 and 12001: 4 of 3,555 images wrong, all 4 named; the price is that right images
 are named too, 251 of the 450 in the distorted mosaics with ±45 nm and 25 of the other 3,105. Holes all alike with a stage
@@ -210,7 +212,7 @@ for all images at once on the GPU as in step 6: a next step, not part of this on
 - Repeats closer than about 12 px (18 nm at 1.5 nm a pixel) are not kept apart reliably: positions within 6 px count as
   one, and each overlap has 6 px of freedom of its own. Worked out, not tried.
 
-## To build, one commit each
+## The steps, one commit each (all built)
 
 1. Steps 1 to 3, on the GPU in batches sized to its free memory, and on the CPU's threads without one.
    **The same placement on the CPU and on any number of GPUs, bit for bit, as D214 promises** (*Placement fingerprint*):
@@ -227,15 +229,33 @@ for all images at once on the GPU as in step 6: a next step, not part of this on
 To check on the real data then: the same folder both ways, *Overlaps after the stitching* and the images named as doubtful
 in both, and the stitching seconds.
 
-## Found on the way: the one-by-one placement can drop the right repeat
+## Found on the way: the one-by-one placement could drop the right repeat (corrected, D221)
 
-Certain from the code: every shift is first tried at whole pixels, and only those within three spreads of the best are
-compared exactly. A repeat that lies between two pixels looks worse there by up to half a pixel, which that first test does
-not allow for (`contour_stitching.py`, `coarse_fit` in `choice`; the same in `contour_design.best_offset`; the coarse
-level of D213 does allow for it). So the right repeat can be gone before the exact comparison, and the log then need not
-say that several positions fit. Seen on synthetic arrays of identical holes, the stage good to 20 nm at a pitch of
-120 nm: 78 of 192 images a whole pitch off; with `bin² / 2` allowed for, 1 of 192. Where the holes differ it changed
-little. Not known whether it happens on the real images.
+Certain from the code: every shift was first tried at whole pixels, and only those within three spreads of the best were
+compared exactly. A repeat that lies between two pixels looks worse there by up to half a pixel, which that first test did
+not allow for (`contour_stitching.coarse_fit`, used by the placement and by `contour_design.best_offset`; the coarse level
+of D213 did allow for it). So the right repeat could be gone before the exact comparison, and the log then need not say
+that several positions fit. Not known whether it happened on the real images. Synthetic: the table above, last two
+columns. What is left there is what placing one image after the other does.
+
+**An image on its design had a second cause.** By the clip's border the partners of the image's edges are cut off (the
+clip's frame), and the first test compared those edges too. With a gate of the design tolerance instead of 3 px a few of
+them outweigh all others, and an offset some nm beyond a repeat, which moves them out of the clip, looked better than every
+repeat. They are not compared there now, as the exact comparison never did. Equal holes 40 to 90 nm apart, off by less
+than half their distance:
+
+| design tolerance | images | wrong before | the half pixel alone | both |
+|---|---|---|---|---|
+| 10 nm (the default), field 960 px | 90 | 24 | 0 | 0 |
+| 20 nm, field 960 px | 90 | 29 | 15 | 0 |
+| 20 nm, field 480 px | 120 | 51 | 17 | 0 |
+
+Between two images leaving that strip out changed nothing, so it is as it was there.
+
+**The time** of the placement one after the other, 16 images without a GPU, before and now: hole arrays and shapes 3.16 and
+3.24 s, 2.93 and 2.90 s, rough lines 1.21 and 1.32 s; exactly straight lines of two widths 1.8 to 1.9 and 2.0 to 2.1 s,
+equal lines and spaces 2.5 to 2.7 and 3.5 to 3.9 s, as twice as many shifts are compared exactly (and an image that was
+90 nm off, one pitch, is right now).
 
 ## What was found on 2026-12-17 (the question whether to go back to all at once)
 

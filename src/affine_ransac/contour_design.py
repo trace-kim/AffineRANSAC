@@ -180,15 +180,18 @@ def best_offset(design: EdgePoints, sem: EdgePoints, fov_nm, search_nm: float, b
     place: the search of the stitching by contours for one neighbour (contour_stitching.placed_by_contours), with the
     gate gate_nm. Every offset on the pixel grid up to search_nm each way (mismatch, coarse_fit), those that fit as well
     as the best compared exactly (exact_fits, as_good), the smallest of them made exact (lined_up_grown). None if no
-    offset compares enough edge points. log optionally records the time of each part and the work: searches, offsets
-    on the grid, candidate offsets compared exactly, grid cells (mismatch)."""
-    box = tile_box((0.0, 0.0), fov_nm)
+    offset compares enough edge points. An edge landing within two gates of the clip's border is not compared on the
+    grid either (as in exact_fits): its partner may be cut off there, and with this wide a gate a few such edges
+    outweigh all others, so that an offset that moves them out of the clip would look better than the right one.
+    log optionally records the time of each part and the work: searches, offsets on the grid, candidate offsets
+    compared exactly, grid cells (mismatch)."""
+    box, compared = tile_box((0.0, 0.0), fov_nm), tile_box((0.0, 0.0), np.asarray(fov_nm) - 4 * gate_nm)
     reach = int(np.ceil(search_nm / bin_nm))
     if log is not None:
         for name, value in (("searches", 1), ("search_shifts", (2 * reach + 1) ** 2)):
             log.counts[name] = log.counts.get(name, 0) + value
     with timed(log, "image on its own clip: grid search"):
-        total, count = mismatch(design, box, sem, box, reach, bin_nm, log=log, gate_px=gate_nm / bin_nm)
+        total, count = mismatch(design, compared, sem, box, reach, bin_nm, log=log, gate_px=gate_nm / bin_nm)
         coarse = coarse_fit(total, count, bin_nm, sem.step_nm)
     if not coarse.any():
         return None

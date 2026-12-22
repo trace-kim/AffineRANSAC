@@ -1090,7 +1090,10 @@ most edge points in its overlaps stays, then one image at a time against all its
 2. `coarse_fit`: the shifts that fit as well as the best one on that grid (tried: at least `MIN_POINTS` 40 points and
    `MIN_SHARE` 0.25 of the most any shift compares; as good: the log of the ratio of the mean squares within three
    spreads, 2/n each, n one point per `SHARED_NOISE_PX` 4 px of edge, as neighbouring points share the edge blur's
-   noise; the rounding to bins, bin²/12, added). The grid is blind to what is smaller than a pixel, so:
+   noise; the points' rounding to bins, bin²/12, added). The grid rounds a shift too, by up to half a bin each way,
+   which adds up to bin²/2 to its mean square and differs from one repeat of a pattern to the next: that much is taken
+   off before a shift is compared with the best one (`as_good`'s `allowance`), so that no repeat is left out for its
+   rounding (D221). The grid is blind to what is smaller than a pixel, so:
 3. `exact_fits` compares those shifts without the grid, in bounded batches (`exact_fit` is the scalar reference):
    edge points that do not share noise (`thinned`: one per 4 px,
    at most 600), paired with the neighbours' points by position and facing (within the gate and about 30°), their
@@ -1174,10 +1177,8 @@ so where it is set). With f = `coarse_search_px` > 1, each choice searches the w
 above:
 1. *Coarse* (`near_best`): per placed neighbour, `mismatch` with the bin f · pixel and the reach
    ⌈`max_match_nm` / (f · pixel)⌉, the gate `GATE_PX` coarse bins, kept per (image, neighbour) as the pixel
-   surfaces are and dropped when the image is placed. Summed over the neighbours, `coarse_fit` at the coarse bin,
-   each shift's mean square lowered by bin²/2 before it is compared with the best's (`as_good`'s `allowance`): the
-   most the coarse grid's rounding of a shift, half a bin each way, adds across an edge. Each copy of a repeating
-   pattern is rounded differently there; without the allowance a copy the pixel grid passes could be left out.
+   surfaces are and dropped when the image is placed. Summed over the neighbours, `coarse_fit` at the coarse bin (its
+   allowance for the rounding of a shift is that of the coarse bin).
 2. *Candidates* (`near_passing`): the pixel shifts whose nearest coarse shift passes or lies beside one that does
    (its 8 neighbours), within the window.
 3. *Fine:* on `mismatch`'s own grid (`search_grid` at the full reach: the same origin, so the same cells), the count
@@ -1419,10 +1420,12 @@ edge), and **a clip may draw the area around the patterns**, its edges then faci
 2. **Which way the clips draw** (`clip_tone`), told once per run on the image with the most edge points: its contours
    against its clip at the nominal placement (`best_offset`: the search of the stitching by contours for one
    neighbour, `mismatch` with the gate as its cap, `coarse_fit`, `exact_fits`, `as_good`, the smallest offset that fits
-   as well, up to `design_search_nm`), with the clip's edges facing either way. The way that pairs clearly more edge
-   points is taken (the wrong way pairs at most one side of a shape): the difference above three times its spread,
-   counting one point per `SHARED_NOISE_PX` pixels of edge. Not told (equal lines and spaces look alike either way, or
-   neither fits): taken as drawing the patterns, logged with `!!`. Every clip is then taken to draw that way.
+   as well, up to `design_search_nm`; edges landing within two gates of the clip's border are not compared on the grid
+   either, D221: their partners may be cut off there, and with this wide a gate a few of them outweigh all others),
+   with the clip's edges facing either way. The way that pairs clearly more edge points is taken (the wrong way pairs
+   at most one side of a shape): the difference above three times its spread, counting one point per
+   `SHARED_NOISE_PX` pixels of edge. Not told (equal lines and spaces look alike either way, or neither fits): taken as
+   drawing the patterns, logged with `!!`. Every clip is then taken to draw that way.
 3. **The clips stitched** by their outlines, as the images are by their contours and the way `contour_stitching` says
    (`stitched_clips`, up to `design_max_match_nm`; S5, D220): the files do not quite agree in their overlaps (D30). A
    clip not placed: its image is not compared (`!!`). All at once, a clip is named as not sure (`!!`) only where another

@@ -404,6 +404,22 @@ def test_coarse_to_fine_on_a_repeating_pattern_takes_the_same_copy(monkeypatch, 
     assert (coarse[2].counts.get("grid_cells", 0) > 0) == (searches > 0)
 
 
+def test_a_copy_between_two_pixels_is_compared_exactly_and_taken_where_it_is_the_nearest():
+    """Equal holes 61 nm apart on pixels of 2 nm: every other copy lies half a pixel off the search grid, where rounding
+    the shift adds to its misfit. It is compared exactly all the same (D221; before, an image went to the next copy)."""
+    rng = np.random.default_rng(95)
+    errors = rng.uniform(-12, 12, (9, 2))
+    edges, centers, fovs = wide_mosaic(holes(rng, 61.0, 0.0), errors, rng, 3, noise=0.2)
+    total, count = mismatch(edges[0], tile_box(centers[0], fovs[0]), edges[1], tile_box(centers[1], fovs[1]),
+                            int(WINDOW / PIXEL), PIXEL)
+    kept = grid_shifts(coarse_fit(total, count, PIXEL, edges[1].step_nm), PIXEL) - (errors[1] - errors[0])
+    copies = np.stack(np.meshgrid(*[np.arange(-1, 2) * 61.0] * 2), axis=-1).reshape(-1, 2)
+    assert np.abs(kept[None] - copies[:, None]).max(axis=2).min(axis=1).max() <= PIXEL / 2 + 0.1
+    for coarse_px in (1, 4):
+        corrections, choices = placed_by_contours(edges, centers, fovs, WINDOW, PIXEL, coarse_px=coarse_px)
+        assert np.ptp(corrections - errors, axis=0).max() < 0.3 and all(c.positions > 1 for c in choices)
+
+
 def test_coarse_to_fine_places_straight_lines_across_them_as_the_full_search():
     rng = np.random.default_rng(94)
     errors = rng.uniform(-20, 20, (3, 2))
