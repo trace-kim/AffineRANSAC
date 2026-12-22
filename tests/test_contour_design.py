@@ -3,6 +3,7 @@ about the real images."""
 
 import numpy as np
 
+from affine_ransac import contour_design
 from affine_ransac.contour_design import best_offset, clip_tone, design_edges, design_offsets
 from affine_ransac.contour_stitching import EdgePoints
 from affine_ransac.pipeline import tile_neighbours
@@ -97,17 +98,26 @@ def test_equal_lines_and_spaces_do_not_tell_which_way_the_clip_draws():
     assert tone == 0 and fit.directions == 1 and abs(fit.offset[0]) < 0.1  # across the lines only
 
 
-def test_every_image_follows_its_neighbours_onto_one_copy_of_a_repeating_pattern():
+def test_every_image_follows_its_neighbours_onto_one_copy_of_a_repeating_pattern(monkeypatch):
     """Three images in a row on a lattice that repeats: the first image's stage error is above half a pitch, so on its
-    own it lies a pitch off; the others follow it (the same offset), whatever their own stage errors."""
+    own it lies a pitch off; the others follow it (the same offset), whatever their own stage errors. The same numbers
+    whether an image is lined up with the design near it, with all of it from the start (a reach without end), or with
+    all of it because it moved out of its reach (none)."""
     centres = np.array([[0.0, 0.0], [300.0, 0.0], [600.0, 0.0]])
     errors = np.array([[25.0, 0.0], [5.0, 3.0], [-12.0, 1.0]])   # where each image really is, from its stage position
     shapes = lattice(-200, 801, -200, 201)
     sem = [sem_points(shapes, c + e, c, seed=k) for k, (c, e) in enumerate(zip(centres, errors))]
     clips = [design_edges([[ring - c for ring in rings] for rings in shapes], FOV, PIXEL) for c in centres]
     sem_corrections = errors - errors[0]  # the stitching: the first image stays
-    placed = design_offsets(sem, clips, sem_corrections, np.zeros((3, 2)), centres, np.tile(FOV, (3, 1)),
-                            tile_neighbours(centres, np.tile(FOV, (3, 1))), 30.0, 10.0, PIXEL)
+    fovs = np.tile(FOV, (3, 1))
+    given = (sem, clips, sem_corrections, np.zeros((3, 2)), centres, fovs, tile_neighbours(centres, fovs), 30.0, 10.0,
+             PIXEL)
+    placed = design_offsets(*given)
+    for reach in (np.inf, 0.0):
+        monkeypatch.setattr(contour_design, "REACH_GATES", reach)
+        again = design_offsets(*given)
+        assert all(np.array_equal(getattr(again, name), getattr(placed, name)) for name in
+                   ("offsets", "pairs", "compared", "paired", "rms_nm", "directions", "own"))
     assert placed.skipped == {}
     # one copy for all (-25 nm from the design: the copy at +15 nm); within 0.2 nm, as the offset is a shift alone:
     # the edges' bias on the holes cut by each image's border moves it a little (it only chooses the pairs)

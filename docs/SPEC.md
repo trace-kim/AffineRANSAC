@@ -1444,7 +1444,9 @@ edge), and **a clip may draw the area around the patterns**, its edges then faci
    its neighbours that pairs fewer than `MIN_FOLLOWED` (half) of its edge points where its design is complete (two
    gates inside its clip's field) waits for other neighbours and is matched on its own if none come. Fewer than
    `MIN_POINTS` (40) edge points paired: not placed. So on a repeating pattern every image of a group lies on the same
-   copy of the pattern (any copy will do against the design, D105; neighbours a copy apart would not, D191).
+   copy of the pattern (any copy will do against the design, D105; neighbours a copy apart would not, D191). The
+   search tree of an image holds the design it can reach by moving `REACH_GATES` (8) gates from where it starts, no
+   more; an image that moves further is lined up again with all of it, so the numbers are those of all of it (D222).
 The offset of each image (stitched SEM − stitched design, nm, NaN if not placed) is `ReleaseResult.design_offsets`;
 the clips' stitching `design_stitch`, the clips `oas_paths`, `oas_centers` the image centres. The log: the clips read
 and their edge points; which way they draw, told on which image and how well; the clips stitched (`!!` those not); the
@@ -1478,7 +1480,8 @@ reaches; how far apart two clips draw the same edge (across it: median, 95th per
 that end inside a neighbour's field by more than `group_radius_nm` plus the frame though its clip draws no such edge
 (clips that do not agree; those patterns stay cut there); its time as a *Design comparison time* line. The units of
 D216 are cut from these outlines. `around_rows` is the one selection of the design around an image
-(its clip, and beyond its field less `FRAME_PX` its neighbours'), used by `design_offsets`. Synthetic
+(its clip, and beyond its field less `FRAME_PX` its neighbours'; of both only what lies within a given distance of
+the box around the image's edge points, D222), used by `design_offsets` and `image_pairs`. Synthetic
 (`tests/test_contour_units.py`; the four-image folder: 376 stretches in 4 clips make 343 outlines, either tone).
 Step 2 (D216, replaces D208), built: **every pattern measured once, from every image that sees it**
 (`contour_units`, after the placement; the brief `docs/notes/2026-12-17-patterns-across-images-plan.md`, its step 2).

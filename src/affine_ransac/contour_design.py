@@ -11,7 +11,7 @@ edges lie apart across the edges, edges facing the same way only. Two things dif
 - best_offset(), clip_tone(): one image's contours against its clip at the nominal placement, searched over a window;
   which way the clip draws.
 - placed_clips(), around_rows(): the clips where the design stitching put them, end to end; the design around an
-  image (its clip, and beyond its field its neighbours').
+  image (its clip, and beyond its field its neighbours'), as far as its edge points can reach.
 - design_offsets(): every image's offset SEM − design where the stitchings put it, each image following its placed
   neighbours (as registration.design_errors_after_stitching does for contacts, D143).
 The patterns are then measured against the design by contour_units (D215, D216).
@@ -30,6 +30,7 @@ from affine_ransac.step_log import StepLog, timed
 
 FRAME_PX = GATE_PX  # design edge points closer than this many pixels to the field's border are left out (the clip's frame)
 CORNER_DEG = 45.0   # a design outline has a corner where it turns by at least this much (corner_margin_nm)
+REACH_GATES = 8     # an image is lined up with the design it can reach by moving this many gates from where it starts
 
 
 @dataclass
@@ -142,13 +143,15 @@ def shift_and_growth(apart: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray
     return move, float(mean_apart - mean_normal @ move), int(well.sum())
 
 
-def lined_up_grown(theirs: EdgePoints, mine: EdgePoints, shift, gate: float, tree, steps: int = 10
-                   ) -> tuple[np.ndarray, int, float, int]:
+def lined_up_grown(theirs: EdgePoints, mine: EdgePoints, shift, gate: float, tree, steps: int = 10,
+                   reach: float = np.inf) -> tuple[np.ndarray, int, float, int] | None:
     """contour_stitching.lined_up with a growth shared by every edge (shift_and_growth): `shift` of my edge points made
     exact, moved until my edges lie on theirs but for the growth (distances beyond three robust spreads left out; again
     until it moves less than 0.01 nm). Returns (shift, pairs, the rms distance left across the edges after the move
-    and the growth, each pair counted at most at three spreads, directions measured)."""
+    and the growth, each pair counted at most at three spreads, directions measured); None if it moves further than
+    reach along x or y, where theirs may lack edges."""
     shift, measured, growth = np.asarray(shift, dtype=float), 0, 0.0
+    start = shift
     for _ in range(steps):
         apart, normals = across_distances(tree, theirs, mine, shift, gate)
         if len(apart) < 3:
@@ -157,6 +160,8 @@ def lined_up_grown(theirs: EdgePoints, mine: EdgePoints, shift, gate: float, tre
         keep = centred <= 3 * 1.4826 * np.median(centred) + 1e-9
         step, growth, measured = shift_and_growth(apart[keep], normals[keep])
         shift = shift + step
+        if np.abs(shift - start).max() > reach:
+            return None
         if np.linalg.norm(step) < 0.01:
             break
     apart, normals = across_distances(tree, theirs, mine, shift, gate)
@@ -274,15 +279,21 @@ def adjacent_images(n: int, neighbours: list[tuple[int, int]]) -> list[list[int]
     return adjacent
 
 
-def around_rows(k: int, clips: PlacedClips, adjacent: list[list[int]], margin: float) -> np.ndarray:
+def around_rows(k: int, clips: PlacedClips, adjacent: list[list[int]], margin: float, xy: np.ndarray,
+                reach: float) -> np.ndarray:
     """The rows of clips.points that draw the design around image k: its own clip's and, beyond its field less
-    margin (its clip's frame, FRAME_PX), its neighbours' (adjacent: per image its neighbours), in that order."""
-    rows = [clips.rows(k)]
-    for j in adjacent[k]:
-        if j in clips.boxes:
-            beyond = np.ones(clips.start[j + 1] - clips.start[j], bool)
-            beyond[points_in_box(clips.points.xy[clips.rows(j)], clips.boxes[k], -margin)] = False
-            rows.append(clips.rows(j)[beyond])
+    margin (its clip's frame, FRAME_PX), its neighbours' (adjacent: per image its neighbours), in that order. Only
+    those within reach nm of the box around the image's edge points (xy, where they lie on the design): a neighbour's
+    clip is as large as the image's own, and hardly any of it is near enough to be paired."""
+    (x0, y0), (x1, y1) = xy.min(axis=0), xy.max(axis=0)
+    rows = []
+    for j in [k] + [j for j in adjacent[k] if j in clips.boxes]:
+        clip = clips.points.xy[clips.start[j]:clips.start[j + 1]]
+        near = np.zeros(len(clip), bool)
+        near[points_in_box(clip, (x0, x1, y0, y1), reach)] = True
+        if j != k:
+            near[points_in_box(clip, clips.boxes[k], -margin)] = False
+        rows.append(clips.start[j] + np.flatnonzero(near))
     return np.concatenate(rows)
 
 
@@ -343,10 +354,16 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
             found.skipped[k] = reason
     adjacent = adjacent_images(n, neighbours)
 
-    def around(k) -> EdgePoints:
-        """Image k's clip and, beyond its field, its neighbours' clips, stitched."""
-        rows = around_rows(k, clips, adjacent, margin)
-        return EdgePoints(clips.points.xy[rows], clips.points.normals[rows], bin_nm)
+    def lined_up_around(k, mine, start) -> tuple:
+        """Image k's edge points lined up with the design around it from this shift, with what lies near them there,
+        or with all of it if they move further: (theirs, its tree, lined_up_grown's)."""
+        for reach in (REACH_GATES * gate_nm, np.inf):
+            rows = around_rows(k, clips, adjacent, margin, mine.xy + start, reach + 2 * gate_nm)
+            theirs = EdgePoints(clips.points.xy[rows], clips.points.normals[rows], bin_nm)
+            tree = facing_tree(theirs, gate_nm)
+            lined_up = lined_up_grown(theirs, mine, start, gate_nm, tree, reach=reach)
+            if lined_up is not None:
+                return theirs, tree, lined_up
 
     waiting = np.zeros(n, bool)
     waiting[[k for k in range(n) if k not in found.skipped]] = True
@@ -367,9 +384,8 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
         else:
             start = np.median([found.offsets[j] for j in adjacent[k] if not np.isnan(found.offsets[j, 0])], axis=0)
         with timed(log, "line up with the stitched design"):
-            theirs, mine = around(k), sem[k].moved(sem_corrections[k])
-            tree = facing_tree(theirs, gate_nm)
-            shift, pairs, rms, directions = lined_up_grown(theirs, mine, -start, gate_nm, tree)  # mine onto theirs
+            mine = sem[k].moved(sem_corrections[k])
+            theirs, tree, (shift, pairs, rms, directions) = lined_up_around(k, mine, -start)  # mine onto theirs
             complete = points_in_box(mine.xy + shift, boxes[k], -2 * gate_nm)
             paired = len(across_distances(tree, theirs, EdgePoints(mine.xy[complete], mine.normals[complete], bin_nm),
                                           shift, gate_nm)[0])

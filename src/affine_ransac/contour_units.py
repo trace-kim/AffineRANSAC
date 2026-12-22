@@ -297,12 +297,14 @@ def image_pairs(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, sem
     placed = [k for k in np.flatnonzero(np.isfinite(offsets[:, 0])) if k in clips.boxes]
     for done, k in enumerate(placed):
         progress(done, len(placed))
-        rows = around_rows(k, clips, adjacent, margin_nm)
         edge_points[k] = len(sem[k].xy)
-        if len(rows) == 0 or len(sem[k].xy) == 0:
+        if len(sem[k].xy) == 0:
+            continue
+        mine = sem[k].moved(sem_corrections[k] - offsets[k])  # on the design, only to find each point's design edge
+        rows = around_rows(k, clips, adjacent, margin_nm, mine.xy, 2 * gate_nm)
+        if len(rows) == 0:
             continue
         tree = facing_tree(EdgePoints(clips.points.xy[rows], clips.points.normals[rows], clips.points.step_nm), gate_nm)
-        mine = sem[k].moved(sem_corrections[k] - offsets[k])  # on the design, only to find each point's design edge
         distance, index = tree.query(np.hstack([mine.xy, 2 * gate_nm * mine.normals]), distance_upper_bound=gate_nm,
                                      workers=current().workers(len(mine.xy)))
         found = np.flatnonzero(np.isfinite(distance))
