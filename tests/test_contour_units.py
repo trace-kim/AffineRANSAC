@@ -4,8 +4,9 @@ on synthetic edge points: what the code does, nothing about the real images."""
 import klayout.db as kdb
 import numpy as np
 
-from dataclasses import replace
+from dataclasses import fields, replace
 
+from affine_ransac import contour_units
 from affine_ransac.contour_design import FRAME_PX, design_edges, placed_clips
 from affine_ransac.contour_units import (PIECE, TOGETHER, WHOLE, design_units, joined_outlines, measured_units,
                                          unit_observations)
@@ -199,6 +200,15 @@ def test_every_pattern_is_measured_its_own_way_the_lines_across_only_never_zero_
     move = points.sem_nm[~both] - points.design_nm[~both]
     assert np.allclose(move, points.unit_across[~both] * fits.shift_across[fits.directions == 1, None])
     assert len(points.across) == len(points.observations.tile) == sum(len(p) for p in points.sem_points)
+
+
+def test_the_units_measure_the_same_however_many_are_fitted_at_the_same_time(monkeypatch):
+    moves = np.array([[1.0, -0.5], [-0.8, 0.6], [0.7, 0.3], [0.4, -0.9]])
+    _, together = measured([HOLE, BLOB, LINE, BAR], moves)
+    monkeypatch.setattr(contour_units, "FIT_CHUNK", 1)  # every unit on its own
+    _, alone = measured([HOLE, BLOB, LINE, BAR], moves)
+    for field in fields(together):
+        assert np.array_equal(getattr(alone, field.name), getattr(together, field.name), equal_nan=True), field.name
 
 
 def test_an_image_not_placed_gives_no_pair_and_a_pattern_without_a_contour_is_missing():

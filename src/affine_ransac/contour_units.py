@@ -26,7 +26,7 @@ from affine_ransac.registration import DesignErrors, registration_error
 
 MIN_OUTLINE_PAIRS = 6     # a unit is fitted from at least this many paired edge points: twice its three unknowns
 WHOLE, PIECE, TOGETHER = 0, 1, 2  # how a unit was made: a whole pattern, a piece of an outline, pieces of several
-FIT_CHUNK = 10_000_000    # the units are fitted in chunks of about this many pairs, to bound the memory used
+FIT_CHUNK = 100_000       # the units are fitted in chunks of about this many pairs, several at the same time
 
 
 @dataclass
@@ -330,9 +330,9 @@ def measured_units(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, 
     edge points, mask nm at its stage position; sem_corrections: the images' stitching; offsets: per image SEM − design
     where the two stitchings put them, design_offsets; neighbours: (i, j) of overlapping images; margin_nm: how far
     inside its field a clip's edges stop). A unit with at least MIN_OUTLINE_PAIRS pairs is fitted (group_fit, in chunks
-    of about FIT_CHUNK pairs): its shift SEM − design both ways if its kept edges face both ways along both axes, else
-    along the one way they do (`across`: along the line, NaN, never zero), else not measured; its growth if a way is.
-    progress(done, total) before each placed image is paired."""
+    of about FIT_CHUNK pairs on the CPU threads): its shift SEM − design both ways if its kept edges face both ways
+    along both axes, else along the one way they do (`across`: along the line, NaN, never zero), else not measured; its
+    growth if a way is. progress(done, total) before each placed image is paired."""
     n, n_units = len(sem), len(units.place)
     image, point, beyond, edge_points, on_design, near_corner = image_pairs(
         sem, joined, units, sem_corrections, offsets, adjacent_images(n, neighbours), gate_nm, margin_nm,
@@ -345,17 +345,14 @@ def measured_units(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, 
     out = dict(used=np.zeros(n_units, dtype=np.int64), directions=np.zeros(n_units, dtype=np.int64),
                solution=np.full((n_units, 3), np.nan), axes=np.full((n_units, 2, 2), np.nan),
                ways=np.zeros((n_units, 2), bool), rms=np.full(n_units, np.nan))
-    seen = []  # (unit, image, mean left) per unit and image with kept pairs
     order = np.argsort(unit, kind="stable")  # the pairs unit by unit
     order = order[fitted[unit[order]]]
-    ends = np.cumsum(np.where(fitted, counts, 0))
-    breaks = np.searchsorted(ends, np.arange(FIT_CHUNK, max(int(ends[-1]) if n_units else 0, 1), FIT_CHUNK))
-    for first, last in zip(np.r_[0, breaks], np.r_[breaks, n_units]):
-        if last <= first:
-            continue
-        rows = order[ends[first] - np.where(fitted, counts, 0)[first]:ends[last - 1]]
-        if len(rows) == 0:
-            continue
+    ends = np.r_[0, np.cumsum(np.where(fitted, counts, 0))]  # unit u's pairs are order[ends[u]:ends[u + 1]]
+
+    def fit_units(first, last) -> tuple:
+        """The units first to last - 1 fitted, written to out; per unit and image with kept pairs (unit, image, mean
+        distance left)."""
+        rows = order[ends[first]:ends[last]]
         group = unit[rows] - first
         normals = joined.clips.points.normals[point[rows]]
         fit = group_fit(normals, beyond[rows].astype(float), point[rows], joined.held[point[rows]], group,
@@ -366,8 +363,10 @@ def measured_units(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, 
         out["rms"][mine] = fit.rms_nm
         key = group[fit.keep].astype(np.int64) * n + image[rows][fit.keep]
         keys, inverse = np.unique(key, return_inverse=True)
-        mean_left = np.bincount(inverse, fit.left[fit.keep]) / np.bincount(inverse)
-        seen.append((keys // n + first, keys % n, mean_left))
+        return keys // n + first, keys % n, np.bincount(inverse, fit.left[fit.keep]) / np.bincount(inverse)
+
+    breaks = np.unique(np.searchsorted(ends, np.r_[np.arange(0, ends[-1], FIT_CHUNK), ends[-1]]))  # each with pairs
+    seen = current().map(lambda chunk: fit_units(*chunk), zip(breaks[:-1], breaks[1:]))
     out["directions"] = np.where(fitted & (out["used"] >= MIN_OUTLINE_PAIRS), out["ways"].sum(axis=1), 0)
     both, one = out["directions"] == 2, out["directions"] == 1
     shift = np.where(both[:, None], out["solution"][:, :2], np.nan)

@@ -1510,15 +1510,16 @@ normal.
 pairs of all the images together: least squares of the distances with a shift and one growth shared by its edges,
 again without the pairs beyond three robust spreads of what the first fit leaves; unweighted (two images' points on
 one edge are two measurements). All units at once: normal equations summed per unit and solved by a pseudo-inverse
-that leaves out the ways measured under 1e-8 of the best, medians per unit by one sort, in chunks of about
-`FIT_CHUNK` (10 million) pairs. A way is **measured only where its kept edges face both ways along it**, every design
-edge counted once (a kept pair weighs 1 / (the kept pairs on its design point × `held`), whichever images saw it): a
-move is then told from a size change. Both ways: `shift` (SEM − design, nm). One way: `across` (a unit vector, its
-larger component positive) and `shift_across`. Otherwise not measured: NaN, never zero. Its growth (how far its
-contour edges lie outside its design edges, the way they face) if a way is measured; the rms left across its edges;
-the images its kept pairs came from and their mean offset; per unit and image the mean distance the fit left on that
-image's pairs. A whole pattern lying more than two gates inside a placed image's clip field that no image has a
-contour edge on is missing there.
+that leaves out the ways measured under 1e-8 of the best, medians per unit by one sort; in chunks of whole units of
+about `FIT_CHUNK` (100,000) pairs, up to `AT_ONCE` at the same time on the CPU threads (S5): a unit's numbers come
+from its own pairs only, so they do not depend on the chunks (D222). A way is **measured only where its kept edges
+face both ways along it**, every design edge counted once (a kept pair weighs 1 / (the kept pairs on its design point
+× `held`), whichever images saw it): a move is then told from a size change. Both ways: `shift` (SEM − design, nm).
+One way: `across` (a unit vector, its larger component positive) and `shift_across`. Otherwise not measured: NaN,
+never zero. Its growth (how far its contour edges lie outside its design edges, the way they face) if a way is
+measured; the rms left across its edges; the images its kept pairs came from and their mean offset; per unit and image
+the mean distance the fit left on that image's pairs. A whole pattern lying more than two gates inside a placed
+image's clip field that no image has a contour edge on is missing there.
 The log: the units (whole patterns, pieces of how many longer patterns, pieces put together, left facing one way;
 `piece_nm`); the units measured both ways, across only (along x, along y, oblique: within `AXIS_TOLERANCE`, 0.01, of
 an axis), not measured, with too few points, and how many took their edges from several images; for those measured

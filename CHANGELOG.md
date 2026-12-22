@@ -189,6 +189,8 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   right place fits as well, because the first comparison, at whole pixels, dropped the right one. It concerned *one image
   after the other* (every run before Analysis 16) and the place of an image on its design clip, where another repeat
   gives the same errors as long as the repeats are alike (D221). **Analysis 18**.
+- Pattern contours: placing every image's design on its contours and measuring the patterns against it take less time
+  (the log's *Design comparison time* lines). The numbers are the same (D222).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a
