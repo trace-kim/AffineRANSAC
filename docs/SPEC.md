@@ -1230,6 +1230,46 @@ unchanged; lines a pitch apart with a stage error above half a pitch, the neares
 flagged; lines with their own roughness of 1.5 nm, the true row and the position along within a pixel, not flagged.
 `tests/test_release.py`: a folder of three images of rendered bright lines, across within 0.3 nm.
 
+**All at once, in islands (D220).** Being built in steps; MaskReg does not use it yet. Instead of one image after the
+other, **every overlap** (a pair of images whose fields overlap) is searched at the same time, on its own and from the
+stage positions, and hands in **every separate place where it fits**; which of them is right is settled together with
+its neighbours. Two things put a plain all-at-once solve wrong, every image off by a part of the error: an overlap that
+hands in one reading cannot take back a wrong one, and least squares shares a big misfit out over all images instead of
+leaving it where it is. The lists of places take away the first.
+
+*Where every overlap fits* (`contour_places.overlap_places`):
+1. *Every shift* (`overlap_edges`, `contour_gpu.closeness_sums`): the measure of `mismatch`, step 1 of the placement
+   above (grid, sectors, gate, whole numbers), except that a point landing within two gates of the first image's border
+   is not compared, as in `exact_fit`: its partner may lie outside.
+2. *The shifts worth an exact comparison* (`fitting_shifts`). Tried are those with `MIN_POINTS` points and `MIN_SHARE`
+   of those a *typical* shift compares (the mean over the window, not the most: some shifts of a corner overlap compare
+   many times the points of the right one). Kept are the lowest of their 3 × 3 that fit better than half-way, in the
+   logarithm, between the best and a typical shift, and, of those as good as the best (`as_good`, bin²/2 allowed for:
+   the grid rounds the right shift by up to half a pixel each way), every second row and column. An overlap where more
+   than `SAYS_NOTHING` 0.5 of the shifts tried fit has no say.
+3. *Its places* (`places`): each of these moved, twice, to where it fits exactly (`across_step` over the pairs of at
+   most `SAMPLE` 2400 of the points that do not share noise); of those that meet in one pixel one is kept.
+4. *How much worse each place is than the best one* (`spreads_worse`), on the points both can compare, block by block
+   of the overlap (`BLOCK_PX` 128 px, wider where there would be more than `MOST_BLOCKS` 64): the mean difference of the
+   two misfits against how much it varies from block to block. So the image's own noise and distortion say how much a
+   difference means; nothing is assumed about them. A smooth distortion makes neighbouring blocks say the same thing
+   twice, so their products count too (Bartlett weights, blocks up to `LAGS` 2 apart; never less than independent
+   blocks give); a difference below `ALIKE` 1 % of the misfit is rounding, not evidence; few blocks know their spread
+   badly (Student's t, given as spreads of a normal distribution). The best place is the one no other beats by more
+   than half a spread.
+
+*The same numbers on any hardware (D214 holds):* a GPU only makes sums of whole numbers, and everything decided from them
+is computed on the CPU in float64. Its searches are FFTs in float32, many overlaps in one stack (`batches_of`: grids of
+like size, at most `CELLS_AT_ONCE` 2²³ cells and what half its free memory takes at 64 bytes a cell), rounded to the
+whole numbers they must be; a stack with a sum further than `ROUNDING` 0.25 from one is done again in float64. Its exact
+comparisons (`contour_pairs.pair_sums`: the edge points paired, Σ n nᵀ, Σ n · distance and Σ distance² per group) are a
+loop written twice, in numba and in CUDA, step for step the same: float32 positions in gates, the points looked at in
+the same order, no multiplication fused with an addition, the sums in units of 2⁻³⁰. `Compute.batches` gives the
+batches to the GPUs, each taking the next one that waits, or one overlap to each CPU thread; a batch that fails on a
+GPU is done on the CPU (logged once, `!!`). Synthetic (`tests/test_contour_places.py`): the pairs of the placement one
+by one; shapes leave the true shift alone on the list, equal holes every repeat; the lists bit for bit the same on one
+thread, many and a GPU.
+
 **Extraction scheduling (D166).** `contour_memory.contour_workers` reads image dimensions from their headers
 using the existing Qt dependency and budgets for the largest upscaled image. Per active task the planning
 allowance is `max(1 GiB, 32 × working pixels + 256 MiB)`; the floor covers numerical-library imports and thread

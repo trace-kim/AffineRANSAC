@@ -1,9 +1,10 @@
 # Stitching by contours all at once, in islands: the proposal, and the brief for the session that builds it
 
-**Status:** proposed to the user on 2026-12-22, waiting for the go. **Nothing is built:** no library code is changed. A
-throwaway prototype (scratch, not in the repo) gave the numbers below, all on synthetic mosaics with a known truth on
-the development PC: they show that the method does what is intended, not how the real images behave or how long they take.
-The method is described closely enough to build it without the prototype.
+**Status:** proposed to the user on 2026-12-22 and approved the same day ("Yes, that's what I meant. Go ahead with all of
+it as you listed."); being built, D220. What the code does is in `docs/SPEC.md` (S5, *All at once, in islands*), not
+here. A throwaway prototype (scratch, not in the repo) gave the numbers below, all on synthetic mosaics with a known
+truth on the development PC: they show that the method does what is intended, not how the real images behave or how
+long they take.
 
 ## The user's request (2026-12-22)
 

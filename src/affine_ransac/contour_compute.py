@@ -19,11 +19,15 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
+import numpy as np
+
 from affine_ransac import contour_gpu, contour_grid
 
 AT_ONCE = 8        # the images searched at the same time, and the facing sectors of one search on the CPU
 FEW_POINTS = 4096  # a tree query takes a thread for every so many points: fewer are not worth starting one
 ALL_GPUS = -1      # gpus: every GPU found
+CELLS_AT_ONCE = 1 << 23  # grid cells of the overlaps a GPU searches in one go (all images at once, D220)
+BYTES_PER_CELL = 64      # the GPU memory counted for each (measured: 29; 78 where a stack is done again in float64)
 
 
 def gpu_names() -> tuple[list[str], str]:
@@ -101,13 +105,17 @@ class Compute:
             try:
                 return contour_grid.window_sums(grid, size, gate_px, want_near, self._sectors, on_gpu)
             except Exception as error:  # e.g. out of GPU memory: the CPU gives the same numbers
-                with self._failing:
-                    self.failed += 1
-                    first = self.failed == 1
-                if first:
-                    self.log(f"!! A search on the GPU failed ({type(error).__name__}: {error}): done on the CPU, "
-                             f"which gives the same numbers; the later ones are tried on the GPU again")
+                self._tell_failed(error)
         return contour_grid.window_sums(grid, size, gate_px, want_near, self._sectors)
+
+    def _tell_failed(self, error: Exception):
+        """Count a search that failed on a GPU; the first one is told."""
+        with self._failing:
+            self.failed += 1
+            first = self.failed == 1
+        if first:
+            self.log(f"!! A search on the GPU failed ({type(error).__name__}: {error}): done on the CPU, "
+                     f"which gives the same numbers; the later ones are tried on the GPU again")
 
     def _on_gpu(self, grid, size, gate_px, want_near, sectors):
         import cupy
@@ -137,6 +145,49 @@ class Compute:
             return function(item)
 
         return list(self._images.map(work, items))
+
+    def batches(self, work, batches):
+        """work(batch, xp) of every batch, given one after the other in their order, each as soon as it and those before
+        it are done (all images at once, D220): on the GPUs, every one taking the next batch that waits (xp: CuPy, the
+        thread's own device being the current one), or without a GPU on the CPU threads, several at the same time (xp:
+        NumPy). A batch that fails on a GPU is done on the CPU: the same numbers. Closed early (a cancelled run), the
+        batches not begun are dropped."""
+        pool = self._images if self._gpus is None else self._gpus
+        if pool is None:
+            yield from (work(batch, np) for batch in batches)
+            return
+
+        def on_cpu(batch):
+            self._inside.busy = True  # as in map
+            return work(batch, np)
+
+        def on_gpu(batch):
+            import cupy
+            with cupy.cuda.Device(self._inside.device):
+                try:
+                    return work(batch, cupy)
+                except Exception as error:  # e.g. out of GPU memory
+                    self._free_gpu()
+                    self._tell_failed(error)
+            return work(batch, np)
+
+        waiting = [pool.submit(on_cpu if self._gpus is None else on_gpu, batch) for batch in batches]
+        try:
+            for done in waiting:
+                yield done.result()
+        finally:
+            for other in waiting:
+                other.cancel()
+
+    def cells_at_once(self) -> int:
+        """How many grid cells a batch of overlaps may hold (contour_gpu.closeness_sums): what half the free memory of
+        the fullest GPU takes at BYTES_PER_CELL each, CELLS_AT_ONCE at most; 0 without a GPU (one overlap at a
+        time)."""
+        if not self.devices:
+            return 0
+        import cupy
+        free = min(cupy.cuda.Device(device).mem_info[0] for device in self.devices)
+        return min(CELLS_AT_ONCE, free // 2 // BYTES_PER_CELL)
 
     def workers(self, points: int) -> int:
         """The threads for a tree query of this many points (scipy's cKDTree.query workers): one per FEW_POINTS."""
