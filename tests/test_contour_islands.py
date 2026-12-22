@@ -10,7 +10,7 @@ from affine_ransac.contour_compute import computing
 from affine_ransac.contour_islands import (Springs, asked_again, confirmed, groups_of, islands_of, lined_up, lists_of,
                                            own_places, placed_all_at_once, solved, stage_error, still_weak,
                                            weighted_median)
-from affine_ransac.contour_places import Places, overlap_edges
+from affine_ransac.contour_places import Places
 from affine_ransac.contour_stitching import GATE_PX, EdgePoints, placed_by_contours
 from affine_ransac.overlap import overlapping_pairs
 from affine_ransac.step_log import StepLog
@@ -192,8 +192,9 @@ def test_overlaps_are_lined_up_as_the_placement_one_by_one_lines_them_up(pattern
     errors = np.array([[0.0, 0.0], [1.3, -0.6], [-1.2, 1.1]])
     edges, centers, fovs = column(outline, errors, rng)
     boxes, pairs = boxes_of(centers, fovs), overlapping_pairs(centers, fovs)
-    overlaps = [overlap_edges(edges[i], boxes[i], edges[j], boxes[j], 5, PIXEL)[0] for i, j, _ in pairs]
-    shift, measured = lined_up(overlaps, np.zeros((2, 2)), PIXEL)
+    shift, measured = lined_up(edges, boxes, pairs, np.zeros((2, 2)), PIXEL)
+    from_there, again = lined_up(edges, boxes, pairs, shift + [1.5, 0.0], PIXEL)  # from another shift the same place
+    assert np.abs(from_there - shift).max() < 0.03 and np.allclose(again[:, 3], measured[:, 3], rtol=0.02)
     for (i, j, _), found, (xx, xy, yy, count, square) in zip(pairs, shift, measured):
         x0, x1, y0, y1 = boxes[i]
         inside = edges[j].inside((x0 + 12, x1 - 12, y0 + 12, y1 - 12))  # as compared: two gates from its border
@@ -266,6 +267,24 @@ def test_a_stretched_image_does_not_pull_its_neighbours_along():
     images[0][4] = EdgePoints(images[1][4] + 1.008 * (middle.xy - images[1][4]), middle.normals, middle.step_nm)
     found = placed(images)  # up to 4 nm at its edges
     assert apart(found.corrections, errors, others)[others].max() < 0.1
+
+
+def test_overlaps_that_do_not_fit_in_the_end_are_named_and_shared_out_over_no_one():
+    # The middle image's right half was measured 25 nm off its left half: it cannot lie right on both sides. It goes to
+    # one of them, the overlaps of the other side are named, and no other image moves.
+    rng = np.random.default_rng(13)
+    errors = rng.uniform(-20, 20, (9, 2))
+    images = wide_mosaic(holes(rng, 80.0, 15.0), errors, rng, 3)
+    middle, others = images[0][4], np.arange(9) != 4
+    slipped = middle.xy + np.where(middle.xy[:, :1] > images[1][4, 0], 25.0, 0.0) * [1, 0]
+    images[0][4] = EdgePoints(slipped, middle.normals, middle.step_nm)
+    found = placed(images)
+    assert apart(found.corrections, errors, others)[others].max() < 0.1
+    sides = {(3, 4): 0.0, (4, 5): 25.0}  # an overlap of the middle image -> where its own half puts it
+    at = (found.corrections - errors)[4, 0] - np.median((found.corrections - errors)[others, 0])
+    fitting = [pair for pair, half in sides.items() if abs(at + half) < 1]
+    assert len(fitting) == 1 and set(sides) - set(fitting) <= set(found.astray)
+    assert all(4 in pair for pair in found.astray)
 
 
 def test_straight_lines_fix_the_images_across_them_and_the_stage_along_them():

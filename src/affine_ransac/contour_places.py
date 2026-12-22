@@ -6,7 +6,7 @@ from their stage positions. The placement one image after the other keeps one sh
 its own, hands in the list of all separate places where it fits, and by how much each is worse than its best one: which
 of them is right is then settled together with its neighbours.
 
-- overlap_edges(): the edge points of the two images around their overlap, ready to be compared.
+- around_overlap(), overlap_edges(): the edge points of the two images around their overlap, ready to be compared.
 - fitting_shifts(): of every shift of the window (measured as contour_stitching.mismatch does), those worth an exact
   comparison.
 - places(): these moved to where they fit exactly, those that meet taken once, and each compared with the best one,
@@ -22,6 +22,7 @@ Lengths are in gates (GATE_PX pixels) in here, in nm in what is returned.
 
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numba
 import numpy as np
@@ -35,7 +36,7 @@ from affine_ransac.contour_stitching import (GATE_PX, MIN_POINTS, MIN_SHARE, SHA
 from affine_ransac.step_log import StepLog, timed
 
 SAMPLE = 2400       # edge points of an overlap compared exactly, at most, one per SHARED_NOISE_PX pixels of edge
-BLOCK_PX = 128      # an overlap is judged by blocks this wide, wider where it would have more than MOST_BLOCKS
+BLOCKS_ALONG = 15   # an overlap is judged by blocks, so many along its images' longer side (blocks_of)
 MOST_BLOCKS = 64
 BLOCK_POINTS = 5    # a block with fewer points to compare has no say
 LAGS = 3            # blocks up to this far apart may say the same thing twice (a smooth distortion)
@@ -45,12 +46,20 @@ VETO = 7.0          # the most one overlap can say against a shift, in spreads
 ROUNDING = 1 / (12 * GATE_PX ** 2)  # what rounding positions to pixels adds to a mean square, gates²
 
 
+class Around(NamedTuple):
+    """The edge points of two images around their overlap, mask nm (around_overlap)."""
+    theirs: EdgePoints  # the first image's
+    mine: EdgePoints    # the second's
+    compared: tuple     # compared_part's two boxes
+    part: tuple
+    reach_nm: float
+
+
 @dataclass
 class OverlapEdges:
-    """The edge points of the two images around their overlap, as contour_pairs.EdgePairs takes them (one overlap)."""
-    mine: np.ndarray    # (M, 4) float32: the second image's points
-    sample: np.ndarray  # (S, 4) float32: some of them, far enough apart not to share noise, block by block
-    block: np.ndarray   # (S,) the block each of the sample lies in
+    """The same as contour_pairs.EdgePairs takes them (one overlap)."""
+    mine: np.ndarray    # (M, 4) float32: the second image's points, block by block
+    block: np.ndarray   # (M,) the block each lies in
     layout: tuple[int, int]  # the blocks down and across
     theirs: np.ndarray  # (N, 4) float32: the first image's points, cell by cell
     cells: np.ndarray
@@ -79,59 +88,62 @@ def compared_part(first_box, second_box, reach_nm: float, gate_nm: float) -> tup
     return compared, part
 
 
-def overlap_edges(first: EdgePoints, first_box, second: EdgePoints, second_box, reach: int, bin_nm: float
-                  ) -> tuple[OverlapEdges, SearchGrid] | None:
-    """The edge points of two overlapping images (mask nm at their stage positions) around their overlap, for shifts up
-    to `reach` pixels each way: for the exact comparison and for the search of every shift. None where no edge of the
-    one can be compared with one of the other."""
-    gate, grown = GATE_PX * bin_nm, reach * bin_nm
+def around_overlap(first: EdgePoints, first_box, second: EdgePoints, second_box, reach: float, bin_nm: float,
+                   shift=(0.0, 0.0)) -> Around:
+    """The edge points of two images (mask nm at their stage positions) that some shift of up to `reach` pixels each way
+    compares, the second image first moved by `shift` (nm)."""
+    grown, gate, (x, y) = reach * bin_nm, GATE_PX * bin_nm, shift
+    second_box = (second_box[0] + x, second_box[1] + x, second_box[2] + y, second_box[3] + y)
     compared, part = compared_part(first_box, second_box, grown, gate)
-    x0, x1, y0, y1 = part
-    if x1 <= x0 or y1 <= y0:
-        return None
-    theirs, mine = first.inside(part, grown + 2 * gate), second.inside(part, 2 * bin_nm)
-    grid = search_grid(theirs, compared, mine, second_box, reach, bin_nm)
-    if grid is None or not len(grid.rows):
-        return None
-    origin, size = np.array([x0, y0]) - grown - 3 * gate, np.array([x1 - x0, y1 - y0])
-    wide, high = (np.ceil((size + 2 * grown + 6 * gate) / (2 * gate)).astype(int) + 1).tolist()
+    mine = second.inside((part[0] - x, part[1] - x, part[2] - y, part[3] - y), 2 * bin_nm).moved(shift)
+    return Around(first.inside(part, grown + 2 * gate), mine, compared, part, grown)
+
+
+def overlap_edges(around: Around, bin_nm: float, block_nm: float | None = None) -> OverlapEdges:
+    """These edge points ready for the exact comparison; of the second image's all, in one block, or with block_nm at
+    most SAMPLE that do not share noise, in blocks so wide (blocks_of)."""
+    x0, x1, y0, y1 = around.part
+    gate, size = GATE_PX * bin_nm, np.maximum([x1 - x0, y1 - y0], 0.0)
+    origin = np.array([x0, y0]) - around.reach_nm - 3 * gate
+    wide, high = (np.ceil((size + 2 * around.reach_nm + 6 * gate) / (2 * gate)).astype(int) + 1).tolist()
 
     def framed(points: EdgePoints) -> np.ndarray:
         return np.column_stack([(points.xy - origin) / gate, points.normals]).astype(np.float32)
 
-    sample = thinned(mine, bin_nm, SAMPLE)
-    block, layout = blocks_of(sample.xy - [x0, y0], size, BLOCK_PX * bin_nm)
-    by_block = np.argsort(block, kind="stable")
-    theirs = framed(theirs)
+    mine, block, layout = around.mine, np.zeros(len(around.mine.xy), int), (1, 1)
+    if block_nm is not None:
+        mine = thinned(mine, bin_nm, SAMPLE)
+        block, layout = blocks_of(mine.xy - [x0, y0], size, block_nm)
+    by_block, theirs = np.argsort(block, kind="stable"), framed(around.theirs)
     column, row = (theirs[:, :2] * np.float32(0.5)).astype(int).T
     cell = row * wide + column
     cells = np.r_[0, np.cumsum(np.bincount(cell, minlength=wide * high))]
-    inside = (np.array(compared) - np.repeat(origin, 2)) / gate
+    inside = (np.array(around.compared) - np.repeat(origin, 2)) / gate
     inside = np.clip(inside, 1.0, np.repeat([2.0 * wide - 2, 2.0 * high - 2], 2))  # the cells around it exist
-    return OverlapEdges(framed(mine), framed(sample)[by_block], block[by_block], layout,
-                        theirs[np.argsort(cell, kind="stable")], cells, wide, inside.astype(np.float32)), grid
+    return OverlapEdges(framed(mine)[by_block], block[by_block], layout, theirs[np.argsort(cell, kind="stable")], cells,
+                        wide, inside.astype(np.float32))
 
 
 def blocks_of(xy: np.ndarray, size: np.ndarray, side: float) -> tuple[np.ndarray, tuple[int, int]]:
-    """The block each point lies in, of an area of this size from (0, 0) in blocks `side` wide, row by row, wider where
-    there would be more than MOST_BLOCKS; and how many there are (down, across)."""
-    while np.prod(np.ceil(size / side)) > MOST_BLOCKS:
+    """The block each point lies in, of an area of this size from (0, 0) in blocks `side` wide, row by row; and how many
+    there are (down, across). Wider blocks where there would be more than MOST_BLOCKS, or on average fewer than twice
+    BLOCK_POINTS points in one."""
+    most = max(min(MOST_BLOCKS, len(xy) / (2 * BLOCK_POINTS)), 1)
+    while np.prod(np.ceil(size / side)) > most:
         side *= 1.25
     across, down = np.ceil(size / side).astype(int).tolist()
     column, row = np.clip(xy // side, 0, [across - 1, down - 1]).astype(int).T
     return row * across + column, (down, across)
 
 
-def edge_pairs(overlaps: list[OverlapEdges], sample: bool) -> EdgePairs:
-    """Several overlaps' edge points end to end, of the second images the sample only or all of them."""
+def edge_pairs(overlaps: list[OverlapEdges]) -> EdgePairs:
+    """Several overlaps' edge points end to end."""
     def starts(parts):
         return np.cumsum([0] + [len(p) for p in parts])
 
-    mine = [o.sample if sample else o.mine for o in overlaps]
-    block = [o.block if sample else np.zeros(len(o.mine), int) for o in overlaps]
-    first = starts([o.theirs for o in overlaps])
-    return EdgePairs(np.concatenate(mine), np.concatenate(block).astype(np.int32), starts(mine).astype(np.int32),
-                     np.concatenate([o.theirs for o in overlaps]),
+    mine, first = [o.mine for o in overlaps], starts([o.theirs for o in overlaps])
+    return EdgePairs(np.concatenate(mine), np.concatenate([o.block for o in overlaps]).astype(np.int32),
+                     starts(mine).astype(np.int32), np.concatenate([o.theirs for o in overlaps]),
                      np.concatenate([o.cells + first[k] for k, o in enumerate(overlaps)]).astype(np.int32),
                      starts([o.cells for o in overlaps])[:-1].astype(np.int32),
                      np.array([o.wide for o in overlaps], np.int32), np.stack([o.inside for o in overlaps]))
@@ -284,7 +296,7 @@ def places(xp, overlaps: list[OverlapEdges], shifts: list[np.ndarray], reach: in
     further than two gates from the next: contour_islands takes them for one place), those moved out of the window (by
     more than 2 pixels) are left out. The best is the one no other beats by more than half a spread (looked for from
     the lowest mean square, up to three times)."""
-    pairs = edge_pairs(overlaps, sample=True)
+    pairs = edge_pairs(overlaps)
     pairs = pairs if xp is np else pairs.on(xp)
     which = np.repeat(np.arange(len(overlaps)), [len(s) for s in shifts])
     shift = np.concatenate(shifts).reshape(-1, 2) / GATE_PX
@@ -342,16 +354,20 @@ def batches_of(boxes: list, pairs: list, reach: int, bin_nm: float, cells: int) 
 
 
 def overlap_places(edges: list[EdgePoints], boxes: list, pairs: list, reach: int, bin_nm: float,
-                   progress=lambda done, total: None, *, log: StepLog | None = None
-                   ) -> tuple[list[OverlapEdges | None], list[Places]]:
-    """Per overlap (pairs: overlap.overlapping_pairs) its edge points (None: nothing to compare) and its places. edges,
-    boxes: per image its edge points and field (contour_stitching.tile_box), mask nm at its stage position; reach: the
-    window, pixels of bin_nm each way. progress(overlaps done, all) after every batch."""
-    size, nothing = 2 * reach + 1, Places(np.zeros((0, 2)), np.zeros(0), np.zeros((0, 3)), 0.0, 0.0)
+                   progress=lambda done, total: None, *, log: StepLog | None = None) -> list[Places]:
+    """The places of every overlap (pairs: overlap.overlapping_pairs). edges, boxes: per image its edge points and field
+    (contour_stitching.tile_box), mask nm at its stage position; reach: the window, pixels of bin_nm each way.
+    progress(overlaps done, all) after every batch."""
+    size = 2 * reach + 1
 
-    def points_of(k):
+    def points_of(k) -> tuple[OverlapEdges, SearchGrid] | None:
         i, j, _ = pairs[k]
-        return overlap_edges(edges[i], boxes[i], edges[j], boxes[j], reach, bin_nm)
+        around = around_overlap(edges[i], boxes[i], edges[j], boxes[j], reach, bin_nm)
+        grid = search_grid(around.theirs, around.compared, around.mine, boxes[j], reach, bin_nm)
+        if grid is None or not len(grid.rows):  # nothing to compare
+            return None
+        x0, x1, y0, y1 = boxes[j]
+        return overlap_edges(around, bin_nm, max(x1 - x0, y1 - y0) / BLOCKS_ALONG), grid
 
     def shifts_of(k, grid, close):
         count = point_coverage(grid.rows, grid.columns, grid.covered_x, grid.covered_y, size)
@@ -377,13 +393,13 @@ def overlap_places(edges: list[EdgePoints], boxes: list, pairs: list, reach: int
             log.count("places", sum(len(p.xy) for p in found))
         for one in found:
             one.xy = one.xy * GATE_PX * bin_nm
-        return list(zip(numbers, overlaps, found))
+        return list(zip(numbers, found))
 
-    of_overlap, listed, done = [None] * len(pairs), [nothing] * len(pairs), 0
+    listed, done = [Places(np.zeros((0, 2)), np.zeros(0), np.zeros((0, 3)), 0.0, 0.0)] * len(pairs), 0
     batches = batches_of(boxes, pairs, reach, bin_nm, current().cells_at_once())
     for batch, found in zip(batches, current().batches(work, batches)):
-        for k, overlap, fits in found:
-            of_overlap[k], listed[k] = overlap, fits
+        for k, fits in found:
+            listed[k] = fits
         done += len(batch)
         progress(done, len(pairs))
-    return of_overlap, listed
+    return listed

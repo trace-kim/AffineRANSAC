@@ -178,6 +178,12 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   number set (e.g. one pattern alone on its row, a spike) is left out of the line, its ranges, its frequency analysis
   and *Copy profiles*; beside it, how many rows lost a point. *1 contact* at start: every row, as before. The maps and
   the means per column keep every contact (D219).
+- Pattern contours: **the images are stitched all at once** instead of one after the other. Every overlap is searched at
+  the same time and hands in all the places where it fits; which one is right is settled together with its neighbours,
+  so an overlap that does not fit stays off by itself instead of pulling its neighbours along. The log names the images
+  whose position is not sure and the overlaps that do not fit in the end (`!!`). *Method* on the Stitching tab (parameter
+  `contour_stitching`) goes back to *one image after the other*, the stitching as before; `coarse_search_px` works with
+  that one only (D220). **Analysis 16**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

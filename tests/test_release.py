@@ -16,7 +16,7 @@ import pyqtgraph as pg
 import pytest
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from affine_ransac.analysis import HORIZONTAL_LS, ContactSizes, Settings, contrast_summary, settings_for
+from affine_ransac.analysis import HORIZONTAL_LS, ONE_BY_ONE, ContactSizes, Settings, contrast_summary, settings_for
 from affine_ransac.io.sem_image import load_sem_image
 from affine_ransac.pipeline import process_tile
 from affine_ransac.registration import largest_ramp, noise_sigma, row_means
@@ -1002,26 +1002,40 @@ def test_a_run_with_contours_stitches_the_images_by_their_contours_and_stops_the
     errors = np.array([[0.0, 0.0], [6.4, -3.0], [-4.6, 5.0]])
     records = write_line_folder(tmp_path, errors)
     s = replace(DEFAULTS, pattern="contours", dark_contacts=False, max_match_nm=20.0)
-    lines, stages = [], []
-    with pytest.raises(AnalysisFailed, match="stitched by their contours") as stopped:
-        analyse_folder(tmp_path, "images", s, records, log=lines.append,
-                       progress=lambda fraction, stage: stages.append(stage))
-    assert "Contours of image 3 of 3" in stages and "Placing image 3 of 3 by its contours" in stages
+
+    def stitched(s):  # (what the run stopped with, its log, its progress)
+        lines, stages = [], []
+        with pytest.raises(AnalysisFailed, match="stitched by their contours") as stopped:
+            analyse_folder(tmp_path, "images", s, records, log=lines.append,
+                           progress=lambda fraction, stage: stages.append(stage))
+        return stopped, lines, stages
+
+    stopped, lines, stages = stitched(s)
+    assert "Contours of image 3 of 3" in stages and "Stitching overlap 2 of 2 by its contours" in stages
     result = stopped.value.result
     assert stopped.value.stitched_only and result.moving is None
     moved = result.stitch.corrections - result.stitch.corrections[0]
     np.testing.assert_allclose(moved[:, 0], errors[:, 0], atol=0.3)  # across the lines: from the edges
     assert np.ptp(result.stitch.corrections[:, 1]) == 0              # along them: the stage position
     text = "\n".join(lines)
-    assert "Stitching by contours: 3 of 3 images placed" in text and "2 across straight edges only" in text
+    assert re.search(r"Stitching by contours: 3 of 3 images placed in \S+ s, all at once \(search 20 nm", text)
+    assert "0 placed both ways by their edges; 3 across straight edges only" in text
     assert "Overlaps after the stitching: 2 with edges in both images" in text
     assert [line for line in lines if "!!" in line] == ["!! Not compared with the design: no image has an .oas clip"]
-    assert "Contour stitching time: compare candidate shifts exactly:" in text
+    assert "Contour stitching time: list the places where each overlap fits:" in text
+    assert "Contour stitching time: solve all positions together:" in text
     assert "Contour stitching time: check overlaps after placement:" in text
-    assert "Contour stitching time: the steps of the images searched at the same time add up" in text
+    assert "Contour stitching time: the steps done at the same time add up" in text
     assert re.search(r"^Stitching by contours computes on \d+ CPU threads?$", text, re.MULTILINE)  # no GPU asked for
-    assert "Contour stitching work: images=3" in text and "exact_shifts=" in text
+    assert "Contour stitching work: images=3, overlaps=2" in text and "places=" in text
     assert "Contour stitching slowest step:" in text
+    one_by_one, lines, stages = stitched(replace(s, contour_stitching=ONE_BY_ONE))  # the way back (D220)
+    assert "Placing image 3 of 3 by its contours" in stages
+    np.testing.assert_allclose(np.diff(one_by_one.value.result.stitch.corrections, axis=0),
+                               np.diff(result.stitch.corrections, axis=0), atol=0.05)
+    before = "\n".join(lines)
+    assert re.search(r"3 of 3 images placed in \S+ s, one image after the other \(", before) and "exact_shifts=" in before
+    assert "Contour stitching time: compare candidate shifts exactly:" in before
     assert "Contour extraction:" in text and "denoise=none, upscale=1" in text
     assert "Contour extraction work: interior level of every region (group pixels and select medians):" in text
     assert "summed across workers (not run elapsed time)" in text

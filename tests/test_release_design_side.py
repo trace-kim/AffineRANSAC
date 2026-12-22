@@ -175,8 +175,9 @@ def test_inner_contours_only_needs_no_clip(tmp_path):
     _, text = run(tmp_path, records, replace(RUN, inner_from_design=False, inner_contours=True))
     assert "Inner contours only: a region with another region inside it is the background" in text
     assert "Inner side from the design" not in text
-    assert [line for line in text.splitlines() if "!!" in line] == [
-        "!! Not compared with the design: no image has an .oas clip"]  # D207: nothing to compare with
+    few_edges, no_clip = [line for line in text.splitlines() if "!!" in line]
+    assert "position is not sure" in few_edges and few_edges.endswith("['T1', 'T3']")  # hardly any in their overlaps
+    assert no_clip == "!! Not compared with the design: no image has an .oas clip"  # D207: nothing to compare with
     closed_both, open_both = contour_count(text_both)
     closed, opened = contour_count(text)
     assert closed < closed_both and opened < open_both

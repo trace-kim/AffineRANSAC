@@ -103,6 +103,16 @@ Each of these after a failure on made-up mosaics; none depends on a kind of patt
   fitting shift in five, the best of every square of 2 pixels), look-ups in sorted lists and the CPU's threads: 2.5 s
   (one by one: 16.8 s).
 - The stage's typical error read off straight lines, which show it one way only, came out as 0.6 of what it is.
+- **Blocks as a share of the image, not 128 px.** That width came from my mosaics' 1920 px. On the tests' images of 200 and
+  300 px every image was placed right and named as not sure, as an overlap there holds two such blocks at most. Now a
+  fifteenth of the image's longer side, wider where that leaves few points a block: the 1920 px mosaics come out as before
+  (931 images, the same number wrong and named). On small images (300 px, 100 px of overlap, stage ±45 nm, a hole array
+  or random shapes) 26 of 259 images were wrong, 2 of them not named, against 67 one after the other. An image whose
+  overlaps hold next to no edges is still named: there is too little to be sure of.
+- **Memory.** Every overlap's edge points stayed until the last solve: 0.31 to 0.46 MB each in the mosaics of 64 images,
+  so 3.7 to 5.4 GB for 3000 images, on top of the images' own 3.9 to 8.0 GB. They are gathered again now, batch by batch,
+  when the overlaps are lined up: 0.03 GB stay for 3000 images. The positions are the same within 0.0002 nm (9 mosaics),
+  and without a GPU it takes about 2 % longer.
 
 ## Checked: is every image where it belongs?
 

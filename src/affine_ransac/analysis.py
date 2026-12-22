@@ -65,11 +65,12 @@ class Settings:
     max_match_nm: float = setting(25.0, "SEM overlaps: pair contacts closer than this, the largest B - A stage "
                                         "offset (< pitch / 2). Stitching image by image or fingerprint: the largest "
                                         "offset between neighbouring images, any size")
-    coarse_search_px: int = setting(1, "Stitching by contours: search the max_match_nm window first on a grid this "
-                                       "many pixels apart, then pixel by pixel only near the positions that fit as "
-                                       "well as the best there. 1 = every pixel (off). Faster on a wide window; it "
-                                       "could, rarely, place an image differently. Where a pattern repeats within the "
-                                       "window, it searches the whole window instead (the log says how often)")
+    coarse_search_px: int = setting(1, "Stitching by contours one image after the other (CONTOUR_STITCHING) only: "
+                                       "search the max_match_nm window first on a grid this many pixels apart, then "
+                                       "pixel by pixel only near the positions that fit as well as the best there. "
+                                       "1 = every pixel (off). Faster on a wide window; it could, rarely, place an "
+                                       "image differently. Where a pattern repeats within the window, it searches the "
+                                       "whole window instead (the log says how often)")
     overlap_tolerance_nm: float = setting(2.0, "Stitching image by image or fingerprint: after the stitching, an "
                                                 "overlap whose two images lie further apart than this is an error. "
                                                 "(The stitching pairs contacts within a quarter of the contact "
@@ -128,6 +129,12 @@ class Settings:
                                  "mask's own placement errors. Needs placement errors larger than the noise; where "
                                  "the residuals cannot tell the shifts apart, as image by image (the log says how "
                                  "many)")
+    contour_stitching: str = setting("all at once", "Pattern contours: how the images are stitched by their contours. "
+                                     "all at once: every overlap is searched at the same time and lists every position "
+                                     "where it fits; the surest overlaps join their images first, then all positions "
+                                     "are solved together. An overlap that disagrees with all others stays off and is "
+                                     "named instead of moving its neighbours. one image after the other: each image "
+                                     "placed against the images placed before it (slower)")
     # Contour CSVs only
     tile_margin_nm: float = setting(25.0, "Tile box = bounding box of its design centres grown by this")
     # Images only
@@ -277,14 +284,14 @@ RELEASE_ONLY = {"moving_window_per_stripe", "in_image_correction",  # used by th
                 "pattern", "calibration", "inner_contours",          # (release/analysis.py, its contour
                 "inner_from_design", "max_edge_noise_px",            # diagnosis)
                 "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px",
-                "corner_margin_nm", "piece_nm", "coarse_search_px"}
+                "corner_margin_nm", "piece_nm", "coarse_search_px", "contour_stitching"}
 IMAGES_ONLY = {"layer", "datatype", "detection", "search_px", "refinement", "design_search_nm", "design_tolerance_nm",
                "min_match_fraction", "spread_flag_nm", "arrow_scale", "min_contrast", "realign", "dark_contacts",
                "detection_blur_px", "min_area_px", "max_area_px", "min_solidity", "edge_step_px", "edge_blur_px",
                "normal_span", "background_px", "upscale", "denoise", "median_px", "nlm_h", "tv_weight", "equalize",
                "clahe_clip", "clahe_tiles", "inner_contours", "inner_from_design", "max_edge_noise_px",
                "smooth_window", "edges_before_denoise", "canny_high", "canny_low_ratio", "min_length_px",
-               "corner_margin_nm", "piece_nm", "coarse_search_px"}
+               "corner_margin_nm", "piece_nm", "coarse_search_px", "contour_stitching"}
 # The settings that find the contacts in an SEM image (pipeline.find_contacts takes them by these names; D128)
 CONTOUR_SETTINGS = ("background_px", "denoise", "median_px", "nlm_h", "tv_weight", "upscale", "detection",
                     "dark_contacts", "detection_blur_px", "equalize", "clahe_clip", "clahe_tiles", "min_area_px",
@@ -304,15 +311,17 @@ PATTERN_SETTINGS = {"contacts": CONTOUR_SETTINGS, "lines": LINE_SETTINGS, "conto
                     + ("min_area_px", "max_area_px")}
 STITCH_METHODS = ("all overlaps", "measurement order first", "image by image", "fingerprint")
 BY_IMAGE = ("image by image", "fingerprint")  # stitched image by image after a placement (D133, D144)
+ALL_AT_ONCE, ONE_BY_ONE = CONTOUR_STITCHINGS = ("all at once", "one image after the other")  # pattern contours (D220)
 RANSAC_AFFINE = "RANSAC affine"
 CALIBRATIONS = ("moving window", RANSAC_AFFINE)  # MaskReg's calibrations (D195)
 CHOICES = {"ransac_placement": ("mean", "first"), "detection": ("otsu", "otsu3", "band", CANNY),
            "refinement": REFINEMENTS, "stitch_method": STITCH_METHODS, "denoise": DENOISERS, "equalize": EQUALIZERS, "pattern": PATTERNS,
-           "calibration": CALIBRATIONS}
+           "calibration": CALIBRATIONS, "contour_stitching": CONTOUR_STITCHINGS}
 # What runs saved before a setting existed did, where that differs from the setting's default: a saved run is read
 # with these (saved_settings), so that it says how it was made. Remembered parameters take the defaults instead.
 BEFORE = {"refinement": "steepest gradient",  # D122
-          "max_edge_noise_px": 0.0}  # off until its default became 0.35 (D212)
+          "max_edge_noise_px": 0.0,  # off until its default became 0.35 (D212)
+          "contour_stitching": ONE_BY_ONE}  # D220
 
 
 POSITIVE = {"max_match_nm", "overlap_tolerance_nm", "design_max_match_nm", "outlier_factor", "group_radius_nm", "ransac_threshold_nm",

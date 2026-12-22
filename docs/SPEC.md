@@ -1076,6 +1076,9 @@ uses the paired design clips directly and omits the contact-specific realignment
 is across its edge only, so two images are compared by how far their edges lie apart **across the edges**, edges
 facing the same way only; nothing is assumed about the pattern (no direction, pitch or shape). Per image, its refined
 contours (S2, D155) as edge points in nm, each with the way it faces (`edge_points`; points without an edge left out).
+MaskReg's `contour_stitching` says how they are placed: **all at once** (default, D220; *All at once, in islands*
+below) or **one image after the other**, the only way before it and from here to *Coarse to fine* (runs saved before
+are read as made so, `BEFORE`).
 `placed_by_contours` places the images one at a time, as `placed_image_by_image` places contacts: the image with the
 most edge points in its overlaps stays, then one image at a time against all its placed neighbours at once:
 1. `mismatch`: for **every shift on the pixel grid** up to `max_match_nm` each way, the mean squared distance from its
@@ -1165,9 +1168,10 @@ requested comparison with TV denoising and 4× upscaling, including timings and 
 `mismatch` builds its grid with `search_grid` (`SearchGrid`: the points kept within two bins of the part searched
 first, then rounded as before; the same cells), and `correlated` correlates on it.
 
-**Coarse to fine (D213; MaskReg `coarse_search_px`, 1 = off, by default).** The images' stitching only; the design
-clips' stitching and `best_offset` search every pixel. With f = `coarse_search_px` > 1, each choice searches the
-window in two levels, then goes on as above:
+**Coarse to fine (D213; MaskReg `coarse_search_px`, 1 = off, by default).** The images' stitching one after the other
+only; the design clips' stitching and `best_offset` search every pixel, and all at once does not use it (the log says
+so where it is set). With f = `coarse_search_px` > 1, each choice searches the window in two levels, then goes on as
+above:
 1. *Coarse* (`near_best`): per placed neighbour, `mismatch` with the bin f · pixel and the reach
    ⌈`max_match_nm` / (f · pixel)⌉, the gate `GATE_PX` coarse bins, kept per (image, neighbour) as the pixel
    surfaces are and dropped when the image is placed. Summed over the neighbours, `coarse_fit` at the coarse bin,
@@ -1215,27 +1219,30 @@ that an undecided one does not decide for its neighbours. An image sharing fewer
 its placed neighbours is not placed (NaN, logged). `overlap_distances`: after the placement, per overlap the rms
 distance across the edges between the two images' paired edges, the check that needs no trust in the placement
 (logged: the median over the overlaps and the largest).
-The run (`release/analysis.stitch_by_contours`): every image's contours in worker processes, the placement (one
-process; the status bar counts the images placed; `lined_up` only on the image's edge points in its overlaps), the two
-summary log lines and the extraction/stitching timings (D164/D165); then each image's design placed on its contours
-and every pattern measured there (S6, *Contours against the design*, D207, D215, D216); then the patterns
-measured both ways calibrated as contacts are, and the run saved (D209). **Without a design clip it stops** after
-the stitching, as an `AnalysisFailed` marked `stitched_only`, whose result (no contacts; the corrections in `stitch`)
-the Stitching tab shows; nothing is saved. The tab's status shows those log lines; *Load contours*
+The run (`release/analysis.stitch_by_contours`): every image's contours in worker processes, the placement
+(`placed_images`, one process; the status bar counts the overlaps looked at, or, one after the other, the images
+placed), the summary log lines (how many images were placed and which way, what is not sure or does not fit with `!!`,
+how far the overlaps' edges then lie apart) and the extraction/stitching timings (D164/D165); then each image's design
+placed on its contours and every pattern measured there (S6, *Contours against the design*, D207, D215, D216); then the
+patterns measured both ways calibrated as contacts are, and the run saved (D209). **Without a design clip it stops**
+after the stitching, as an `AnalysisFailed` marked `stitched_only`, whose result (no contacts; the corrections in
+`stitch`) the Stitching tab shows; nothing is saved. The tab's status shows those log lines; *Load contours*
 (`read_any_contours`) draws the detected and refined contours, open ones open, those of the tiles in view, at the
-placement shown; no centres. Not used with contours: `stitch_method`, `min_matched`, the in-image correction. A run
-with `pattern` lines (D153) is still refused. Synthetic (`tests/test_contour_stitching.py`, edge points of known
-stage errors, noise 0.3 nm): circles, both ways within 0.2 nm; straight lines, across within 0.1 nm and along
-unchanged; lines a pitch apart with a stage error above half a pitch, the nearest position, a whole pitch off,
-flagged; lines with their own roughness of 1.5 nm, the true row and the position along within a pixel, not flagged.
-`tests/test_release.py`: a folder of three images of rendered bright lines, across within 0.3 nm.
+placement shown; no centres. Not used with contours: `stitch_method` (theirs is `contour_stitching`), `min_matched`,
+the in-image correction. A run with `pattern` lines (D153) is still refused. Synthetic
+(`tests/test_contour_stitching.py`, edge points of known stage errors, noise 0.3 nm, one image after the other):
+circles, both ways within 0.2 nm; straight lines, across within 0.1 nm and along unchanged; lines a pitch apart with a
+stage error above half a pitch, the nearest position, a whole pitch off, flagged; lines with their own roughness of
+1.5 nm, the true row and the position along within a pixel, not flagged. `tests/test_release.py`: a folder of three
+images of rendered bright lines, across within 0.3 nm, both ways of placing them.
 
-**All at once, in islands (D220).** Being built in steps; MaskReg does not use it yet. Instead of one image after the
-other, **every overlap** (a pair of images whose fields overlap) is searched at the same time, on its own and from the
-stage positions, and hands in **every separate place where it fits**; which of them is right is settled together with
-its neighbours. Two things put a plain all-at-once solve wrong, every image off by a part of the error: an overlap that
-hands in one reading cannot take back a wrong one, and least squares shares a big misfit out over all images instead of
-leaving it where it is. The lists of places take away the first, the solve (step 9) the second.
+**All at once, in islands (D220).** How MaskReg stitches the images by their contours unless `contour_stitching` says
+otherwise. Instead of one image after the other, **every overlap** (a pair of images whose fields overlap) is searched
+at the same time, on its own and from the stage positions, and hands in **every separate place where it fits**; which of
+them is right is settled together with its neighbours. Two things put a plain all-at-once solve wrong, every image off
+by a part of the error: an overlap that hands in one reading cannot take back a wrong one, and least squares shares a
+big misfit out over all images instead of leaving it where it is. The lists of places take away the first, the solve
+(step 9) the second.
 
 *Where every overlap fits* (`contour_places.overlap_places`):
 1. *Every shift* (`overlap_edges`, `contour_gpu.closeness_sums`): the measure of `mismatch`, step 1 of the placement
@@ -1252,14 +1259,16 @@ leaving it where it is. The lists of places take away the first, the solve (step
    most `SAMPLE` 2400 of the points that do not share noise); of those that end in one square of 2 pixels the best is
    kept. Along straight lines that leaves none further than two gates from the next, so a line stays one place below.
 4. *How much worse each place is than the best one* (`spreads_worse`), on the points both can compare, block by block
-   of the overlap (`BLOCK_PX` 128 px, wider where there would be more than `MOST_BLOCKS` 64): the mean difference of the
-   two misfits in **spreads** (standard deviations) of how much it varies from block to block. So the image's own noise
-   and distortion say how much a difference means; nothing is assumed about them. A smooth distortion makes neighbouring
-   blocks say the same thing twice, so their products count too (Bartlett weights, blocks up to `LAGS` 3 apart; never
-   less than independent blocks give), and what taking the mean from the same blocks hides of it is put back; the blocks
-   then count as the fewer independent ones they are worth (Satterthwaite), and few of them know their spread badly
-   (Student's t, given as spreads of a normal distribution). A difference below `ALIKE` 1 % of the misfit is rounding,
-   not evidence. The best place is the one no other beats by more than half a spread.
+   of the overlap (`blocks_of`: a fifteenth of the images' longer side wide, `BLOCKS_ALONG`, as a distortion is smooth
+   over the image however many pixels that has; wider where there would be more than `MOST_BLOCKS` 64, or fewer than ten
+   points a block on average): the mean difference of the two misfits in **spreads** (standard deviations) of how much
+   it varies from block to block. So the image's own noise and distortion say how much a difference means; nothing is
+   assumed about them. A smooth distortion makes neighbouring blocks say the same thing twice, so their products count
+   too (Bartlett weights, blocks up to `LAGS` 3 apart; never less than independent blocks give), and what taking the
+   mean from the same blocks hides of it is put back; the blocks then count as the fewer independent ones they are worth
+   (Satterthwaite), and few of them know their spread badly (Student's t, given as spreads of a normal distribution). A
+   difference below `ALIKE` 1 % of the misfit is rounding, not evidence. The best place is the one no other beats by
+   more than half a spread.
 
 *Which place is right* (`contour_islands.placed_all_at_once`; a **border**: all overlaps between two groups of images):
 5. *The stage's word*: how far the shift of a border lies from where the stage puts it, by the stage's typical error
@@ -1284,19 +1293,25 @@ leaving it where it is. The lists of places take away the first, the solve (step
    more as one, against all images around it (`still_weak`).
 9. *All positions together, once*: every overlap, those without a say so far too, takes its own place that the islands
    mean (`own_places`: the least sum of squares of the spreads it fits worse and of its distance from there, in 6
-   pixels) and is lined up exactly from it (`lined_up`, as in the placement one by one, all overlaps in batches). Then
-   one solve (`Springs`, `solved`): first the smallest **sum of distances**, where one big misfit costs no more than
-   several small ones and so stays where it is instead of being shared out, an image most of whose overlaps disagree
-   being trusted less; from there least squares, an overlap off by more than three times the usual weighted down by the
-   square of that. A direction no edge measures (along straight lines) stays where the islands put it. The image with
-   the most edge points paired stays at its stage position.
-10. *What is told* (`AllAtOnce`): images no edge joins to the largest island are left out (NaN). `doubtful`: placed, but
-   with a lead below 3 spreads, alone or as part of a weakly joined group, or fitted by none of its overlaps in the
-   end. `astray`: overlaps that have a place and yet end more than 6 pixels off.
+   pixels) and is lined up exactly from it (`lined_up`, as in the placement one by one, all overlaps in batches; each
+   batch gathers its edge points again, as those of all overlaps, kept since the search, would take nearly as much
+   memory again as the images' own). Then one solve (`Springs`, `solved`): first the smallest **sum of distances**,
+   where one big misfit costs no more than several small ones and so stays where it is instead of being shared out, an
+   image most of whose overlaps disagree being trusted less; from there least squares, an overlap off by more than three
+   times the usual weighted down by the square of that. A direction no edge measures (along straight lines) stays where
+   the islands put it. The image with the most edge points paired stays at its stage position.
+10. *What is told* (`AllAtOnce`; the log, `all_at_once_text`): images no edge joins to the largest island are left out
+   (NaN, `!!`). `doubtful` (`!!`): placed, but with a lead below 3 spreads, alone or as part of a weakly joined group, or
+   fitted by none of its overlaps in the end; an image whose overlaps hold edges in fewer than 5 blocks together is
+   always among them, as the most they can say is the root of twice their blocks. `astray` (`!!`): overlaps of two placed
+   images that have no place within 6 pixels of where these ended, though they hold enough edges to tell (a veto of 3 or
+   more; the corner of two images may hold next to none). Without `!!`: how many images the stage's word decided
+   (several places open to the edges alone), as on any repeating pattern.
 
 What it cannot do: tell repeats that look all alike where the stage is off by about half a repeat, as nothing in the
 images does (an image is then right or whole repeats off, and nearly always named); keep repeats closer than about 12
-pixels apart (they count as one place).
+pixels apart (they count as one place); read an overlap that the stage's error all but closes, whose list then holds
+wrong places only, if any.
 Synthetic (`tests/test_contour_islands.py`): an overlap 100 nm off moves nobody and stays 100 nm off; 5 of 100 overlaps
 surely wrong shift no region; the right repeat for every image where the edges or the stage can tell, named where
 neither can; an image of another pattern left out or named, a stretched one, and neither moves another.
@@ -1901,11 +1916,12 @@ red where longer than half the contact spacing (paired with a neighbouring desig
 the overlaps not matched (boxes filled in the colour of their stitching: measured orange, design blue) and the tiles not stitched (thick red outlines), each a layer of its own, off at start like the tile names (dark text on white labels, D108), D76, D107; the **status line** above the plot grades the stitching, worst first (D109): *Error* (red) when SEM overlaps look paired one contact row off (`ReleaseResult.slipped`, the slipped-pair check of D75, kept with the run; a run saved before has none, which the line says) or, stitched image by image, do not line up (D137), *Warning* (red) when tiles are not stitched (their contacts are not measured), else *Stitching OK* (green), amber *with overlaps not matched* when some overlaps were left out, saying how many of them are corner overlaps; then both stitchings' counts; the legend lists only the layers shown (a click on an entry unticks its layer); **a click** (D112) on a tile shows that tile alone (outlined black on white, named; its SEM image and design pattern in front of the others, so its own image shows in its overlaps) and, beside the plot, in words, what is wrong with it: each overlap not matched, in which stitching, with a *show why* link; the neighbours of its other overlaps; in an overlap the tile whose centre is nearer is taken. With *Overlaps not matched* shown, a click in such a box (the smallest holding the point), or *show why* (which also zooms to it), shows only the overlap's two tiles (solid and dashed outlines, both named) and each one's contacts in the box, where they were compared (nominal placement; the measured contacts of an image aligned by hand where its pin started them, D196), filled for the first and hollow for the second (circles measured, squares design), named in the legend, and gives the verdict in words (pairs found and needed, each one's contacts in it); a click beside every tile clears the selection; **Load SEM images** reads the images in the background,
 downsampled by a whole factor to stay under 4·10⁸ pixels in memory, `release/analysis.read_display_images`; an opacity slider, D80; read once for every tab (D198: loaded from the Registration or Contact size tab, the box here is enabled, not ticked); **Load design** fills every `.oas` file's contacts in its stripe's colour, D93, in the tone the analysis read it: a tone-reversed file shows its holes, `release/analysis.drawn_outlines`, D106; **Load contours**, D113, detects and refines every SEM image again as the run did, `release/analysis.read_contours`, in worker processes, the centres the run used checked against its own (the run's in-image map, if any, removed from them first: D141), with `!!` where they differ, then four layers like the others, ticked once loaded: *Detected contours* and *Detected centres* (the detection method's, magenta) and *Refined contours* and *Refined centres* (after edge refinement, cyan; named after the run's edge rule, D122), every contour at full resolution; the contours are drawn for the contacts in view only, none when more than `MAX_CONTOURS` = 5000 are (a note says to zoom in); not saved with the run; the legend of the measured centres names the method the run used; **Method** (D195), the
 last control of the row of the placement and the layers: the stitching methods (`analysis.STITCH_METHODS`), showing
-the run's `stitch_method`; choosing another keeps it as the current parameter (the Parameters window shows it) and
-restarts the analysis at once, without a question, as a parameter change whose restart was accepted
+the run's `stitch_method`, or for a run of pattern contours its own two ways, showing its `contour_stitching` (*all at
+once*, *one image after the other*, D220); choosing another keeps it as the current parameter (the Parameters window
+shows it) and restarts the analysis at once, without a question, as a parameter change whose restart was accepted
 (`MaskRegWindow.choose`): from the stitching, an image folder's images read from the store (D193), a test run's images
 again and nothing saved (D194), a failed run (`AnalysisFailed`, its Stitching tab alone) too; greyed out while a job
-runs and where the pattern fixes the stitching (horizontal L/S, pattern contours), with the reason in its tooltip;
+runs and where the pattern fixes the stitching (horizontal L/S), with the reason in its tooltip;
 between jobs it shows the run's method again, so that a choice whose run was cancelled or failed goes back to it;
 **Align by hand...** and **Pins...** (D196), the last controls of the row of *Load SEM images*: see *Alignment by hand*
 below) and
@@ -2563,7 +2579,7 @@ interior medians with grouped selection (S2). The first-image solver and separat
 research app's `SettingsDialog` with one row on top: *Saved parameters* (a drop-down of the saved sets, by name in any
 case), **Load**, **Save as...** and **Delete**, and a line saying what was done. **Sections (D147):** the parameters
 are shown under headings that fold and unfold them, in the order the analysis runs (`parameters_dialog.SECTIONS`;
-`SettingsDialog(sections=...)`, the research app keeps one list): *Stitching* (`stitch_method`,
+`SettingsDialog(sections=...)`, the research app keeps one list): *Stitching* (`stitch_method`, `contour_stitching`,
 `overlap_tolerance_nm`), *In-image correction* (`in_image_correction`) and *Registration* (`calibration`, D195,
 `moving_window_um`, `moving_step_um`, `moving_window_per_stripe`) open; *Contour detection* (`CONTOUR_SETTINGS`, image folders) and
 *Advanced* (`max_match_nm`, `outlier_factor`, `min_matched`, `design_max_match_nm`, `design_search_nm`,

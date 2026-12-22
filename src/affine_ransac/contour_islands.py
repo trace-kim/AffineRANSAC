@@ -30,7 +30,8 @@ from scipy.sparse.linalg import splu
 
 from affine_ransac.contour_compute import current
 from affine_ransac.contour_pairs import DISTANCES, pair_sums
-from affine_ransac.contour_places import OverlapEdges, Places, across_step, edge_pairs, overlap_places
+from affine_ransac.contour_places import (Places, across_step, around_overlap, batches_of, edge_pairs, overlap_edges,
+                                          overlap_places)
 from affine_ransac.contour_stitching import GATE_PX, MIN_POINTS, WELL_MEASURED, ContourChoice, EdgePoints, tile_box
 from affine_ransac.overlap import overlapping_pairs
 from affine_ransac.step_log import StepLog, timed
@@ -74,9 +75,9 @@ class AllAtOnce:
     """All images placed at once (placed_all_at_once)."""
     corrections: np.ndarray        # (n, 2) added to the stage positions, nm; NaN: left out
     choices: list[ContourChoice]   # per image placed, over the overlaps that fit, as placed_by_contours reports them
-    doubtful: list[int]            # the images placed for which another place fits nearly as well (DOUBT), or that no
-                                   # overlap fits in the end
-    astray: list[tuple[int, int]]  # the overlaps whose edges lie more than APART_PX off in the end
+    doubtful: list[int]            # the images placed without being sure of it (DOUBT): another place fits nearly as
+                                   # well, or their overlaps hold too few edges to tell; or no overlap fits in the end
+    astray: list[tuple[int, int]]  # the overlaps whose edges do not lie on each other in the end (overlaps_astray)
 
 
 def lists_of(pairs: list, places: list[Places], bin_nm: float) -> Lists:
@@ -418,29 +419,36 @@ def trimmed(sums):
     return found
 
 
-def lined_up(overlaps: list[OverlapEdges], shift_nm: np.ndarray, bin_nm: float) -> tuple[np.ndarray, np.ndarray]:
-    """contour_stitching.lined_up of every overlap from its shift ((m, 2) nm), all of them in batches on the GPUs, or on
-    the CPU threads: (the shifts made exact; per overlap the sums of n n^T of the pairs kept, xx, xy, yy, the pairs and
-    their mean square distance, nm²)."""
+def lined_up(edges: list[EdgePoints], boxes: list, pairs: list, shift_nm: np.ndarray, bin_nm: float
+             ) -> tuple[np.ndarray, np.ndarray]:
+    """contour_stitching.lined_up of these overlaps (pairs; edges, boxes: overlap_places') from their shifts ((m, 2)
+    nm), in batches on the GPUs, or on the CPU threads: (the shifts made exact; per overlap the sums of n n^T of the
+    pairs kept, xx, xy, yy, the pairs and their mean square distance, nm²). A batch gathers its edge points itself:
+    kept since the search, those of all overlaps would take nearly as much memory again as the images' own."""
     gate = GATE_PX * bin_nm
 
+    def points_of(e):
+        i, j, _ = pairs[e]
+        return overlap_edges(around_overlap(edges[i], boxes[i], edges[j], boxes[j], APART_PX, bin_nm, shift_nm[e]),
+                             bin_nm)
+
     def work(batch, xp):
-        pairs = edge_pairs([overlaps[e] for e in batch], sample=False)
-        pairs = pairs if xp is np else pairs.on(xp)
-        shift, found, active = shift_nm[batch] / gate, np.zeros((len(batch), 7)), np.arange(len(batch))
+        points = edge_pairs(current().map(points_of, batch))
+        points = points if xp is np else points.on(xp)
+        move, found, active = np.zeros((len(batch), 2)), np.zeros((len(batch), 7)), np.arange(len(batch))  # in gates
         for _ in range(10):
-            found[active] = trimmed(pair_sums(xp, pairs, active, shift[active], shift[active], BINS, DISTANCES))
-            shift[active] += found[active, :2]
+            found[active] = trimmed(pair_sums(xp, points, active, move[active], move[active], BINS, DISTANCES))
+            move[active] += found[active, :2]
             active = active[np.hypot(found[active, 0], found[active, 1]) * gate >= SAME_NM]
             if not len(active):
                 break
-        return shift * gate, found[:, 2:] * [1, 1, 1, 1, gate ** 2]
+        return shift_nm[batch] + move * gate, found[:, 2:] * [1, 1, 1, 1, gate ** 2]
 
-    points = np.cumsum([len(o.mine) + len(o.theirs) for o in overlaps])
-    number = points // current().cells_at_once() if current().devices else np.arange(len(overlaps))
-    batches = [np.flatnonzero(number == k) for k in np.unique(number)]
-    found = [(np.zeros((0, 2)), np.zeros((0, 5))), *current().batches(work, batches)]
-    return tuple(np.concatenate([f[c] for f in found]) for c in (0, 1))
+    shift, measured = shift_nm.copy(), np.zeros((len(pairs), 5))
+    batches = batches_of(boxes, pairs, APART_PX, bin_nm, 8 * current().cells_at_once())  # few cells hold an edge point
+    for batch, (exact, sums) in zip(batches, current().batches(work, batches)):
+        shift[batch], measured[batch] = exact, sums
+    return shift, measured
 
 
 class Springs:
@@ -524,6 +532,16 @@ def weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
     return float(values[order[np.searchsorted(total, total[-1] / 2)]])
 
 
+def overlaps_astray(lists: Lists, t: np.ndarray, placed: np.ndarray) -> list[tuple[int, int]]:
+    """The overlaps of two placed images (a bool array) without a place of their own where t (n, 2) puts these, though
+    they hold enough edges to tell (a veto of DOUBT or more; the corner of two images may hold next to none)."""
+    off = np.abs(lists.xy - (t[lists.second] - t[lists.first])[lists.overlap]).max(axis=1)
+    fits = np.zeros(len(lists.weight), bool)
+    fits[lists.overlap[off <= lists.apart_nm]] = True
+    astray = placed[lists.first] & placed[lists.second] & ~fits & (lists.veto >= DOUBT)
+    return list(zip(lists.first[astray].tolist(), lists.second[astray].tolist()))
+
+
 def placed_all_at_once(edges: list[EdgePoints], centers: np.ndarray, fovs: np.ndarray, search_nm: float, bin_nm: float,
                        progress=lambda done, total: None, *, log: StepLog | None = None) -> AllAtOnce:
     """All images placed by their contours at the same time. The arguments are placed_by_contours'; progress(overlaps
@@ -535,9 +553,9 @@ def placed_all_at_once(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
                           places=0)
     if not pairs:  # one image, or images that do not overlap: the first alone
         return AllAtOnce(np.where(np.arange(n)[:, None] == 0, [0.0, 0.0], np.nan), [], [], [])
-    overlaps, places = overlap_places(edges, [tile_box(c, f) for c, f in zip(centers, fovs)], pairs,
-                                      int(np.ceil(search_nm / bin_nm)), bin_nm, progress, log=log)
-    lists = lists_of(pairs, places, bin_nm)
+    boxes = [tile_box(center, fov) for center, fov in zip(centers, fovs)]
+    lists = lists_of(pairs, overlap_places(edges, boxes, pairs, int(np.ceil(search_nm / bin_nm)), bin_nm, progress,
+                                           log=log), bin_nm)
     with timed(log, "join the images into islands"):
         with_a_say, t, island, weak = islands_of(lists, n)
     with timed(log, "ask every image again"):
@@ -545,17 +563,15 @@ def placed_all_at_once(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         weak = still_weak(with_a_say, t, island, weak)
 
     largest = island == np.bincount(island).argmax()
-    astray = largest[lists.first] & largest[lists.second] & (np.diff(lists.start) > 0)  # until they turn out to fit
-    between = np.flatnonzero(astray)  # the overlaps between the images placed that have a place at all
+    between = np.flatnonzero(largest[lists.first] & largest[lists.second] & (np.diff(lists.start) > 0))
     with timed(log, "line every overlap up exactly"):
-        shift, measured = lined_up([overlaps[e] for e in between], own_places(lists, t)[between], bin_nm)
+        shift, measured = lined_up(edges, boxes, [pairs[e] for e in between], own_places(lists, t)[between], bin_nm)
     enough = measured[:, 3] >= MIN_POINTS
     between, shift, measured = between[enough], shift[enough], measured[enough]
     first, second = lists.first[between], lists.second[between]
     with timed(log, "solve all positions together"):
         moves, off = solved(Springs(n, first, second, shift - (t[second] - t[first]), measured[:, :3]))
     t, fits = t + moves, off <= lists.apart_nm
-    astray[between[fits]] = False
 
     of_image = np.zeros((n, 5))  # measured of its overlaps that fit added up, the last column as a sum of squares
     for image in (first, second):
@@ -568,8 +584,7 @@ def placed_all_at_once(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         choices.append(choice_of(k, corrections[k], of_image[k], word.places))
         if weak[k] or word.sure < DOUBT or not word.stays or (of_image[k, 3] == 0 and k != stays):
             doubtful.append(k)
-    return AllAtOnce(corrections, choices, doubtful,
-                     list(zip(lists.first[astray].tolist(), lists.second[astray].tolist())))
+    return AllAtOnce(corrections, choices, doubtful, overlaps_astray(lists, t, largest))
 
 
 def choice_of(k: int, correction: np.ndarray, measured: np.ndarray, places: int) -> ContourChoice:

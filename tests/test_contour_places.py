@@ -11,8 +11,8 @@ import pytest
 from affine_ransac import contour_gpu, contour_grid
 from affine_ransac.contour_compute import Compute, computing
 from affine_ransac.contour_pairs import BLOCKS, DISTANCES, WHOLE, pair_sums
-from affine_ransac.contour_places import (MOST_BLOCKS, batches_of, blocks_of, edge_pairs, fitting_shifts, overlap_edges,
-                                          overlap_places, spreads_worse)
+from affine_ransac.contour_places import (MOST_BLOCKS, around_overlap, batches_of, blocks_of, edge_pairs, fitting_shifts,
+                                          overlap_edges, overlap_places, spreads_worse)
 from affine_ransac.contour_stitching import (GATE_PX, EdgePoints, across_distances, facing_tree, grid_shifts, mismatch,
                                              search_grid, tile_box)
 from affine_ransac.overlap import overlapping_pairs
@@ -27,15 +27,16 @@ def boxes_of(centers, fovs):
     return [tile_box(c, f) for c, f in zip(centers, fovs)]
 
 
-def two_overlaps(rng):
-    """The overlaps of a column of three images of circles and of two images of holes, ready to be compared."""
-    found = []
+def some_overlaps(rng):
+    """The overlaps of a column of three images of circles and of two images of holes, ready to be compared: (all their
+    points, a sample of them block by block)."""
+    around = []
     for edges, centers, fovs in (column(circles(rng), np.zeros((3, 2)), rng),
                                  wide_mosaic(holes(rng, 80.0, 15.0), np.zeros((2, 2)), rng, 2)):
         boxes = boxes_of(centers, fovs)
-        found += [overlap_edges(edges[i], boxes[i], edges[j], boxes[j], 20, PIXEL)[0]
-                  for i, j, _ in overlapping_pairs(centers, fovs)]
-    return found
+        around += [around_overlap(edges[i], boxes[i], edges[j], boxes[j], 20, PIXEL)
+                   for i, j, _ in overlapping_pairs(centers, fovs)]
+    return [overlap_edges(a, PIXEL) for a in around], [overlap_edges(a, PIXEL, 100.0) for a in around]
 
 
 def some_shifts(rng, overlaps, each=6):
@@ -58,15 +59,15 @@ def sums_of_the_tree(overlap, shift, other):
 
 def test_the_pairs_are_those_of_the_placement_one_by_one_and_groups_add_up_to_the_whole():
     rng = np.random.default_rng(220)
-    overlaps = two_overlaps(rng)
-    pairs, (which, shift, other) = edge_pairs(overlaps, sample=False), some_shifts(rng, overlaps)
+    overlaps, sampled = some_overlaps(rng)
+    pairs, (which, shift, other) = edge_pairs(overlaps), some_shifts(rng, overlaps)
     whole = pair_sums(np, pairs, which, shift, other)
     for q, e in enumerate(which):
         expected = sums_of_the_tree(overlaps[e], shift[q].astype(np.float32), other[q].astype(np.float32))
         assert expected[6] > 0 and np.array_equal(whole[q, 0, 6:], expected[6:])  # the pairs, the points compared
         np.testing.assert_allclose(whole[q, 0, :6], expected[:6], atol=0.01)
 
-    sample = edge_pairs(overlaps, sample=True)
+    sample = edge_pairs(sampled)
     by_block = pair_sums(np, sample, which, shift, other, MOST_BLOCKS, BLOCKS)
     np.testing.assert_array_equal(by_block.sum(axis=1), pair_sums(np, sample, which, shift, other)[:, 0])
     assert (np.count_nonzero(by_block[:, :, 7], axis=1) > 1).all()
@@ -81,10 +82,10 @@ def test_a_gpu_gives_the_bits_of_the_cpu():
     import cupy
 
     rng = np.random.default_rng(221)
-    overlaps = two_overlaps(rng)
+    overlaps, sampled = some_overlaps(rng)
     which, shift, other = some_shifts(rng, overlaps, 40)
-    for sample, groups, by in ((False, 1, WHOLE), (True, MOST_BLOCKS, BLOCKS), (False, 256, DISTANCES)):
-        pairs = edge_pairs(overlaps, sample)
+    for points, groups, by in ((overlaps, 1, WHOLE), (sampled, MOST_BLOCKS, BLOCKS), (overlaps, 256, DISTANCES)):
+        pairs = edge_pairs(points)
         on_cpu = pair_sums(np, pairs, which, shift, other, groups, by)
         np.testing.assert_array_equal(pair_sums(cupy, pairs.on(cupy), which, shift, other, groups, by), on_cpu)
 
@@ -172,6 +173,8 @@ def test_blocks_are_widened_where_there_would_be_too_many():
         block, (down, across) = blocks_of(xy, np.array([900.0, 50.0]), side)
         assert down * across <= MOST_BLOCKS and block.max() < down * across and block.min() == 0
         assert (down, across) == (1, 9) if side == 100 else down * across > MOST_BLOCKS / 2
+    _, (down, across) = blocks_of(xy[:60], np.array([900.0, 50.0]), 100.0)  # few points: ten or more to a block
+    assert 3 <= down * across <= 6
 
 
 def test_batches_hold_every_overlap_once_and_no_more_cells_than_allowed():
@@ -214,8 +217,7 @@ def listed(images, search_nm=WINDOW, **how):
     edges, centers, fovs = images
     pairs = overlapping_pairs(centers, fovs)
     with computing(**how):
-        overlaps, places = overlap_places(edges, boxes_of(centers, fovs), pairs, int(search_nm / PIXEL), PIXEL)
-    return pairs, overlaps, places
+        return pairs, overlap_places(edges, boxes_of(centers, fovs), pairs, int(search_nm / PIXEL), PIXEL)
 
 
 def test_shapes_leave_the_true_shift_alone_on_the_list_and_repeats_all_of_them():
@@ -223,7 +225,7 @@ def test_shapes_leave_the_true_shift_alone_on_the_list_and_repeats_all_of_them()
     errors = rng.uniform(-40, 40, (4, 2))
     for jitter in (15.0, 0.0):
         images = wide_mosaic(holes(rng, 100.0, jitter), errors, rng, 2)
-        for (i, j, _), found in zip(*listed(images)[::2]):
+        for (i, j, _), found in zip(*listed(images)):
             off = found.xy - (errors[j] - errors[i])
             true = np.argmin(np.hypot(*off.T))
             assert np.abs(off[true]).max() < 0.5
@@ -241,20 +243,20 @@ def test_shapes_leave_the_true_shift_alone_on_the_list_and_repeats_all_of_them()
 def test_lines_say_nothing_along_them_and_images_without_edges_nothing_at_all():
     rng = np.random.default_rng(10)
     images = column(vertical_lines(rng), [[0, 0], [4, 3]], rng)
-    found = listed(images, 25.0)[2][0]
+    found = listed(images, 25.0)[1][0]
     off = found.xy[:, 0] - 4
     assert len(found.xy) > 3 and np.abs(off - 60 * np.rint(off / 60)).max() < 0.5
     assert (found.measures[:, 2] < 1e-6 * found.measures[:, 0]).all()  # n n^T: yy against xx
     empty = EdgePoints(np.empty((0, 2)), np.empty((0, 2)), PIXEL)
-    _, overlaps, places = listed(([images[0][0], empty], *images[1:]), 25.0)
-    assert overlaps == [None] and len(places[0].xy) == 0 and places[0].weight == 0
+    _, places = listed(([images[0][0], empty], *images[1:]), 25.0)
+    assert len(places) == 1 and len(places[0].xy) == 0 and places[0].weight == 0
 
 
 def test_along_straight_lines_the_places_are_few_and_near_enough_to_be_one():
     # Every shift along the lines fits. Listed at most two gates apart they are one place each line (contour_islands),
     # and no more than every second pixel, as a whole border's are compared.
     rng = np.random.default_rng(12)
-    for found in listed(wide_mosaic(vertical_lines(rng, extent=1800.0), rng.uniform(-10, 10, (4, 2)), rng, 2))[2]:
+    for found in listed(wide_mosaic(vertical_lines(rng, extent=1800.0), rng.uniform(-10, 10, (4, 2)), rng, 2))[1]:
         line = np.rint((found.xy[:, 0] - found.xy[found.against.argmin(), 0]) / 60)
         assert len(np.unique(line)) >= 4
         for k in np.unique(line):
@@ -270,9 +272,9 @@ def test_the_lists_are_the_same_bit_for_bit_whatever_computes_them(pattern):
                "lines": lambda: vertical_lines(rng, 1.0, 1800.0)}[pattern]()
     images = wide_mosaic(outline, rng.uniform(-40, 40, (6, 2)), rng, 3)
     ways = [listed(images, threads=1), listed(images, threads=6)] + ([listed(images, gpus=1)] if HAS_GPU else [])
-    assert sum(len(p.xy) for p in ways[0][2]) >= len(ways[0][0]) > 8
-    for _, _, places in ways[1:]:
-        for one, other in zip(ways[0][2], places):
+    assert sum(len(p.xy) for p in ways[0][1]) >= len(ways[0][0]) > 8
+    for _, places in ways[1:]:
+        for one, other in zip(ways[0][1], places):
             assert np.array_equal(one.xy, other.xy) and np.array_equal(one.against, other.against)
             assert np.array_equal(one.measures, other.measures)
             assert (one.weight, one.veto) == (other.weight, other.veto)

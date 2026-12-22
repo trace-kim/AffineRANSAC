@@ -70,7 +70,7 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 from scipy.spatial import cKDTree
 
-from affine_ransac.analysis import BY_IMAGE, CALIBRATIONS, RANSAC_AFFINE, STITCH_METHODS, ContactSizes, better_text
+from affine_ransac.analysis import BY_IMAGE, CALIBRATIONS, CHOICES, RANSAC_AFFINE, ContactSizes, better_text
 from affine_ransac.geometry.affine import apply_affine, recentre
 from affine_ransac.overlap import points_in_box
 from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, StitchResult, contact_spacing,
@@ -341,8 +341,9 @@ class StitchingView(QtWidgets.QWidget):
         """on_load_images(): called by Load SEM images (None, or a result without images: button disabled);
         on_load_design(): the same for Load design (a result without .oas files: disabled); on_load_contours(): the
         same for Load contours (no images: disabled); not_measured: of a failed run, tile index -> why it was not
-        measured (a layer Tiles not measured; None: no such layer); on_method(stitch_method): called when another
-        stitching method is chosen in Method (D195; the app restarts the analysis; None: no Method chooser);
+        measured (a layer Tiles not measured; None: no such layer); on_method(setting, value): called when another
+        stitching method is chosen in Method (D195; stitch_method, or contour_stitching in a run of pattern contours,
+        D220; the app restarts the analysis; None: no Method chooser);
         on_align(tile): called by Align by hand... with the image selected (D196; enabled with one image selected, no
         job running, in a run pins are for); on_pins(): called by Pins... (enabled when the run has pins, no job
         running); None: that button disabled."""
@@ -430,15 +431,17 @@ class StitchingView(QtWidgets.QWidget):
             box.toggled.connect(self.update_visibility)
             controls.addWidget(box)
             self.boxes[name] = box
-        # The stitching method (D195): another one restarts the analysis from the stitching (on_method, the app's)
+        # The stitching method (D195): another one restarts the analysis from the stitching (on_method, the app's);
+        # pattern contours has two ways of its own (D220)
+        by_contours = r.kind == "images" and r.settings.pattern == "contours"
+        self.method_setting = "contour_stitching" if by_contours else "stitch_method"
         self.method_label, self.method = QtWidgets.QLabel("Method:"), QtWidgets.QComboBox()
-        self.method.addItems(STITCH_METHODS)
+        self.method.addItems(CHOICES[self.method_setting])
         self.method_fixed = ("Horizontal L/S stitches the heights of its centres over all overlaps" if r.horizontal_ls
-                             else "Pattern contours stitches the images by their contours"
-                             if r.settings.pattern == "contours" else None)  # the pattern fixes it
-        self.method.setToolTip(self.method_fixed or "How the images were stitched (stitch_method). Choosing another "
-                               "restarts the analysis from the stitching: an image folder reads its images from the "
-                               "store")
+                             else None)  # the pattern fixes it
+        self.method.setToolTip(self.method_fixed or f"How the images were stitched ({self.method_setting}). Choosing "
+                               f"another restarts the analysis from the stitching: an image folder reads its images "
+                               f"from the store")
         controls.addSpacing(16)
         controls.addWidget(self.method_label)
         controls.addWidget(self.method)
@@ -447,7 +450,8 @@ class StitchingView(QtWidgets.QWidget):
             self.method.hide()
         else:
             self.method.currentTextChanged.connect(
-                lambda method: on_method(method) if method != r.settings.stitch_method else None)
+                lambda method: on_method(self.method_setting, method)
+                if method != getattr(r.settings, self.method_setting) else None)
         controls.addStretch(1)
         loading = QtWidgets.QHBoxLayout()  # what is read on request: SEM images, design
         self.images_box = QtWidgets.QCheckBox("SEM images")
@@ -608,7 +612,7 @@ class StitchingView(QtWidgets.QWidget):
         self.method.setEnabled(not busy and self.method_fixed is None)
         if not busy:
             self.method.blockSignals(True)
-            self.method.setCurrentText(self.result.settings.stitch_method)
+            self.method.setCurrentText(getattr(self.result.settings, self.method_setting))
             self.method.blockSignals(False)
         self.update_pin_buttons()
 

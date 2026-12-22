@@ -244,7 +244,7 @@ def test_horizontal_ls_keeps_the_moving_window_and_its_choosers_are_disabled(tmp
     view = RegistrationView(run, use_opengl=False, on_calibration=chosen.append)
     assert view.calibration.currentText() == "Moving window" and not view.calibration.isEnabled()
     assert "y" in view.calibration.toolTip()
-    stitching = StitchingView(run, use_opengl=False, on_method=chosen.append)
+    stitching = StitchingView(run, use_opengl=False, on_method=lambda *choice: chosen.append(choice))
     assert stitching.method.currentText() == "all overlaps" and not stitching.method.isEnabled()
     stitching.update_state(busy=False)  # between jobs too
     assert not stitching.method.isEnabled() and not view.calibration.isEnabled()
@@ -253,8 +253,8 @@ def test_horizontal_ls_keeps_the_moving_window_and_its_choosers_are_disabled(tmp
     assert chosen == []
 
 
-def test_the_method_chooser_does_not_act_on_pattern_contours(tmp_path):
-    """Pattern contours stitches the images by their contours (D156): no stitching method to choose."""
+def test_the_method_chooser_offers_pattern_contours_its_own_two_ways(tmp_path):
+    """Pattern contours stitches the images by their contours (D156): all at once, or one after the other (D220)."""
     records = write_grid_folder(tmp_path, 2, 2)
     try:  # calibrated if its contacts were measured against the design as patterns (D209), else stopped
         result = grid_run(tmp_path, records, replace(GRID, pattern="contours"))
@@ -262,9 +262,16 @@ def test_the_method_chooser_does_not_act_on_pattern_contours(tmp_path):
         result = stopped.result
     style.setup()
     pg.mkQApp()
-    view = StitchingView(result, use_opengl=False, on_method=lambda method: pytest.fail("chosen"))
-    assert not view.method.isEnabled() and "contours" in view.method.toolTip()
-    assert view.method.currentText() == "all overlaps"
+    chosen = []
+    view = StitchingView(result, use_opengl=False, on_method=lambda *choice: chosen.append(choice))
+    assert view.method.isEnabled() and view.method.currentText() == "all at once"
+    assert [view.method.itemText(k) for k in range(view.method.count())] == ["all at once", "one image after the other"]
+    view.method.setCurrentText("one image after the other")
+    assert chosen == [("contour_stitching", "one image after the other")]
+    view.update_state(busy=True)
+    assert not view.method.isEnabled()
+    view.update_state(busy=False)  # a choice whose run was cancelled goes back to the run's
+    assert view.method.currentText() == "all at once" and len(chosen) == 1
     view.close()
 
 

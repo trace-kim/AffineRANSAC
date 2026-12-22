@@ -31,7 +31,7 @@ CONTOUR_DETECTION = ("pattern",) + CONTOUR_SETTINGS + ("canny_high", "canny_low_
 # The dialog's sections, in the order the analysis runs (D147): (title, parameters, folded when it opens). Advanced:
 # those set once with enough margin (e.g. the largest offsets the SEM's stage gives) or rarely needed (user). A
 # folded section opens anyway when one of its parameters differs from its default: a changed value is never hidden.
-SECTIONS = (("Stitching", ("stitch_method", "overlap_tolerance_nm"), False),
+SECTIONS = (("Stitching", ("stitch_method", "contour_stitching", "overlap_tolerance_nm"), False),
             ("In-image correction", ("in_image_correction",), False),
             ("Registration", ("calibration", "moving_window_um", "moving_step_um", "moving_window_per_stripe"), False),
             ("Contour detection", CONTOUR_DETECTION, True),

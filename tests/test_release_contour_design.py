@@ -17,8 +17,11 @@ import pyqtgraph as pg
 import pytest
 from pyqtgraph.Qt import QtWidgets
 
+from affine_ransac.analysis import ALL_AT_ONCE, ONE_BY_ONE, Settings, saved_settings
+from affine_ransac.contour_islands import AllAtOnce
+from affine_ransac.contour_stitching import ContourChoice
 from affine_ransac.io.design import drawn_shapes, load_layout
-from affine_ransac.release.analysis import AnalysisFailed, analyse_folder, read_contours
+from affine_ransac.release.analysis import AnalysisFailed, all_at_once_text, analyse_folder, read_contours
 from affine_ransac.release.cache import load_cache, save_cache
 from affine_ransac.release.views import PLACED_DESIGN, StitchingView
 from test_release_design_side import CENTRES, FOV, RUN, write_clip, write_image
@@ -59,6 +62,13 @@ def stopped_run(folder, records, s=ON_DESIGN) -> tuple:
     return stopped.value, "\n".join(lines)
 
 
+def other_warnings(text: str) -> list[str]:
+    """The log's !! lines but the one that T1 and T3 are not sure of their position: they share hardly any edges with
+    the images left of them, and few with each other (D220)."""
+    few_edges = re.compile(r"!! 2 image\(s\) whose position is not sure: .* \['T1', 'T3'\]")
+    return [line for line in text.split("\n") if "!!" in line and not few_edges.fullmatch(line)]
+
+
 def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_path):
     records = write_folder(tmp_path)
     result, text = run(tmp_path, records)
@@ -71,7 +81,7 @@ def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_
                      r"stitched design. 62 stretches end at a clip's frame: 14 go on in a neighbour's clip, 48 end "
                      r"where no other clip reaches; where two clips draw the same edge, the two lie 0.00 nm apart", text)
     assert "Design comparison time: join the outlines across the clips: " in text
-    assert "!!" not in text
+    assert other_warnings(text) == []
     # every pattern (D216): moved as a whole, so each one's shift is its images' offset
     assert re.search(r"Patterns to measure: \d+ units = 290 whole patterns \(no longer than one image, their outline "
                      r"facing both ways along both axes\), \d+ pieces of \d+ longer patterns", text)
@@ -88,10 +98,40 @@ def test_every_images_design_is_placed_on_its_contours_and_the_log_says_how(tmp_
     assert np.allclose(nominal_offsets(result), SHIFT, atol=0.6)
 
 
-def test_the_images_stitched_coarse_to_fine_are_placed_as_by_every_pixel_and_the_log_says_how(tmp_path):
+def test_the_images_are_stitched_all_at_once_or_one_after_the_other_on_request(tmp_path):
+    """D220: all at once is the default, one image after the other stays a choice; runs saved before were made so."""
     records = write_folder(tmp_path)
-    _, full = run(tmp_path, records)
-    _, coarse = run(tmp_path, records, replace(ON_DESIGN, coarse_search_px=4))
+    at_once, text = run(tmp_path, records)
+    one_by_one, before = run(tmp_path, records, replace(ON_DESIGN, contour_stitching=ONE_BY_ONE))
+    assert "4 of 4 images placed in" in text and " s, all at once (search" in text
+    assert "4 of 4 images placed in" in before and " s, one image after the other (search" in before
+    for result in (at_once, one_by_one):  # the images were written where the stage says
+        assert np.ptp(result.stitch.corrections, axis=0).max() < 1.5
+    assert np.ptp(at_once.stitch.corrections[:, 1]) < 0.1
+    assert saved_settings({}).contour_stitching == ONE_BY_ONE and Settings().contour_stitching == ALL_AT_ONCE
+    with pytest.raises(ValueError, match="contour_stitching must be one of"):
+        analyse_folder(tmp_path, "images", replace(ON_DESIGN, contour_stitching="both"), records)
+
+
+def test_the_log_names_what_placing_all_at_once_is_not_sure_of():
+    """D220: !! only for the images whose position is not sure and the overlaps that do not fit in the end."""
+    ids, at = ["A", "B", "C", "D"], np.zeros((4, 2))
+    sure = [ContourChoice(k, at[k], 900, 0.5, 1, 2) for k in range(4)]
+    assert all_at_once_text(AllAtOnce(at, sure, [], []), ids) == []
+    several = [ContourChoice(k, at[k], 900, 0.5, 3, 2) for k in range(4)]
+    stage, *warnings = all_at_once_text(AllAtOnce(at, several, [1, 3], [(0, 2)]), ids)
+    assert stage.startswith("Stitching by contours: for 4 image(s) the edges alone leave several positions open")
+    assert [line[:3] for line in warnings] == ["!! ", "!! "]
+    assert "2 image(s) whose position is not sure" in warnings[0] and warnings[0].endswith("['B', 'D']")
+    assert "1 overlap(s) whose edges do not lie on each other" in warnings[1] and warnings[1].endswith("['A / C']")
+
+
+def test_the_images_stitched_coarse_to_fine_are_placed_as_by_every_pixel_and_the_log_says_how(tmp_path):
+    records, one_by_one = write_folder(tmp_path), replace(ON_DESIGN, contour_stitching=ONE_BY_ONE)
+    _, full = run(tmp_path, records, one_by_one)
+    _, coarse = run(tmp_path, records, replace(one_by_one, coarse_search_px=4))
+    _, at_once = run(tmp_path, records, replace(ON_DESIGN, coarse_search_px=4))
+    assert "coarse_search_px 4 not used" in at_once and "searched the ±" not in at_once
     fingerprint = re.compile(r"Placement fingerprint: ([0-9a-f]{8})")
     assert fingerprint.search(full).group(1) == fingerprint.search(coarse).group(1)
     assert re.search(r"Stitching by contours searched the ±\S+ nm window on a 4-pixel grid first, then pixel by pixel "
@@ -226,7 +266,7 @@ def test_a_pattern_no_clip_draws_whole_is_one_point_measured_from_every_image_th
     monkeypatch.setattr(test_release_design_side, "BARS", test_release_design_side.BARS + [(-50.0, -80.0, 10.0, 80.0)])
     records = write_folder(tmp_path)
     result, text = run(tmp_path, records)
-    assert "Patterns to measure: " in text and "!!" not in text
+    assert "Patterns to measure: " in text and other_warnings(text) == []
     seam = np.argmin(np.hypot(*(result.design_nm - (-20.0, 0.0)).T))
     assert np.allclose(result.design_nm[seam], (-20.0, 0.0), atol=0.6)
     assert sorted(result.observations.tile[result.members[seam]].tolist()) == [0, 1, 2, 3]
@@ -340,7 +380,8 @@ def test_the_run_is_the_same_whatever_it_computes_on_and_its_log_says_on_what(tm
     asked = analyse_folder(tmp_path, "images", ON_DESIGN, records, log=lines.append, gpus=contour_compute.ALL_GPUS)
     said = [line for line in lines if "Stitching by contours computes on" in line]
     if contour_compute.working_gpus(1)[0]:  # this PC has a GPU CuPy can use
-        assert "its searches of every shift on" in said[0] and not [line for line in lines if "!!" in line]
+        assert "its searches of every shift on" in said[0]
+        assert [line for line in lines if "!!" in line] == [line for line in text.split("\n") if "!!" in line]
     else:
         assert said[0].startswith("!! ") and "no GPU could be used" in said[0] and "the same numbers" in said[0]
     assert len(said) == 1

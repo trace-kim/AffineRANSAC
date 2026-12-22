@@ -637,11 +637,12 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.restart()
 
     def choose(self, name: str, value):
-        """A choice in a tab's chooser (D195): the Stitching tab's Method (stitch_method) or the Registration tab's
-        Calibration (calibration). Kept as the current parameter, so that the Parameters window shows it, and the
-        analysis restarted at once, without asking, as when a parameter is changed and the restart accepted: from the
-        stitching (an image folder's images read from the store), or for the calibration alone only the calibration
-        redone (restart decides); a test run's images again, nothing saved (D194)."""
+        """A choice in a tab's chooser (D195): the Stitching tab's Method (stitch_method; pattern contours:
+        contour_stitching, D220) or the Registration tab's Calibration (calibration). Kept as the current parameter, so
+        that the Parameters window shows it, and the analysis restarted at once, without asking, as when a parameter is
+        changed and the restart accepted: from the stitching (an image folder's images read from the store), or for the
+        calibration alone only the calibration redone (restart decides); a test run's images again, nothing saved
+        (D194)."""
         self.preferences.setValue("settings", json.dumps(asdict(replace(self.settings(), **{name: value}))))
         self.restart()
 
@@ -904,8 +905,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         tabs = QtWidgets.QTabWidget()
         self.stitching_view = StitchingView(result, use_opengl, self.load_images, self.load_design,
                                             None if failure is None else failure.not_measured, self.load_contours,
-                                            lambda method: self.choose("stitch_method", method),
-                                            self.align_by_hand, self.edit_pins)
+                                            self.choose, self.align_by_hand, self.edit_pins)
         if self.images is not None:
             self.stitching_view.set_images(self.images)
         if self.design is not None:
