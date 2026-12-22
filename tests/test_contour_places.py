@@ -185,26 +185,29 @@ def test_batches_hold_every_overlap_once_and_no_more_cells_than_allowed():
     assert batches_of(boxes, pairs, 50, 2.0, 0) == [[k] for batch in batches for k in batch]  # one at a time
 
 
+@pytest.mark.parametrize("down,across", [(8, 8), (3, 16), (2, 8), (2, 3)])
 @pytest.mark.parametrize("smooth", [False, True])
-def test_noise_alone_is_worth_about_one_spread(smooth):
-    # Two shifts that fit equally well, 8 x 8 blocks whose misfits differ by noise, independent or shared between
-    # neighbouring blocks (a smooth distortion, which a test that takes the blocks as independent counts double).
-    rng, runs = np.random.default_rng(8), 1500
-    noise = rng.normal(size=(2, runs, 10, 10))
+def test_noise_alone_is_worth_about_one_spread(down, across, smooth):
+    # Two shifts that fit equally well, the misfits of their blocks differing by noise, independent or shared between
+    # neighbouring blocks (a smooth distortion, which a test that takes the blocks as independent counts double). A
+    # side that looked surer than it is would let a wrong repeat win over the stage.
+    rng, runs, count = np.random.default_rng(8), 1500, down * across
+    noise = rng.normal(size=(2, runs, down + 1, across + 1))
     if smooth:
-        noise = sum(noise[:, :, y:y + 9, x:x + 9] for y in (0, 1) for x in (0, 1)) / 2
+        noise = (noise[..., 1:, 1:] + noise[..., 1:, :-1] + noise[..., :-1, 1:] + noise[..., :-1, :-1]) / 2
     sums = np.zeros((2, runs, 64, 8))
-    sums[..., 5] = 60 + 5 * noise[:, :, :8, :8].reshape(2, runs, 64)  # the squares; no edge measured, so no move
-    sums[..., 6:] = 100
-    layout, apart = np.full((runs, 2), 8), (sums[0] - sums[1])[..., 5]
+    sums[..., :count, 5] = 60 + 5 * noise[..., :down, :across].reshape(2, runs, count)  # squares; no edge, so no move
+    sums[..., :count, 6:] = 100
+    layout, apart = np.tile([down, across], (runs, 1)), (sums[0] - sums[1])[:, :count, 5]
     against, blocks = spreads_worse(sums[0], sums[1], layout)
-    assert (blocks == 64).all() and abs(against.mean()) < 0.1 and 0.7 < against.std() < 1.4
-    as_independent = apart.mean(axis=1) / (apart.std(axis=1, ddof=1) / 8)
-    assert as_independent.std() > 1.8 if smooth else as_independent.std() < 1.2
+    assert (blocks == count).all() and abs(against.mean()) < 0.1
+    assert 0.7 < against.std() < 1.3 and (np.abs(against) > 3).mean() < 0.01
+    as_independent = apart.mean(axis=1) / (apart.std(axis=1, ddof=1) / np.sqrt(count))
+    assert as_independent.std() > 1.5 or not smooth
     assert (spreads_worse(sums[0], sums[0], layout)[0] == 0).all()
     worse = sums[0].copy()
-    worse[..., 5] += 10  # as much worse as the noise of two blocks, in every block
-    assert np.median(spreads_worse(worse, sums[1], layout)[0]) > 5
+    worse[..., :count, 5] += 10  # as much worse as the noise of two blocks, in every block
+    assert np.median(spreads_worse(worse, sums[1], layout)[0]) > (3.5 if count > 40 else 2)
 
 
 def listed(images, search_nm=WINDOW, **how):
@@ -245,6 +248,19 @@ def test_lines_say_nothing_along_them_and_images_without_edges_nothing_at_all():
     empty = EdgePoints(np.empty((0, 2)), np.empty((0, 2)), PIXEL)
     _, overlaps, places = listed(([images[0][0], empty], *images[1:]), 25.0)
     assert overlaps == [None] and len(places[0].xy) == 0 and places[0].weight == 0
+
+
+def test_along_straight_lines_the_places_are_few_and_near_enough_to_be_one():
+    # Every shift along the lines fits. Listed at most two gates apart they are one place each line (contour_islands),
+    # and no more than every second pixel, as a whole border's are compared.
+    rng = np.random.default_rng(12)
+    for found in listed(wide_mosaic(vertical_lines(rng, extent=1800.0), rng.uniform(-10, 10, (4, 2)), rng, 2))[2]:
+        line = np.rint((found.xy[:, 0] - found.xy[found.against.argmin(), 0]) / 60)
+        assert len(np.unique(line)) >= 4
+        for k in np.unique(line):
+            y = np.sort(found.xy[line == k, 1])
+            assert np.diff(y, prepend=-WINDOW, append=WINDOW).max() <= 2 * GATE_PX * PIXEL
+            assert len(y) <= 2 * WINDOW / (2 * PIXEL) + 1
 
 
 @pytest.mark.parametrize("pattern", ["shapes", "holes", "lines"])

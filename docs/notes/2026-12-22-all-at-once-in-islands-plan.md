@@ -82,7 +82,56 @@ signed ones (chance piles up along long borders); comparing an overlap's best pl
 rounding: up to 4 spreads of nonsense; the 1 % floor is for that); the solve started from least squares (a stretched
 image then pulls its neighbours along).
 
+## Changed while it was built
+
+Each of these after a failure on made-up mosaics; none depends on a kind of pattern.
+
+- **Triangles.** An overlap that surely reads a place that is no repeat at all (some nm or tens of nm off) gathered a
+  whole region around it: the images joined to it one after the other agreed with one another and outvoted the rest. On
+  made-up lists of places (16 × 16 images, 5 of 100 overlaps misread) 37 of 12,800 images ended off, up to 19 in one
+  mosaic. The shifts between three images that all overlap must add up, so a place that closes no such triangle has no
+  say in the joining now: 8 of 12,800, at most 3 in one mosaic. Striking those places altogether would leave images out
+  (84 of 10,000 at 10 of 100 misread), so they come in again for the images nothing else holds: none left out.
+- **An overlap was surer of itself than it had a right to be.** In one distorted mosaic of identical holes 7 of 16 images
+  were a repeat off, 4 of them not named: 11 overlaps together said 5.1 spreads for the wrong repeat, just more than the
+  stage may say against it. The spread was taken from few blocks that depend on each other. Between two repeats of
+  identical holes these numbers should scatter by 1; with 0 to 3 nm of distortion they did by 1.15 to 1.61, with the
+  spread corrected (spec, step 4) by 0.91 to 1.19.
+- **Every overlap takes part in the last solve**, at the place of its own that the islands mean, however far that is. The
+  proposal's limit of 6 px silenced right overlaps where the images disagree by several nm.
+- **Dense straight lines** gave lists of about 1,100 places an overlap, and 64 images took 22.7 s. Shorter lists (one
+  fitting shift in five, the best of every square of 2 pixels), look-ups in sorted lists and the CPU's threads: 2.5 s
+  (one by one: 16.8 s).
+- The stage's typical error read off straight lines, which show it one way only, came out as 0.6 of what it is.
+
 ## Checked: is every image where it belongs?
+
+**With the code as built** (step 2), the kinds of mosaics of the table below at seeds never used before (from 30001),
+both ways on the same mosaics; one by one is today's placement, before step 5 corrects it:
+
+| Mosaics | images | all at once: wrong | not named | one by one: wrong |
+|---|---|---|---|---|
+| 8 squares of 4, hole array, stage ±45 nm, holes 0.3 nm off their places | 32 | 0 | 0 | 0 |
+| 4 of 25, the same | 100 | 0 | 0 | 2 |
+| 6 of 16, the same, one image 3 nm too wide | 96 | 0 | 0 | 0 |
+| 6 of 16, the same, one image showing something else | 96 | 0 | 0 | 13 |
+| 6 of 25, the same, stage ±20 nm and a drift that adds up | 150 | 0 | 0 | 38 |
+| 6 of 25, the same, stage ±45 nm, every image distorted by 1 nm | 150 | 4 | 0 | 100 |
+| 12 of 16, holes all alike, stage ±20 nm, distorted | 192 | 0 | 0 | 109 |
+| 6 of 16, holes 1 nm off, stage ±45 nm, distorted | 96 | 0 | 0 | 11 |
+| 6 of 16, holes all alike, stage ±20 nm | 96 | 0 | 0 | 35 |
+| 4 of 16, random round shapes, stage ±70 nm | 64 | 0 | 0 | 0 |
+| 3 of 16, random round shapes, one image 3 nm too wide | 48 | 0 | 0 | 0 |
+| 3 of 16, random round shapes, distorted | 48 | 0 | 0 | 0 |
+| 4 of 16, rough straight lines (judged across them) | 64 | 0 | 0 | 0 |
+| **together** | **1232** | **4** | **0** | **308** |
+
+All at once alone, seeds from 1001, 7001 and 12001: 4 of 3,555 images wrong, all 4 named; the price is that right images
+are named too, 251 of the 450 in the distorted mosaics with ±45 nm and 25 of the other 3,105. Holes all alike with a stage
+off by up to 45 nm, which nobody can tell: 36 of 192 wrong, 35 of them named. The placement came out the same bit for bit
+on the CPU and on the GPU (16 images each of shapes, holes, lines).
+
+**The prototype's**, before the build:
 
 Random mosaics never used while the method was made (seeds from 1001), 4 to 25 images of 1920 px, 10 % overlap, window
 ±160 nm, repeats every 120 nm, edge noise 0.4 nm. "Wrong" is more than 3 nm off (20 nm where the images are distorted,

@@ -65,10 +65,10 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
 ## Asked for, not built
 
 - **Stitching by contours all at once, in islands** (D220; asked and approved 2026-12-22: "Yes, that's what I meant. Go
-  ahead with all of it as you listed."). Being built, one commit each: (1) every overlap's list of places: **built**, not
-  used yet; (2) the islands and the solve; (3) used from then on for the images, one image after the other as a choice;
-  (4) the design clips the same way; (5) the fault in the placement one by one and in the placing of the design, on its
-  own (first item of *Known problems, not fixed*). The method, its checks on synthetic mosaics and its times:
+  ahead with all of it as you listed."). Being built, one commit each: (1) every overlap's list of places and (2) the
+  islands and the solve: **built**, not used yet; (3) used from then on for the images, one image after the other as a
+  choice; (4) the design clips the same way; (5) the fault in the placement one by one and in the placing of the design,
+  on its own (first item of *Known problems, not fixed*). The method, its checks on synthetic mosaics and its times:
   `docs/notes/2026-12-22-all-at-once-in-islands-plan.md`.
 - **Alignment by hand for contour CSV, horizontal L/S and pattern contours** (D196 built it for image folders of
   contacts only). A contour CSV's rows come already paired with the design, so moving an image's SEM side alone would

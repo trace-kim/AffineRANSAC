@@ -38,7 +38,7 @@ SAMPLE = 2400       # edge points of an overlap compared exactly, at most, one p
 BLOCK_PX = 128      # an overlap is judged by blocks this wide, wider where it would have more than MOST_BLOCKS
 MOST_BLOCKS = 64
 BLOCK_POINTS = 5    # a block with fewer points to compare has no say
-LAGS = 2            # blocks up to this far apart may say the same thing twice (a smooth distortion)
+LAGS = 3            # blocks up to this far apart may say the same thing twice (a smooth distortion)
 ALIKE = 0.01        # a difference below this share of the misfit is no evidence
 SAYS_NOTHING = 0.5  # an overlap where more than this share of the shifts fits has no say
 VETO = 7.0          # the most one overlap can say against a shift, in spreads
@@ -142,9 +142,9 @@ def fitting_shifts(total, count, bin_nm, step_nm):
     """Of the shifts of mismatch() (total, count) those worth an exact comparison, a bool array of their shape: the
     lowest of their 3 x 3 that fit better than half-way, in the logarithm, between the best and a typical shift; and of
     those that fit as well as the best up to their noise (contour_stitching.as_good, with bin²/2 allowed for: the grid
-    rounds the right shift by up to half a pixel each way) every second row and column. None where more than
-    SAYS_NOTHING of all shifts tried fit. A shift is tried with MIN_POINTS points or more and MIN_SHARE of those a
-    typical shift compares."""
+    rounds the right shift by up to half a pixel each way) one in five, so placed that every row, column and diagonal
+    has one every 5 pixels: along straight lines all shifts fit. None where more than SAYS_NOTHING of all shifts tried
+    fit. A shift is tried with MIN_POINTS points or more and MIN_SHARE of those a typical shift compares."""
     size, tried, typical, low, best = len(total), 0, 0.0, np.inf, 0.0
     least = max(MIN_POINTS, MIN_SHARE * count.mean())
     mean = np.full((size, size), np.inf)
@@ -170,7 +170,7 @@ def fitting_shifts(total, count, bin_nm, step_nm):
             if as_good or mean[r, c] < half_way:
                 fitting += 1
                 around = mean[max(r - 1, 0):r + 2, max(c - 1, 0):c + 2]
-                chosen[r, c] = mean[r, c] <= around.min() or (as_good and r % 2 == 0 and c % 2 == 0)
+                chosen[r, c] = mean[r, c] <= around.min() or (as_good and (r + 2 * c) % 5 == 0)
     if fitting > SAYS_NOTHING * tried:
         chosen[:] = False
     return chosen
@@ -221,33 +221,46 @@ def exact_moves(sums):
 def spreads_worse(place, best, layout):
     """By how many spreads each place fits worse than the best one of its overlap, and the blocks that rests on.
     place, best: (K, blocks, COLUMNS), pair_sums by block of either, over the points both compare; layout: (K, 2) the
-    overlap's blocks down and across. Both are first moved to where they fit best. The spread is that of the blocks'
-    differences around their mean, neighbours' products included (Bartlett weights, up to LAGS apart; never less than
-    independent blocks give), and at least ALIKE of the misfit: a place compared with itself would divide rounding by
-    rounding. Few blocks know their spread badly: Student's t, as spreads of a normal distribution."""
+    overlap's blocks down and across. Both are first moved to where they fit best.
+
+    The spread is that of the blocks' differences around their mean. Blocks up to LAGS apart may say the same thing
+    twice, so their products count too, the less the further apart (Bartlett weights); never less than independent
+    blocks give. The mean being taken from the same blocks makes such sums too small, by a known part, and they are
+    worth fewer independent blocks than there are, a known number too (Satterthwaite's, for blocks that scatter with
+    their points): Student's t with that many less one, as spreads of a normal distribution (Wallace's formula). The
+    spread is at least ALIKE of the misfit: a place compared with itself would divide rounding by rounding."""
     against, used = np.zeros(len(place)), np.zeros(len(place))
     for k in range(len(place)):
         down, across = layout[k]
-        count = place[k, :, 7]
         worse, misfit = after_step(place[k])[2], after_step(best[k])[2]
-        worse, has = worse - misfit, count >= BLOCK_POINTS
-        n, points = has.sum(), (count * has).sum()
-        used[k] = n
-        if n < 2:
+        has = place[k, :, 7] >= BLOCK_POINTS
+        used[k] = has.sum()
+        if used[k] < 2:
             continue
-        mean = (worse * has).sum() / points
-        rest, alone, together = (worse - mean * count) * has, 0.0, 0.0
+        share = place[k, :, 7] * has  # of all points, those in each block
+        points = share.sum()
+        share /= points
+        mean = ((worse - misfit) * has).sum() / points
+        rest = (worse - misfit) * has / points - mean * share
+        alone = together = near_shares = squares = 0.0
         for g in range(down * across):
-            alone += rest[g] ** 2
-            for y in range(LAGS + 1):
-                for x in range(-LAGS, LAGS + 1):
-                    if (y > 0 or x > 0) and g // across + y < down and 0 <= g % across + x < across:
-                        near = (1 - y / (LAGS + 1)) * (1 - abs(x) / (LAGS + 1))
-                        together += 2 * near * rest[g] * rest[g + y * across + x]
-        variance = max(alone + together, alone) * n / (n - 1) / points ** 2
+            near_rest = near_share = near_square = 0.0
+            for y in range(max(g // across - LAGS, 0), min(g // across + LAGS + 1, down)):
+                for x in range(max(g % across - LAGS, 0), min(g % across + LAGS + 1, across)):
+                    near = (1 - abs(y - g // across) / (LAGS + 1)) * (1 - abs(x - g % across) / (LAGS + 1))
+                    near_rest += near * rest[y * across + x]
+                    near_share += near * share[y * across + x]
+                    near_square += near ** 2 * share[y * across + x]
+            alone, together = alone + rest[g] ** 2, together + rest[g] * near_rest
+            near_shares += share[g] * near_share
+            squares += share[g] * (near_square - 2 * near_share ** 2)
+        part = 1 - near_shares  # what is left of the sum of products by taking the mean away
+        freedom = part ** 2 / (squares + near_shares ** 2)
+        variance = max(together / part, alone / (1 - (share ** 2).sum()))
         least = ALIKE * ((misfit * has).sum() / points + ROUNDING)
         t = mean / math.sqrt(variance + least ** 2)
-        against[k] = math.copysign(math.sqrt(n * math.log1p(t * t / (n - 1))), t)
+        normal = (8 * freedom + 1) / (8 * freedom + 3) * math.sqrt(freedom * math.log1p(t * t / freedom))
+        against[k] = math.copysign(normal, t)
     return against, used
 
 
@@ -256,23 +269,32 @@ def lowest_of(values: np.ndarray, start: np.ndarray) -> np.ndarray:
     return np.array([a + np.argmin(values[a:b]) if b > a else -1 for a, b in zip(start[:-1], start[1:])], int)
 
 
+def lowest_in_cells(which: np.ndarray, cell: np.ndarray, value: np.ndarray) -> np.ndarray:
+    """Of the places of one overlap (which: of each) in one cell ((K, 2) whole numbers) the row of the one with the
+    lowest value, overlap by overlap."""
+    order = np.lexsort((value, cell[:, 0], cell[:, 1], which))
+    same = np.diff(np.column_stack([which, cell])[order], axis=0, prepend=-1) == 0
+    return order[~same.all(axis=1)]
+
+
 def places(xp, overlaps: list[OverlapEdges], shifts: list[np.ndarray], reach: int) -> list[Places]:
     """The separate places where each overlap fits, from its shifts worth an exact comparison (shifts: (K, 2) pixels
-    each). Each is moved to where it fits exactly (twice); of those that meet in one pixel the first is kept, those
-    moved out of the window (by more than 2 pixels) are left out. The best is the one no other beats by more than half
-    a spread (looked for from the lowest mean square, up to three times)."""
+    each). Each is moved to where it fits exactly (twice); of those that end in one square of 2 pixels the one that
+    fits best is kept (along straight lines, where fitting_shifts chose one every 5 pixels at least, that leaves none
+    further than two gates from the next: contour_islands takes them for one place), those moved out of the window (by
+    more than 2 pixels) are left out. The best is the one no other beats by more than half a spread (looked for from
+    the lowest mean square, up to three times)."""
     pairs = edge_pairs(overlaps, sample=True)
     pairs = pairs if xp is np else pairs.on(xp)
     which = np.repeat(np.arange(len(overlaps)), [len(s) for s in shifts])
     shift = np.concatenate(shifts).reshape(-1, 2) / GATE_PX
     for _ in range(2):
         shift = shift + exact_moves(pair_sums(xp, pairs, which, shift, shift))[0]
-    cell = np.rint(shift * GATE_PX).astype(int)
-    first = np.unique(np.column_stack([which, cell[:, ::-1]]), axis=0, return_index=True)[1]
-    which, shift = which[first], shift[first]
     whole = pair_sums(xp, pairs, which, shift, shift)
     moves, mean_square = exact_moves(whole)
-    keep = (np.abs(shift) * GATE_PX <= reach + 2).all(axis=1) & np.isfinite(mean_square)
+    mean_square[(np.abs(shift) * GATE_PX > reach + 2).any(axis=1)] = np.inf
+    keep = lowest_in_cells(which, np.floor(shift * GATE_PX / 2 + 0.25).astype(int), mean_square)
+    keep = keep[np.isfinite(mean_square[keep])]
     which, shift, mean_square, measures = which[keep], (shift + moves)[keep], mean_square[keep], whole[keep, 0, :3]
 
     layout = np.array([o.layout for o in overlaps])

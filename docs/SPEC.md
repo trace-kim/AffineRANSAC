@@ -1235,7 +1235,7 @@ other, **every overlap** (a pair of images whose fields overlap) is searched at 
 stage positions, and hands in **every separate place where it fits**; which of them is right is settled together with
 its neighbours. Two things put a plain all-at-once solve wrong, every image off by a part of the error: an overlap that
 hands in one reading cannot take back a wrong one, and least squares shares a big misfit out over all images instead of
-leaving it where it is. The lists of places take away the first.
+leaving it where it is. The lists of places take away the first, the solve (step 9) the second.
 
 *Where every overlap fits* (`contour_places.overlap_places`):
 1. *Every shift* (`overlap_edges`, `contour_gpu.closeness_sums`): the measure of `mismatch`, step 1 of the placement
@@ -1245,18 +1245,61 @@ leaving it where it is. The lists of places take away the first.
    of those a *typical* shift compares (the mean over the window, not the most: some shifts of a corner overlap compare
    many times the points of the right one). Kept are the lowest of their 3 × 3 that fit better than half-way, in the
    logarithm, between the best and a typical shift, and, of those as good as the best (`as_good`, bin²/2 allowed for:
-   the grid rounds the right shift by up to half a pixel each way), every second row and column. An overlap where more
-   than `SAYS_NOTHING` 0.5 of the shifts tried fit has no say.
+   the grid rounds the right shift by up to half a pixel each way), one in five, so placed that every row, column and
+   diagonal has one every 5 pixels (along straight lines all fit). An overlap where more than `SAYS_NOTHING` 0.5 of the
+   shifts tried fit has no say.
 3. *Its places* (`places`): each of these moved, twice, to where it fits exactly (`across_step` over the pairs of at
-   most `SAMPLE` 2400 of the points that do not share noise); of those that meet in one pixel one is kept.
+   most `SAMPLE` 2400 of the points that do not share noise); of those that end in one square of 2 pixels the best is
+   kept. Along straight lines that leaves none further than two gates from the next, so a line stays one place below.
 4. *How much worse each place is than the best one* (`spreads_worse`), on the points both can compare, block by block
    of the overlap (`BLOCK_PX` 128 px, wider where there would be more than `MOST_BLOCKS` 64): the mean difference of the
-   two misfits against how much it varies from block to block. So the image's own noise and distortion say how much a
-   difference means; nothing is assumed about them. A smooth distortion makes neighbouring blocks say the same thing
-   twice, so their products count too (Bartlett weights, blocks up to `LAGS` 2 apart; never less than independent
-   blocks give); a difference below `ALIKE` 1 % of the misfit is rounding, not evidence; few blocks know their spread
-   badly (Student's t, given as spreads of a normal distribution). The best place is the one no other beats by more
-   than half a spread.
+   two misfits in **spreads** (standard deviations) of how much it varies from block to block. So the image's own noise
+   and distortion say how much a difference means; nothing is assumed about them. A smooth distortion makes neighbouring
+   blocks say the same thing twice, so their products count too (Bartlett weights, blocks up to `LAGS` 3 apart; never
+   less than independent blocks give), and what taking the mean from the same blocks hides of it is put back; the blocks
+   then count as the fewer independent ones they are worth (Satterthwaite), and few of them know their spread badly
+   (Student's t, given as spreads of a normal distribution). A difference below `ALIKE` 1 % of the misfit is rounding,
+   not evidence. The best place is the one no other beats by more than half a spread.
+
+*Which place is right* (`contour_islands.placed_all_at_once`; a **border**: all overlaps between two groups of images):
+5. *The stage's word*: how far the shift of a border lies from where the stage puts it, by the stage's typical error
+   between neighbours (`stage_error`: how far from the stage the overlaps fit that leave one place only, or, where these
+   are few, every overlap's place nearest the stage): half its square, at most `STAGE_MOST` 12.5 (five spreads), so that
+   clear edges beat a stage that jumped.
+6. *Which places have a say in the joining* (`confirmed`): the shifts between three images that all overlap must add up.
+   A place that closes no such triangle with a place as good as the best of each of the other two overlaps (within
+   `APART_PX` 6 pixels each way, the freedom every overlap has for distortion) has none; an overlap that is part of no
+   triangle keeps all its places. An overlap that surely reads a wrong place would else start an island of its own
+   around it, and a whole region would lie off.
+7. *Islands* (`joined`, `border_word`): every image starts as one. In every round the borders that are the surest of
+   both their islands are joined, all over the mosaic at the same time; weak ones (less than half as sure as the surest
+   and than `SURE` 8) wait, as they may still grow. Along a border every place on any of its overlaps' lists is tried.
+   Each overlap says by how many spreads it fits worse there (its best place within 6 pixels; where it has none, at
+   most `VETO` 7: no overlap decides against all others), and these are added with their signs as independent tests are
+   (Stouffer, weight = root of its blocks): what chance adds in one overlap another takes away. With the stage's word
+   the lowest sum is taken; its lead over the next best place, in spreads, is how sure the join is. The images that the
+   confirmed places do not hold are then joined by all places of the overlaps that lead to them (`islands_of`).
+8. *Everyone is asked again* (`asked_again`): every image against all its neighbours together; one that fits better at
+   another place moves there, at most `MOVES` 3 times. A group joined with a lead below `DOUBT` 3 spreads is asked once
+   more as one, against all images around it (`still_weak`).
+9. *All positions together, once*: every overlap, those without a say so far too, takes its own place that the islands
+   mean (`own_places`: the least sum of squares of the spreads it fits worse and of its distance from there, in 6
+   pixels) and is lined up exactly from it (`lined_up`, as in the placement one by one, all overlaps in batches). Then
+   one solve (`Springs`, `solved`): first the smallest **sum of distances**, where one big misfit costs no more than
+   several small ones and so stays where it is instead of being shared out, an image most of whose overlaps disagree
+   being trusted less; from there least squares, an overlap off by more than three times the usual weighted down by the
+   square of that. A direction no edge measures (along straight lines) stays where the islands put it. The image with
+   the most edge points paired stays at its stage position.
+10. *What is told* (`AllAtOnce`): images no edge joins to the largest island are left out (NaN). `doubtful`: placed, but
+   with a lead below 3 spreads, alone or as part of a weakly joined group, or fitted by none of its overlaps in the
+   end. `astray`: overlaps that have a place and yet end more than 6 pixels off.
+
+What it cannot do: tell repeats that look all alike where the stage is off by about half a repeat, as nothing in the
+images does (an image is then right or whole repeats off, and nearly always named); keep repeats closer than about 12
+pixels apart (they count as one place).
+Synthetic (`tests/test_contour_islands.py`): an overlap 100 nm off moves nobody and stays 100 nm off; 5 of 100 overlaps
+surely wrong shift no region; the right repeat for every image where the edges or the stage can tell, named where
+neither can; an image of another pattern left out or named, a stretched one, and neither moves another.
 
 *The same numbers on any hardware (D214 holds):* a GPU only makes sums of whole numbers, and everything decided from them
 is computed on the CPU in float64. Its searches are FFTs in float32, many overlaps in one stack (`batches_of`: grids of
