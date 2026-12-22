@@ -21,9 +21,12 @@ from affine_ransac.analysis import ALL_AT_ONCE, ONE_BY_ONE, Settings, saved_sett
 from affine_ransac.contour_islands import AllAtOnce
 from affine_ransac.contour_stitching import ContourChoice
 from affine_ransac.io.design import drawn_shapes, load_layout
-from affine_ransac.release.analysis import AnalysisFailed, all_at_once_text, analyse_folder, read_contours
+from affine_ransac.release.analysis import (AnalysisFailed, all_at_once_text, analyse_folder, read_contours,
+                                            stitched_clips)
 from affine_ransac.release.cache import load_cache, save_cache
 from affine_ransac.release.views import PLACED_DESIGN, StitchingView
+from affine_ransac.step_log import StepLog
+from test_contour_stitching import holes, wide_mosaic
 from test_release_design_side import CENTRES, FOV, RUN, write_clip, write_image
 
 SHIFT = np.array([2.5, -1.5])  # the pattern on the mask, from its design (nm)
@@ -124,6 +127,34 @@ def test_the_log_names_what_placing_all_at_once_is_not_sure_of():
     assert [line[:3] for line in warnings] == ["!! ", "!! "]
     assert "2 image(s) whose position is not sure" in warnings[0] and warnings[0].endswith("['B', 'D']")
     assert "1 overlap(s) whose edges do not lie on each other" in warnings[1] and warnings[1].endswith("['A / C']")
+
+
+@pytest.mark.parametrize("way", [ALL_AT_ONCE, ONE_BY_ONE])
+def test_the_design_clips_are_stitched_the_chosen_way_and_only_those_in_doubt_are_named(way):
+    """D220: outlines without noise, each file some nm off and one image without a clip. Equal holes 40 nm apart, the
+    clip in the middle nearly half of that off: only then is a clip named, all at once."""
+    rng = np.random.default_rng(14)
+    errors = rng.uniform(-2, 2, (9, 2))
+    s = replace(ON_DESIGN, contour_stitching=way)
+
+    def stitched(outline, errors):  # (how far each clip ended from where it belongs, the log's lines)
+        edges, centers, fovs = wide_mosaic(outline, errors, rng, 3, noise=0.0)
+        clips = [None if k == 2 else e.moved(-c) for k, (e, c) in enumerate(zip(edges, centers))]
+        lines = []
+        at = stitched_clips(clips, centers, fovs, [f"T{k}" for k in range(9)], s, 2.0, lines.append, StepLog(),
+                            lambda fraction, stage: None)
+        return at - errors, "\n".join(lines).split("\n")
+
+    for outline in (holes(rng, 150.0, 40.0), holes(rng, 40.0, 0.0, 12.0)):
+        off, (first, *others) = stitched(outline, errors)
+        assert np.isnan(off[2]).all() and np.nanmax(np.ptp(np.delete(off, 2, axis=0), axis=0)) < 0.05
+        assert first.startswith(f"Design clips stitched by their outlines: 8 of 8 placed, {way} (search 25 nm, ")
+        assert [line for line in others if "!!" in line] == []
+    errors[4] = 19.0, 0.0
+    _, (first, *others) = stitched(holes(rng, 40.0, 0.0, 12.0), errors)
+    warnings = [line for line in others if "!!" in line]
+    assert len(warnings) == (way == ALL_AT_ONCE)
+    assert all("1 design clip(s) whose position is not sure" in line and line.endswith("['T4']") for line in warnings)
 
 
 def test_the_images_stitched_coarse_to_fine_are_placed_as_by_every_pixel_and_the_log_says_how(tmp_path):

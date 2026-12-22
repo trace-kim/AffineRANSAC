@@ -133,6 +133,9 @@ RESULTS[15] = RESULTS[14]
 # 16 (D220): the images stitched by their contours all at once (pattern-contours runs only). These folders are
 # contacts: their numbers are those of 15.
 RESULTS[16] = RESULTS[15]
+# 17 (D220): the design clips stitched by their outlines all at once too (pattern-contours runs only). These folders are
+# contacts: their numbers are those of 16.
+RESULTS[17] = RESULTS[16]
 
 # Per FORMAT: the arrays (without the optional contact_sizes/* and intrafield/*, D141) and the info keys of a run file.
 STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia/lengths", "pairs/ib/data",

@@ -129,12 +129,13 @@ class Settings:
                                  "mask's own placement errors. Needs placement errors larger than the noise; where "
                                  "the residuals cannot tell the shifts apart, as image by image (the log says how "
                                  "many)")
-    contour_stitching: str = setting("all at once", "Pattern contours: how the images are stitched by their contours. "
-                                     "all at once: every overlap is searched at the same time and lists every position "
-                                     "where it fits; the surest overlaps join their images first, then all positions "
-                                     "are solved together. An overlap that disagrees with all others stays off and is "
-                                     "named instead of moving its neighbours. one image after the other: each image "
-                                     "placed against the images placed before it (slower)")
+    contour_stitching: str = setting("all at once", "Pattern contours: how the images are stitched by their contours, "
+                                     "and their design clips by their outlines. all at once: every overlap is searched "
+                                     "at the same time and lists every position where it fits; the surest overlaps "
+                                     "join their images first, then all positions are solved together. An overlap that "
+                                     "disagrees with all others stays off and is named instead of moving its "
+                                     "neighbours. one image after the other: each image placed against the images "
+                                     "placed before it (slower)")
     # Contour CSVs only
     tile_margin_nm: float = setting(25.0, "Tile box = bounding box of its design centres grown by this")
     # Images only

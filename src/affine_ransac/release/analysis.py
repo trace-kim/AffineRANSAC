@@ -98,7 +98,7 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 16  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 17  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
@@ -108,7 +108,8 @@ ANALYSIS = 16  # 4: edge refinement at the mid-level (D122); 5: refinement none 
               # sums its searches in whole numbers, the same on the CPU and on any GPU (D214); 13: pattern contours
               # measured once from every image that sees them, a long pattern in pieces, the clips' outlines joined
               # (D216); 14: and the pieces measured one way only calibrated too, as one value each (D217); 15: by
-              # the RANSAC affine too (D218); 16: the images stitched by their contours all at once (D220)
+              # the RANSAC affine too (D218); 16: the images stitched by their contours all at once (D220); 17: and the
+              # design clips by their outlines (D220)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -807,14 +808,13 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     """Pattern contours (D207): each image's design placed on its stitched contours. Every image's .oas clip read as
     edge points (contour_design.design_edges; the layer found as contact runs find it, detect_layer); which way the
     clips draw told on the image with the most edge points (clip_tone), every clip then taken to draw that way; the
-    clips stitched by their outlines (contour_stitching.placed_by_contours, up to design_max_match_nm: the files do not
-    quite agree in their overlaps, D30) and their outlines joined across the clips (contour_units.joined_outlines,
-    within group_radius_nm, D215); every image's offset SEM − design where the two stitchings put them (design_offsets:
-    up to design_search_nm on its own, edges within design_tolerance_nm); the units cut from the design
-    (design_units, piece_nm, D216) and each measured once from every image that sees it (measured_units; corners left
-    out on request, corner_margin_nm), all logged with record. edges: per image its edge points, mask nm at its stage
-    position. Returns (s with the layer, the design corrections, the placement, the units measured), or None, logged
-    with !!, without a clip or a single layer to read."""
+    clips stitched by their outlines (stitched_clips) and their outlines joined across the clips
+    (contour_units.joined_outlines, within group_radius_nm, D215); every image's offset SEM − design where the two
+    stitchings put them (design_offsets: up to design_search_nm on its own, edges within design_tolerance_nm); the units
+    cut from the design (design_units, piece_nm, D216) and each measured once from every image that sees it
+    (measured_units; corners left out on request, corner_margin_nm), all logged with record. edges: per image its edge
+    points, mask nm at its stage position. Returns (s with the layer, the design corrections, the placement, the units
+    measured), or None, logged with !!, without a clip or a single layer to read."""
     n, tile_ids = len(records), [r.tile_id for r in records]
     if not any(r.oas_path is not None and Path(r.oas_path).is_file() for r in records):
         record("!! Not compared with the design: no image has an .oas clip")
@@ -864,13 +864,8 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     progress(0.3, "Stitching the design clips")
     clip_work = StepLog()
     with timed(timing, "stitch the clips"):
-        empty = EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm)
-        design_corrections, choices = placed_by_contours(
-            [empty if c is None else c.moved(centers[k]) for k, c in enumerate(clips)], centers, sizes,
-            s.design_max_match_nm, pixel_nm,
-            lambda placed, total: progress(0.3 + 0.5 * placed / total, f"Placing design clip {placed} of {total}"),
-            log=clip_work)
-    record(design_stitching_text(design_corrections, choices, clips, tile_ids, s.design_max_match_nm))
+        design_corrections = stitched_clips(clips, centers, sizes, tile_ids, s, pixel_nm, record, clip_work,
+                                            lambda fraction, stage: progress(0.3 + 0.5 * fraction, stage))
     took("stitch the clips", clip_work)
 
     progress(0.8, "Joining the design outlines across the clips")
@@ -933,15 +928,41 @@ def tone_text(tone: int, fit, tile_id: str) -> str:
             f"face {'as' if tone == 1 else 'against'} the contours'), {where}")
 
 
-def design_stitching_text(corrections: np.ndarray, choices: list, clips: list, tile_ids: list[str],
-                          search_nm: float) -> str:
-    """How the design clips were stitched by their outlines (D207), in words: how many placed and how far they moved,
-    those with a clip not placed (with !!)."""
+def stitched_clips(clips: list, centers: np.ndarray, sizes: np.ndarray, tile_ids: list[str], s: Settings,
+                   pixel_nm: float, record, timing: StepLog, progress) -> np.ndarray:
+    """The design clips placed by their outlines the way s.contour_stitching says, as the images are by their contours
+    (placed_images; D207, D220), up to design_max_match_nm: the files do not quite agree in their overlaps (D30).
+    clips: per image its contour_design.DesignEdges or None. Logs how; returns their corrections ((n, 2) nm; NaN: no
+    clip, or not placed)."""
+    empty, unsure = EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm), []
+    edges = [empty if c is None else c.moved(centers[k]) for k, c in enumerate(clips)]
+    if s.contour_stitching == ALL_AT_ONCE:
+        found = placed_all_at_once(
+            edges, centers, sizes, s.design_max_match_nm, pixel_nm,
+            lambda done, total: progress(done / total, f"Stitching the design clips: overlap {done} of {total}"),
+            log=timing)
+        # drawn outlines have no noise: a clip that fits in one place only is sure of it, however few edges say so
+        several = {c.tile for c in found.choices if c.positions > 1 or not c.pairs}
+        found = replace(found, doubtful=[k for k in found.doubtful if k in several])
+        corrections, unsure = found.corrections, all_at_once_text(found, tile_ids, "design clip")
+    else:
+        corrections, _ = placed_by_contours(
+            edges, centers, sizes, s.design_max_match_nm, pixel_nm,
+            lambda placed, total: progress(placed / total, f"Placing design clip {placed} of {total}"), log=timing)
+    record(design_stitching_text(s, corrections, clips, tile_ids))
+    for line in unsure:
+        record(line)
+    return corrections
+
+
+def design_stitching_text(s: Settings, corrections: np.ndarray, clips: list, tile_ids: list[str]) -> str:
+    """How the design clips were stitched by their outlines (D207), in words: how many placed, which way
+    (s.contour_stitching) and how far they moved, those with a clip not placed (with !!)."""
     with_clip = [k for k, c in enumerate(clips) if c is not None]
     placed = [k for k in with_clip if not np.isnan(corrections[k, 0])]
     moved = np.linalg.norm(corrections[placed], axis=1).max() if placed else 0.0
-    text = (f"Design clips stitched by their outlines: {len(placed)} of {len(with_clip)} placed (search {search_nm:g} "
-            f"nm, design_max_match_nm), moved by up to {moved:.1f} nm")
+    text = (f"Design clips stitched by their outlines: {len(placed)} of {len(with_clip)} placed, {s.contour_stitching} "
+            f"(search {s.design_max_match_nm:g} nm, design_max_match_nm), moved by up to {moved:.1f} nm")
     unplaced = [tile_ids[k] for k in with_clip if k not in placed]
     if unplaced:
         text += (f"\n!! {len(unplaced)} design clip(s) NOT STITCHED (too few edges shared with a placed neighbour's "
@@ -1123,21 +1144,21 @@ def tied_text(choices: list, tile_ids: list[str]) -> list[str]:
             f"the stage position was taken, which can be a whole pitch off: {named(tied, 20)}"] if tied else []
 
 
-def all_at_once_text(found: AllAtOnce, tile_ids: list[str]) -> list[str]:
-    """All images at once: how many the stage position decided; with !! the images whose position is not sure and the
-    overlaps whose edges do not lie on each other in the end."""
+def all_at_once_text(found: AllAtOnce, tile_ids: list[str], what: str = "image") -> list[str]:
+    """All images (or what else was placed) at once: how many the stage position decided; with !! those whose position
+    is not sure and the overlaps whose edges do not lie on each other in the end."""
     lines, open_to_edges = [], sum(c.positions > 1 for c in found.choices)
     if open_to_edges:
-        lines.append(f"Stitching by contours: for {open_to_edges} image(s) the edges alone leave several positions open "
-                     f"(a repeating pattern); the stage position decided between them")
+        lines.append(f"Stitching by contours: for {open_to_edges} {what}(s) the edges alone leave several positions "
+                     f"open (a repeating pattern); the stage position decided between them")
     if found.doubtful:
-        lines.append(f"!! {len(found.doubtful)} image(s) whose position is not sure: another one fits nearly as well "
+        lines.append(f"!! {len(found.doubtful)} {what}(s) whose position is not sure: another one fits nearly as well "
                      f"(on a repeating pattern a whole pitch off), or their overlaps hold too few edges to tell, or "
                      f"none of them fits: {named([tile_ids[k] for k in found.doubtful], 20)}")
     if found.astray:
         astray = [f"{tile_ids[i]} / {tile_ids[j]}" for i, j in found.astray]
         lines.append(f"!! {len(astray)} overlap(s) whose edges do not lie on each other: the other overlaps put their "
-                     f"two images elsewhere: {named(astray, 20)}")
+                     f"two {what}s elsewhere: {named(astray, 20)}")
     return lines
 
 

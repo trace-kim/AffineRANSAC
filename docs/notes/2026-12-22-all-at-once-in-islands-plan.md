@@ -113,6 +113,12 @@ Each of these after a failure on made-up mosaics; none depends on a kind of patt
   so 3.7 to 5.4 GB for 3000 images, on top of the images' own 3.9 to 8.0 GB. They are gathered again now, batch by batch,
   when the overlaps are lined up: 0.03 GB stay for 3000 images. The positions are the same within 0.0002 nm (9 mosaics),
   and without a GPU it takes about 2 % longer.
+- **Design clips.** Outlines without noise, every file 0 to 12 nm off, some clips missing (about 1,300 clips: shapes, a
+  hole here and there, equal holes 120 and 40 nm apart, straight lines; ±25 nm window): every clip that was placed lies
+  right within 0.001 nm, and as many were placed as one after the other, where 15 were off, all of them equal holes 40 nm
+  apart in files up to 12 nm off. Clips with few edges in their
+  overlaps were named as not sure though they fitted in one place only (34 of 48 with about ten holes an image). Now
+  a clip is named only where another place fits it nearly as well, or none does.
 
 ## Checked: is every image where it belongs?
 

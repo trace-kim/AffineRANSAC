@@ -183,7 +183,8 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   so an overlap that does not fit stays off by itself instead of pulling its neighbours along. The log names the images
   whose position is not sure and the overlaps that do not fit in the end (`!!`). *Method* on the Stitching tab (parameter
   `contour_stitching`) goes back to *one image after the other*, the stitching as before; `coarse_search_px` works with
-  that one only (D220). **Analysis 16**.
+  that one only (D220). **Analysis 16**. The design clips are stitched the same way, by the same choice.
+  **Analysis 17**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

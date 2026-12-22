@@ -1236,13 +1236,13 @@ stage error above half a pitch, the nearest position, a whole pitch off, flagged
 1.5 nm, the true row and the position along within a pixel, not flagged. `tests/test_release.py`: a folder of three
 images of rendered bright lines, across within 0.3 nm, both ways of placing them.
 
-**All at once, in islands (D220).** How MaskReg stitches the images by their contours unless `contour_stitching` says
-otherwise. Instead of one image after the other, **every overlap** (a pair of images whose fields overlap) is searched
-at the same time, on its own and from the stage positions, and hands in **every separate place where it fits**; which of
-them is right is settled together with its neighbours. Two things put a plain all-at-once solve wrong, every image off
-by a part of the error: an overlap that hands in one reading cannot take back a wrong one, and least squares shares a
-big misfit out over all images instead of leaving it where it is. The lists of places take away the first, the solve
-(step 9) the second.
+**All at once, in islands (D220).** How MaskReg stitches the images by their contours, and their design clips by their
+outlines, unless `contour_stitching` says otherwise. Instead of one image after the other, **every overlap** (a pair of
+images whose fields overlap) is searched at the same time, on its own and from the stage positions, and hands in
+**every separate place where it fits**; which of them is right is settled together with its neighbours. Two things put
+a plain all-at-once solve wrong, every image off by a part of the error: an overlap that hands in one reading cannot
+take back a wrong one, and least squares shares a big misfit out over all images instead of leaving it where it is. The
+lists of places take away the first, the solve (step 9) the second.
 
 *Where every overlap fits* (`contour_places.overlap_places`):
 1. *Every shift* (`overlap_edges`, `contour_gpu.closeness_sums`): the measure of `mismatch`, step 1 of the placement
@@ -1423,8 +1423,11 @@ edge), and **a clip may draw the area around the patterns**, its edges then faci
    points is taken (the wrong way pairs at most one side of a shape): the difference above three times its spread,
    counting one point per `SHARED_NOISE_PX` pixels of edge. Not told (equal lines and spaces look alike either way, or
    neither fits): taken as drawing the patterns, logged with `!!`. Every clip is then taken to draw that way.
-3. **The clips stitched** by their outlines, as the images are (`placed_by_contours`, up to `design_max_match_nm`):
-   the files do not quite agree in their overlaps (D30). A clip not placed: its image is not compared (`!!`).
+3. **The clips stitched** by their outlines, as the images are by their contours and the way `contour_stitching` says
+   (`stitched_clips`, up to `design_max_match_nm`; S5, D220): the files do not quite agree in their overlaps (D30). A
+   clip not placed: its image is not compared (`!!`). All at once, a clip is named as not sure (`!!`) only where another
+   place fits it nearly as well, or none does: drawn outlines have no noise, so the one place where a clip fits is sure
+   however few edges say so.
 4. **Every image's design placed on its contours** where the two stitchings put them (`design_offsets`), as contacts
    are paired after the stitching (D143): against its own clip and, beyond its field less `FRAME_PX`, its neighbours'.
    The first image of every group of neighbours (no waiting image has a placed one) is the one with the most edge
