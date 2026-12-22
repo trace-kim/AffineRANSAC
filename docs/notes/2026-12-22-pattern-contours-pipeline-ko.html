@@ -1,0 +1,619 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MaskReg 패턴 윤곽선 분석, 단계별로 보기</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1c1f1d; --muted: #5d6460; --rule: #d9ddda; --panel: #f4f5f4;
+  --design: #2a6fb5; --sem: #0e8a73; --sem2: #7d4fb6; --err: #cc6316; --grey: #8b928e; --pat: #aab2ae; --ovl: #efe3c6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151716; --fg: #e3e6e4; --muted: #a3aaa6; --rule: #2d3330; --panel: #1d2120;
+    --design: #6aaee8; --sem: #4cc6ad; --sem2: #b18fe6; --err: #f0a04b; --grey: #7f8783; --pat: #59625e; --ovl: #3a3324;
+    color-scheme: dark;
+  }
+}
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font-family: system-ui, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  font-size: 16.5px; line-height: 1.75; word-break: keep-all; overflow-wrap: anywhere;
+}
+main { max-width: 760px; margin: 0 auto; padding: 2rem 20px 4rem; }
+h1 { font-size: 1.7rem; line-height: 1.35; margin: 0 0 1rem; }
+h2 { font-size: 1.25rem; line-height: 1.4; margin: 2.8rem 0 .6rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+p, li { max-width: 68ch; }
+p { margin: .7rem 0; }
+li { margin: .35rem 0; }
+figure { margin: 1.2rem 0; padding: .8rem; background: var(--panel); border-radius: 6px; }
+figure svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: inherit; }
+figcaption { margin-top: .5rem; font-size: .92rem; color: var(--muted); }
+table { border-collapse: collapse; width: 100%; font-size: .93rem; margin: .8rem 0; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .5rem; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; }
+code { font-family: Consolas, "D2Coding", monospace; font-size: .9em; }
+.tw { overflow-x: auto; }
+.tw td:first-child, .tw th:first-child { white-space: nowrap; }
+.tw code { white-space: nowrap; }
+.small { font-size: .92rem; color: var(--muted); }
+
+/* inside the pictures */
+.t { fill: var(--fg); font-size: 13px; }
+.tm { fill: var(--muted); font-size: 12px; }
+.tb { font-weight: 600; }
+.frame { fill: none; stroke: var(--fg); stroke-width: 1.2; }
+.frame-d { fill: none; stroke: var(--grey); stroke-width: 1; stroke-dasharray: 4 3; }
+.ovl { fill: var(--ovl); }
+.pat { fill: var(--pat); stroke: var(--fg); stroke-width: 1; }
+.dz { fill: none; stroke: var(--design); stroke-width: 2; }
+.dzf1 { fill: var(--design); fill-opacity: .10; stroke: none; }
+.dzf2 { fill: var(--design); fill-opacity: .28; stroke: none; }
+.dfaint { fill: none; stroke: var(--design); stroke-width: 1; opacity: .55; }
+.s1 { fill: none; stroke: var(--sem); stroke-width: 2.2; }
+.s2 { fill: none; stroke: var(--sem2); stroke-width: 2.2; stroke-dasharray: 6 3; }
+.sa { stroke: var(--sem); stroke-width: 1.3; }
+.p1 { fill: var(--sem); }
+.p2 { fill: var(--sem2); }
+.lost { fill: none; stroke: var(--grey); stroke-width: 1.2; stroke-dasharray: 3 3; }
+.tick { stroke: var(--fg); stroke-width: 1.5; }
+.fa { stroke: var(--fg); stroke-width: 1.4; }
+.ga { stroke: var(--grey); stroke-width: 1.3; }
+.gd { stroke: var(--grey); stroke-width: 1.3; stroke-dasharray: 4 3; }
+.sd { stroke: var(--sem); stroke-width: 1.3; stroke-dasharray: 4 3; }
+.err { stroke: var(--err); stroke-width: 1.8; }
+.hole { fill: none; stroke: var(--fg); stroke-width: 1.2; }
+.bar { fill: none; stroke: var(--fg); stroke-width: 1.2; }
+.win { fill: none; stroke: var(--design); stroke-width: 1.4; stroke-dasharray: 6 4; }
+.curve { fill: none; stroke: var(--fg); stroke-width: 2; }
+.lvl { stroke: var(--grey); stroke-width: 1; stroke-dasharray: 4 3; }
+.ax { stroke: var(--grey); stroke-width: 1; }
+.mk { fill: var(--fg); }
+.band1 { fill: var(--sem); }
+.band2 { fill: var(--sem2); }
+.mf { fill: var(--fg); }
+.ms { fill: var(--sem); }
+.me { fill: var(--err); }
+.mg { fill: var(--grey); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="af" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" class="mf"/></marker>
+    <marker id="as" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" class="ms"/></marker>
+    <marker id="ae" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" class="me"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 1 L10 5 L0 9 z" class="mg"/></marker>
+  </defs>
+</svg>
+<main>
+
+<h1>MaskReg 패턴 윤곽선 분석, 단계별로 보기</h1>
+
+<p>MaskReg는 포토마스크를 찍은 SEM 이미지를 설계(.oas)와 비교해 패턴의 레지스트레이션 오차를 구합니다. 컨택홀은 중심끼리 비교하면 되지만, 모양이 정해지지 않은 패턴은 그렇게 할 수 없는 경우가 많습니다. 긴 선에는 길이 방향의 중심이 없고, 큰 패턴은 이미지 한 장에 다 들어오지 않습니다.</p>
+<p>이런 패턴은 <b>패턴 윤곽선</b> 분석으로 다룹니다. 이 분석은 중심 대신 패턴의 <b>가장자리</b>를 설계의 가장자리와 비교합니다. 이미지 테두리에 잘린 패턴은 여러 이미지가 본 가장자리를 모아 한 번에 재고, 긴 선은 조각으로 나누어 선을 가로지르는 방향의 위치를 잽니다.</p>
+<p>아래에서는 예 하나를 따라 여덟 단계를 차례로 설명합니다. 그림은 모식도이며, 그림 속 크기와 화살표 길이는 측정값이 아닙니다.</p>
+
+<h2>예: 이미지 네 장과 패턴 네 개</h2>
+<p>이미지 네 장이 서로 조금씩 겹치게 한 영역을 덮고 있습니다. 그 안에 패턴이 네 개 있습니다.</p>
+<ul>
+<li><b>홀 A</b>: 이미지 1 안에 통째로 들어 있습니다.</li>
+<li><b>홀 B</b>: 이미지 1과 2에 걸쳐 있어서, 어느 이미지도 통째로 보지 못합니다.</li>
+<li><b>세로 선 C</b>: 이미지 2와 4를 지나 영역 밖까지 이어집니다.</li>
+<li><b>가로 선 D</b>: 영역 왼쪽 밖에서 들어와 이미지 4 안에서 끝납니다.</li>
+</ul>
+<figure>
+<svg viewBox="0 0 480 450" style="max-width:480px" role="img" aria-label="겹치는 이미지 네 장 위의 홀 두 개와 선 두 개">
+  <rect x="220" y="20" width="40" height="400" class="ovl"/>
+  <rect x="40" y="200" width="400" height="40" class="ovl"/>
+  <circle cx="130" cy="110" r="22" class="pat"/>
+  <circle cx="240" cy="80" r="30" class="pat"/>
+  <rect x="340" y="20" width="30" height="400" class="pat"/>
+  <line x1="340" y1="6" x2="340" y2="20" class="lost"/><line x1="370" y1="6" x2="370" y2="20" class="lost"/>
+  <line x1="340" y1="420" x2="340" y2="434" class="lost"/><line x1="370" y1="420" x2="370" y2="434" class="lost"/>
+  <rect x="40" y="320" width="250" height="25" class="pat"/>
+  <line x1="26" y1="320" x2="40" y2="320" class="lost"/><line x1="26" y1="345" x2="40" y2="345" class="lost"/>
+  <rect x="40" y="20" width="220" height="220" class="frame"/>
+  <rect x="220" y="20" width="220" height="220" class="frame"/>
+  <rect x="40" y="200" width="220" height="220" class="frame"/>
+  <rect x="220" y="200" width="220" height="220" class="frame"/>
+  <text x="46" y="36" class="t">이미지 1</text>
+  <text x="434" y="36" class="t" text-anchor="end">이미지 2</text>
+  <text x="46" y="414" class="t">이미지 3</text>
+  <text x="434" y="414" class="t" text-anchor="end">이미지 4</text>
+  <text x="158" y="100" class="t tb">A</text>
+  <text x="276" y="74" class="t tb">B</text>
+  <text x="378" y="250" class="t tb">C</text>
+  <text x="150" y="366" class="t tb" text-anchor="middle">D</text>
+</svg>
+<figcaption>회색 도형이 마스크의 패턴이고, 사각형 넷이 이미지입니다. 옅은 노란 띠는 이웃 이미지끼리 겹치는 영역, 점선은 영역 밖으로 이어지는 부분입니다.</figcaption>
+</figure>
+<p>예전에는 이미지 한 장에 통째로 들어 있는 홀 A만 값을 얻었습니다. 이제는 네 패턴 모두 값을 얻습니다. 홀 A와 B는 x와 y를 모두, 세로 선 C는 x를, 가로 선 D는 y를 얻습니다.</p>
+
+<h2>단계 한눈에 보기</h2>
+<ol>
+<li>윤곽선 추출: 이미지마다 패턴의 가장자리를 점으로 찾습니다.</li>
+<li>스티칭: 이미지들을 하나의 좌표에 이어 놓습니다.</li>
+<li>설계 클립 잇기: 이미지마다 딸린 설계 클립을 이어 하나의 설계로 만듭니다.</li>
+<li>이미지마다 설계 맞추기: 윤곽선 점마다 어느 설계 가장자리에 속하는지 찾을 수 있게 합니다.</li>
+<li>측정 대상 나누기: 패턴을 통째로 두거나 조각으로 나눕니다.</li>
+<li>측정 대상마다 차이 구하기: 위치의 차이(SEM − 설계)와 크기 차이를 구합니다.</li>
+<li>좌표 보정: 차이에서 측정 오차를 덜어 냅니다.</li>
+<li>결과 보기: 레지스트레이션 오차를 지도로 봅니다.</li>
+</ol>
+<p>1, 2단계는 이미지만으로 하고, 3단계부터 설계를 씁니다. 3단계의 윤곽선 잇기와 5단계 이후가 이번에 새로 들어간 부분이고, 나머지는 예전과 같습니다.</p>
+
+<h2>1단계. 윤곽선 추출</h2>
+<p><b>문제.</b> SEM 이미지는 밝기 값이 늘어선 격자일 뿐입니다. 패턴의 모양, 크기, 방향은 미리 알 수 없고, 이미지 테두리에 잘린 패턴도 많습니다.</p>
+<p><b>하는 일.</b> 설정한 전처리(노이즈 줄이기 등)를 거친 뒤, 밝기로 패턴 영역과 바깥을 나누는 이진화를 합니다. 나뉜 영역마다 경계를 따라 한 바퀴 돌며 점을 찍습니다.</p>
+<p>이미지의 맨 바깥 픽셀에 놓인 경계 점은 버립니다. 그 자리는 패턴이 이미지 밖으로 이어지는 곳일 뿐, 패턴의 가장자리가 아니기 때문입니다. 그래서 이미지 안에 든 패턴은 <b>닫힌 윤곽선</b>이 되고, 테두리에 잘린 패턴은 테두리에서 끝나는 <b>열린 윤곽선</b>이 됩니다. 이미지를 지나는 선은 양쪽 가장자리마다 열린 윤곽선이 하나씩 생깁니다.</p>
+<p>점마다 그 가장자리가 <b>향하는 방향</b>, 곧 패턴 영역에서 바깥쪽을 가리키는 방향을 붙입니다. 앞뒤로 몇 점씩 떨어진 두 점을 이은 선에 수직인 방향이라서, 픽셀 경계의 계단 모양에 흔들리지 않습니다.</p>
+<figure>
+<svg viewBox="0 0 520 280" style="max-width:520px" role="img" aria-label="이미지 1과 2에서 찾은 윤곽선과 점마다 향하는 방향">
+  <text x="20" y="22" class="t">이미지 1</text>
+  <text x="280" y="22" class="t">이미지 2</text>
+  <rect x="20" y="30" width="220" height="220" class="frame"/>
+  <rect x="280" y="30" width="220" height="220" class="frame"/>
+  <!-- image 1: hole A closed, hole B cut by the right border -->
+  <circle cx="110" cy="120" r="22" class="s1"/>
+  <line x1="132" y1="120" x2="144" y2="120" class="sa" marker-end="url(#as)"/>
+  <line x1="125.56" y1="104.44" x2="134.04" y2="95.96" class="sa" marker-end="url(#as)"/>
+  <line x1="110" y1="98" x2="110" y2="86" class="sa" marker-end="url(#as)"/>
+  <line x1="94.44" y1="104.44" x2="85.96" y2="95.96" class="sa" marker-end="url(#as)"/>
+  <line x1="88" y1="120" x2="76" y2="120" class="sa" marker-end="url(#as)"/>
+  <line x1="94.44" y1="135.56" x2="85.96" y2="144.04" class="sa" marker-end="url(#as)"/>
+  <line x1="110" y1="142" x2="110" y2="154" class="sa" marker-end="url(#as)"/>
+  <line x1="125.56" y1="135.56" x2="134.04" y2="144.04" class="sa" marker-end="url(#as)"/>
+  <path d="M 240 67.64 A 30 30 0 1 0 240 112.36" class="s1"/>
+  <path d="M 240 67.64 A 30 30 0 0 1 240 112.36" class="lost"/>
+  <line x1="220" y1="60" x2="220" y2="48" class="sa" marker-end="url(#as)"/>
+  <line x1="198.79" y1="68.79" x2="190.3" y2="60.3" class="sa" marker-end="url(#as)"/>
+  <line x1="190" y1="90" x2="178" y2="90" class="sa" marker-end="url(#as)"/>
+  <line x1="198.79" y1="111.21" x2="190.3" y2="119.7" class="sa" marker-end="url(#as)"/>
+  <line x1="220" y1="120" x2="220" y2="132" class="sa" marker-end="url(#as)"/>
+  <text x="110" y="174" class="t tb" text-anchor="middle">A</text>
+  <text x="212" y="152" class="t tb" text-anchor="middle">B</text>
+  <!-- image 2: hole B cut by the left border, line C through the image -->
+  <path d="M 280 67.64 A 30 30 0 1 1 280 112.36" class="s1"/>
+  <path d="M 280 67.64 A 30 30 0 0 0 280 112.36" class="lost"/>
+  <line x1="300" y1="60" x2="300" y2="48" class="sa" marker-end="url(#as)"/>
+  <line x1="321.21" y1="68.79" x2="329.7" y2="60.3" class="sa" marker-end="url(#as)"/>
+  <line x1="330" y1="90" x2="342" y2="90" class="sa" marker-end="url(#as)"/>
+  <line x1="321.21" y1="111.21" x2="329.7" y2="119.7" class="sa" marker-end="url(#as)"/>
+  <line x1="300" y1="120" x2="300" y2="132" class="sa" marker-end="url(#as)"/>
+  <line x1="400" y1="30" x2="400" y2="250" class="s1"/>
+  <line x1="430" y1="30" x2="430" y2="250" class="s1"/>
+  <line x1="400" y1="80" x2="388" y2="80" class="sa" marker-end="url(#as)"/>
+  <line x1="400" y1="140" x2="388" y2="140" class="sa" marker-end="url(#as)"/>
+  <line x1="400" y1="200" x2="388" y2="200" class="sa" marker-end="url(#as)"/>
+  <line x1="430" y1="80" x2="442" y2="80" class="sa" marker-end="url(#as)"/>
+  <line x1="430" y1="140" x2="442" y2="140" class="sa" marker-end="url(#as)"/>
+  <line x1="430" y1="200" x2="442" y2="200" class="sa" marker-end="url(#as)"/>
+  <text x="300" y="152" class="t tb" text-anchor="middle">B</text>
+  <text x="415" y="270" class="t tb" text-anchor="middle">C</text>
+</svg>
+<figcaption>청록 선이 윤곽선이고, 작은 화살표는 점마다 가장자리가 향하는 방향입니다. 회색 점선은 이미지 밖이라 보이지 않는 부분입니다. A는 닫힌 윤곽선, B는 이미지마다 테두리에서 끝나는 열린 윤곽선, C는 양쪽 가장자리마다 하나씩 생긴 열린 윤곽선입니다.</figcaption>
+</figure>
+<p>처음 찍은 점은 픽셀 경계 위에 있습니다. 각 점을 자기 방향을 따라 옮겨, 영역 안쪽의 밝기와 바깥쪽으로 가며 만나는 가장 밝은 값(<b>밝은 띠</b>) 사이의 중간 밝기가 되는 곳에 놓습니다. 이렇게 점의 위치가 픽셀보다 잘게 정해집니다. 중간 밝기 대신 기울기가 가장 가파른 곳이나 이진화 경계를 쓰는 규칙도 고를 수 있습니다.</p>
+<figure>
+<svg viewBox="0 0 520 232" style="max-width:520px" role="img" aria-label="가장자리를 가로지르는 밝기와 중간 밝기로 옮긴 점">
+  <line x1="40" y1="50" x2="470" y2="50" class="lvl"/>
+  <line x1="40" y1="105" x2="470" y2="105" class="lvl"/>
+  <line x1="40" y1="160" x2="470" y2="160" class="lvl"/>
+  <text x="44" y="44" class="tm">밝은 띠의 가장 밝은 값</text>
+  <text x="44" y="99" class="tm">중간 밝기</text>
+  <text x="44" y="178" class="tm">영역 안쪽의 밝기</text>
+  <path d="M 40 160 L 180 160 C 230 160, 250 52, 300 50 C 340 48, 360 118, 420 120 L 470 120" class="curve"/>
+  <line x1="40" y1="190" x2="476" y2="190" class="ax" marker-end="url(#ag)"/>
+  <line x1="205" y1="190" x2="205" y2="148" class="gd"/>
+  <line x1="240.5" y1="190" x2="240.5" y2="105" class="sd"/>
+  <circle cx="205" cy="190" r="4.5" fill="var(--grey)"/>
+  <circle cx="240.5" cy="190" r="4.5" class="p1"/>
+  <line x1="209" y1="201" x2="236" y2="201" class="sa" marker-end="url(#as)"/>
+  <text x="200" y="214" class="t" text-anchor="end">처음 점 (픽셀 경계)</text>
+  <text x="246" y="214" class="t">옮긴 점</text>
+  <text x="255" y="230" class="tm" text-anchor="middle">가장자리를 가로지르는 위치 (안쪽 → 바깥쪽)</text>
+</svg>
+<figcaption>가장자리를 가로지르는 방향으로 본 밝기입니다. 회색 점(픽셀 경계)을 중간 밝기가 되는 청록 점으로 옮깁니다.</figcaption>
+</figure>
+<p><b>결과.</b> 이미지마다 가장자리 점들이 남습니다. 점 하나는 위치와 향하는 방향을 가집니다. 패턴의 모양과 상관없이, 이미지 안에 다 들어 있든 잘려 있든 같은 방식입니다.</p>
+
+<h2>2단계. 스티칭</h2>
+<p><b>문제.</b> 스테이지가 알려 주는 이미지 위치는 재려는 오차보다 크게 어긋날 수 있습니다. 이웃한 이미지가 서로 정확히 어디에 있는지는 <b>겹침 영역</b>에 두 번 찍힌 패턴으로 알아내야 합니다.</p>
+<p><b>하는 일.</b> 가장자리 점 하나는 가장자리를 <b>가로지르는 방향</b>의 위치만 알려 줍니다. 가장자리를 따라 미끄러져도 보이는 모습이 같기 때문입니다. 그래서 두 이미지를 비교할 때는 점마다, 같은 쪽을 향하는 가장 가까운 가장자리까지의 거리를 가장자리를 가로지르는 방향으로만 잽니다. 패턴의 모양이나 방향은 가정하지 않습니다.</p>
+<figure>
+<svg viewBox="0 0 640 252" style="max-width:640px" role="img" aria-label="곧은 가장자리에서 잴 수 있는 것과 겹침 영역에서 두 이미지가 본 홀 B">
+  <text x="20" y="22" class="t tb">곧은 가장자리</text>
+  <line x1="70" y1="40" x2="70" y2="220" class="s1"/>
+  <line x1="88" y1="62" x2="88" y2="242" class="s2"/>
+  <line x1="87" y1="100" x2="72" y2="100" class="fa" marker-end="url(#af)"/>
+  <line x1="87" y1="150" x2="72" y2="150" class="fa" marker-end="url(#af)"/>
+  <line x1="87" y1="200" x2="72" y2="200" class="fa" marker-end="url(#af)"/>
+  <text x="104" y="146" class="t">가로지르는 거리:</text>
+  <text x="104" y="164" class="t">잴 수 있음</text>
+  <line x1="104" y1="48" x2="104" y2="84" class="ga" marker-start="url(#ag)" marker-end="url(#ag)"/>
+  <text x="114" y="62" class="t">따라가는 방향의 어긋남:</text>
+  <text x="114" y="80" class="t">보이지 않음</text>
+
+  <text x="300" y="22" class="t tb">겹침 영역의 홀 B</text>
+  <rect x="420" y="30" width="100" height="192" class="ovl"/>
+  <line x1="420" y1="30" x2="420" y2="222" class="ax"/>
+  <line x1="520" y1="30" x2="520" y2="222" class="ax"/>
+  <text x="416" y="44" class="tm" text-anchor="end">이미지 2 테두리</text>
+  <text x="524" y="44" class="tm">이미지 1 테두리</text>
+  <path d="M 520 74.1 A 75 75 0 1 0 520 185.9" class="s1"/>
+  <path d="M 420 78.9 A 75 75 0 1 1 420 157.1" class="s2"/>
+  <line x1="450" y1="51.2" x2="450" y2="57.7" class="fa" marker-end="url(#af)"/>
+  <line x1="470" y1="44.3" x2="470" y2="55" class="fa" marker-end="url(#af)"/>
+  <line x1="500" y1="44.7" x2="500" y2="61.3" class="fa" marker-end="url(#af)"/>
+  <line x1="450" y1="184.9" x2="450" y2="202.3" class="fa" marker-end="url(#af)"/>
+  <line x1="470" y1="191.7" x2="470" y2="205" class="fa" marker-end="url(#af)"/>
+  <line x1="500" y1="191.3" x2="500" y2="198.7" class="fa" marker-end="url(#af)"/>
+  <line x1="380" y1="240" x2="402" y2="240" class="s1"/><text x="408" y="244" class="t">이미지 1</text>
+  <line x1="480" y1="240" x2="502" y2="240" class="s2"/><text x="508" y="244" class="t">이미지 2</text>
+</svg>
+<figcaption>왼쪽: 곧은 가장자리는 가로지르는 방향의 어긋남만 보여 줍니다. 오른쪽: 겹침 영역에서 이미지 1(청록 실선)과 이미지 2(보라 점선)가 본 홀 B입니다. 검은 화살표가 가장자리를 가로지르는 거리이고, 스티칭은 이 거리가 가장 작아지는 위치로 이미지 2를 옮깁니다.</figcaption>
+</figure>
+<p>한 이미지를 이웃 이미지 위에서 픽셀 단위로 옮겨 가며 이 거리가 가장 작아지는 위치를 찾습니다. 비슷하게 잘 맞는 위치가 여럿이면(반복 패턴) 스테이지 위치에 가장 가까운 것을 고르고, 최소제곱으로 픽셀보다 잘게 다듬습니다. 가장자리가 한 방향으로만 놓여 있으면 그 가장자리를 가로지르는 쪽으로만 옮깁니다.</p>
+<p>이미지는 한 장씩 놓습니다. 겹침 영역에 가장자리 점이 가장 많은 이미지를 먼저 두고, 이미 놓인 이웃이 있는 이미지를 그 이웃들 모두에 한꺼번에 맞춥니다.</p>
+<p><b>결과.</b> 모든 이미지가 하나의 SEM 좌표에 놓입니다. 이후 단계에서 말하는 SEM 쪽 위치는 이 좌표의 위치입니다.</p>
+
+<h2>3단계. 설계 클립 잇기</h2>
+<p><b>문제.</b> 설계는 이미지마다 그 시야만큼 잘라 낸 <b>설계 클립</b>(.oas 파일)으로 주어집니다. 클립 테두리를 넘는 패턴은 클립마다 잘려 있고, 이웃 클립과 겹치는 곳에서는 같은 가장자리가 두 번 그려져 있습니다. 클립 파일들의 위치도 겹침 영역에서 서로 완전히 맞지는 않습니다.</p>
+<p><b>하는 일.</b> 클립의 도형을 가장자리 점으로 바꿉니다. 도형의 변을 따라 한 픽셀 간격 이하로 점을 놓고, 점마다 도형 바깥을 향하는 방향을 붙입니다. 원은 짧은 변이 많은 다각형으로 들어오므로, 원의 점은 거의 반지름 방향을 향합니다. 클립 테두리에서 3픽셀 안에 드는 점은 버립니다. 클립이 도형을 자른 자리일 뿐, 마스크의 가장자리가 아니기 때문입니다.</p>
+<p>클립끼리는 이미지와 같은 방법으로 스티칭합니다. 그다음 이웃 클립의 겹침 영역에서, 같은 쪽을 향하는 점이 가까이 있으면 두 클립이 같은 가장자리를 그린 것으로 봅니다. 이렇게 맞닿는 부분들을 이어 묶으면, 클립 경계를 넘는 패턴의 가장자리도 끊기지 않고 이어집니다. 두 클립의 점은 모두 남기되, 같은 가장자리로 묶어 이후 단계에서 한 번만 셉니다.</p>
+<figure>
+<svg viewBox="0 0 640 290" style="max-width:640px" role="img" aria-label="클립 2와 4가 각자 그린 선 C와, 이은 뒤의 선 C">
+  <text x="40" y="20" class="t tb">클립마다</text>
+  <rect x="40" y="138" width="132" height="24" class="ovl"/>
+  <rect x="40" y="30" width="132" height="132" class="frame"/>
+  <rect x="40" y="138" width="132" height="132" class="frame"/>
+  <line x1="112" y1="36" x2="112" y2="156" class="dz"/>
+  <line x1="130" y1="36" x2="130" y2="156" class="dz"/>
+  <path d="M 112 36 L 112 30 L 130 30 L 130 36 M 112 156 L 112 162 L 130 162 L 130 156" class="lost"/>
+  <line x1="114" y1="144" x2="114" y2="264" class="dz"/>
+  <line x1="132" y1="144" x2="132" y2="264" class="dz"/>
+  <path d="M 114 144 L 114 138 L 132 138 L 132 144 M 114 264 L 114 270 L 132 270 L 132 264" class="lost"/>
+  <text x="180" y="44" class="t">클립 2</text>
+  <text x="180" y="266" class="t">클립 4</text>
+  <text x="180" y="146" class="t">겹침 영역:</text>
+  <text x="180" y="164" class="t">같은 가장자리를 두 번 그림</text>
+
+  <text x="370" y="20" class="t tb">이은 뒤</text>
+  <rect x="370" y="138" width="132" height="24" class="ovl"/>
+  <rect x="370" y="30" width="132" height="240" class="frame"/>
+  <line x1="442" y1="36" x2="442" y2="264" class="dz"/>
+  <line x1="460" y1="36" x2="460" y2="264" class="dz"/>
+  <path d="M 442 36 L 442 30 L 460 30 L 460 36 M 442 264 L 442 270 L 460 270 L 460 264" class="lost"/>
+  <text x="510" y="96" class="t">양쪽 가장자리가</text>
+  <text x="510" y="114" class="t">각각 하나로 이어짐</text>
+  <text x="510" y="146" class="t">겹친 부분은</text>
+  <text x="510" y="164" class="t">한 번만 셈</text>
+</svg>
+<figcaption>파란 선은 클립이 그린 선 C의 양쪽 가장자리이고, 회색 점선은 클립 테두리라서 버리는 부분입니다. 왼쪽: 클립 2와 4가 각자 그린 선 C는 겹침 영역에서 두 번 그려져 있고, 서로 조금 어긋나 있습니다. 오른쪽: 이은 뒤에는 양쪽 가장자리가 각각 하나로 이어지고, 겹침 영역의 가장자리는 한 번만 셉니다.</figcaption>
+</figure>
+<p><b>결과.</b> 클립 경계와 상관없이 이어진 하나의 설계가 남습니다. 영역 밖으로 나가는 패턴은 영역의 테두리에서만 끊깁니다.</p>
+
+<h2>4단계. 이미지마다 설계 맞추기</h2>
+<p><b>문제.</b> 스티칭된 SEM과 이어진 설계는 각자의 좌표에 있습니다. 둘을 그대로 겹치면 윤곽선 점이 엉뚱한 설계 가장자리 옆에 놓일 수 있고, 같은 패턴이 반복되면 이웃 패턴의 가장자리와 헷갈립니다.</p>
+<p><b>하는 일.</b> 이미지마다 설계를 얼마나 옮기면 윤곽선 위에 놓이는지, 곧 <b>오프셋</b>을 구합니다. 가장자리 점이 가장 많은 이미지는 넓은 범위에서 직접 찾고, 나머지 이미지는 이미 오프셋이 정해진 이웃들에서 출발합니다. 그래서 반복 패턴에서도 이웃한 이미지들이 같은 패턴 위에 놓입니다.</p>
+<p>오프셋은 가장자리를 가로지르는 거리의 최소제곱으로 다듬습니다. 이때 모든 가장자리에 공통인 <b>크기 차이</b>를 하나 함께 맞춥니다. 윤곽선이 밝은 띠의 어느 쪽을 따르는지, 마스크의 패턴이 설계보다 큰지 작은지에 따라 모든 가장자리가 한꺼번에 바깥이나 안쪽에 놓이기 때문입니다.</p>
+<figure>
+<svg viewBox="0 0 600 270" style="max-width:600px" role="img" aria-label="이미지 1의 윤곽선 위로 설계를 오프셋만큼 옮기기 전과 후">
+  <text x="20" y="30" class="t tb">옮기기 전 (스테이지 위치)</text>
+  <rect x="20" y="40" width="220" height="220" class="frame"/>
+  <circle cx="110" cy="130" r="26" class="s1"/>
+  <path d="M 240 75.02 A 32 32 0 1 0 240 124.98" class="s1"/>
+  <circle cx="96" cy="140" r="22" class="dz"/>
+  <circle cx="206" cy="110" r="30" class="dz"/>
+  <line x1="96" y1="140" x2="109" y2="131" class="fa" marker-end="url(#af)"/>
+  <text x="28" y="136" class="t">오프셋</text>
+
+  <text x="330" y="30" class="t tb">옮긴 뒤</text>
+  <rect x="330" y="40" width="220" height="220" class="frame"/>
+  <circle cx="420" cy="130" r="26" class="s1"/>
+  <path d="M 550 75.02 A 32 32 0 1 0 550 124.98" class="s1"/>
+  <circle cx="420" cy="130" r="22" class="dz"/>
+  <circle cx="530" cy="100" r="30" class="dz"/>
+  <text x="340" y="204" class="t">고르게 남는 틈:</text>
+  <text x="340" y="222" class="t">공통 크기 차이</text>
+</svg>
+<figcaption>청록은 이미지 1의 SEM 윤곽선, 파랑은 설계입니다. 왼쪽은 스테이지 위치에 둔 설계이고, 오른쪽은 오프셋만큼 옮긴 설계입니다. 옮긴 뒤에도 고르게 남는 틈이 공통 크기 차이입니다.</figcaption>
+</figure>
+<p>이 오프셋은 윤곽선 점마다 어느 설계 가장자리에 속하는지 찾는 데만 씁니다. 측정은 6단계에서, 두 스티칭이 놓은 자리 그대로 합니다.</p>
+<p><b>결과.</b> 이미지마다 오프셋이 하나씩 정해집니다.</p>
+
+<h2>5단계. 측정 대상 나누기</h2>
+<p><b>문제.</b> 패턴 하나가 여러 이미지에 걸칠 수 있습니다. 긴 선은 선을 따르는 방향으로는 위치가 정해지지 않습니다. 또 서로 멀리 떨어진 가장자리를 한데 묶으면, 그 사이 이미지들의 스티칭 오차가 측정값에 섞입니다.</p>
+<p><b>하는 일.</b> 이어진 설계만 보고 <b>측정 대상</b>을 정합니다. 규칙은 넷입니다.</p>
+<ol>
+<li>이미지 한 장보다 작고, 가장자리가 좌우 양쪽과 위아래 양쪽을 모두 향하는 패턴은 통째로 측정 대상 하나입니다. 이미지 테두리가 어디를 자르든 상관없습니다. 홀 A와 B가 그렇습니다.</li>
+<li>그 밖의 패턴은 긴 쪽을 반으로 자르기를 되풀이해 <b>조각</b>으로 나눕니다. 이미지 한 장보다 긴 동안은 언제나 자르고, 조각 길이(기본: 이미지 짧은 변의 10분의 1)보다 긴 동안은 두 반쪽 모두에 서로 반대쪽을 향하는 가장자리가 남을 때만 자릅니다. 그래서 선은 길이 방향으로만 잘리고, 선의 양쪽 가장자리는 늘 한 조각에 함께 들어갑니다. 선 D가 그렇습니다.</li>
+<li>측정 영역 안에서 끝나지 않는 선은 설계에서 양쪽 가장자리가 따로따로 끊겨 있어, 한쪽 가장자리만으로는 잴 수 없습니다. 이런 부분은 어느 패턴의 것인지와 상관없이 위치로 묶은 뒤 같은 방식으로 자릅니다. 그러면 조각마다 선의 양쪽 가장자리가 함께 들어갑니다. 선이 촘촘하면 이웃한 선의 가장자리도 같은 조각에 들어갈 수 있습니다. 선 C가 그렇습니다.</li>
+<li>그래도 한쪽만 향하는 부분은 재지 않고, 개수만 로그에 남깁니다.</li>
+</ol>
+<figure>
+<svg viewBox="0 0 480 450" style="max-width:480px" role="img" aria-label="이어진 설계를 측정 대상으로 나눈 모습">
+  <rect x="40" y="20" width="220" height="220" class="frame-d"/>
+  <rect x="220" y="20" width="220" height="220" class="frame-d"/>
+  <rect x="40" y="200" width="220" height="220" class="frame-d"/>
+  <rect x="220" y="200" width="220" height="220" class="frame-d"/>
+  <circle cx="130" cy="110" r="22" class="dzf2"/>
+  <circle cx="130" cy="110" r="22" class="dz"/>
+  <circle cx="240" cy="80" r="30" class="dzf2"/>
+  <circle cx="240" cy="80" r="30" class="dz"/>
+  <rect x="40" y="320" width="31.25" height="25" class="dzf2"/>
+  <rect x="71.25" y="320" width="31.25" height="25" class="dzf1"/>
+  <rect x="102.5" y="320" width="31.25" height="25" class="dzf2"/>
+  <rect x="133.75" y="320" width="31.25" height="25" class="dzf1"/>
+  <rect x="165" y="320" width="31.25" height="25" class="dzf2"/>
+  <rect x="196.25" y="320" width="31.25" height="25" class="dzf1"/>
+  <rect x="227.5" y="320" width="31.25" height="25" class="dzf2"/>
+  <rect x="258.75" y="320" width="31.25" height="25" class="dzf1"/>
+  <path d="M 40 320 L 290 320 L 290 345 L 40 345" class="dz"/>
+  <line x1="26" y1="320" x2="40" y2="320" class="lost"/><line x1="26" y1="345" x2="40" y2="345" class="lost"/>
+  <rect x="340" y="20" width="30" height="40" class="dzf2"/>
+  <rect x="340" y="60" width="30" height="40" class="dzf1"/>
+  <rect x="340" y="100" width="30" height="40" class="dzf2"/>
+  <rect x="340" y="140" width="30" height="40" class="dzf1"/>
+  <rect x="340" y="180" width="30" height="40" class="dzf2"/>
+  <rect x="340" y="220" width="30" height="40" class="dzf1"/>
+  <rect x="340" y="260" width="30" height="40" class="dzf2"/>
+  <rect x="340" y="300" width="30" height="40" class="dzf1"/>
+  <rect x="340" y="340" width="30" height="40" class="dzf2"/>
+  <rect x="340" y="380" width="30" height="40" class="dzf1"/>
+  <line x1="340" y1="20" x2="340" y2="420" class="dz"/>
+  <line x1="370" y1="20" x2="370" y2="420" class="dz"/>
+  <line x1="340" y1="6" x2="340" y2="20" class="lost"/><line x1="370" y1="6" x2="370" y2="20" class="lost"/>
+  <line x1="340" y1="420" x2="340" y2="434" class="lost"/><line x1="370" y1="420" x2="370" y2="434" class="lost"/>
+  <text x="158" y="100" class="t tb">A</text>
+  <text x="276" y="74" class="t tb">B</text>
+  <text x="378" y="250" class="t tb">C</text>
+  <text x="150" y="366" class="t tb" text-anchor="middle">D</text>
+</svg>
+<figcaption>파랑이 이어진 설계이고, 회색 점선은 이미지의 테두리입니다. A와 B는 각각 측정 대상 하나이며, B는 이미지 경계에 걸쳐 있어도 마찬가지입니다. C와 D에서 색이 번갈아 바뀌는 칸 하나가 조각 하나입니다. 그림의 칸 크기는 모식적입니다.</figcaption>
+</figure>
+<p><b>결과.</b> 측정 대상의 목록이 남습니다. 대상마다 설계 위치가 있으며, 그 대상의 가장자리 점들을 감싸는 상자의 가운데입니다.</p>
+
+<h2>6단계. 측정 대상마다 차이 구하기</h2>
+<p><b>문제.</b> 측정 대상 하나의 가장자리를 여러 이미지가 나누어 봅니다. 홀 B는 왼쪽을 이미지 1이, 오른쪽을 이미지 2가 봅니다. 한 이미지가 본 부분만으로는 위치를 정할 수 없습니다.</p>
+<p><b>하는 일.</b> 먼저 <b>쌍</b>을 만듭니다. 윤곽선 점을 그 이미지의 오프셋만큼 옮긴 뒤, 가장 가까우면서 거의 같은 쪽(약 30° 안)을 향하는 설계 가장자리 점을 찾아 묶습니다. 설계 허용 거리보다 먼 점은 쌍이 되지 않습니다.</p>
+<p>쌍마다, 두 스티칭이 놓은 자리에서 윤곽선 점이 설계 가장자리보다 얼마나 바깥에 있는지를 설계 가장자리가 향하는 방향으로 잽니다. 안쪽에 있으면 음수입니다.</p>
+<figure>
+<svg viewBox="0 0 360 270" style="max-width:360px" role="img" aria-label="두 이미지가 본 홀 B의 윤곽선 점과 설계 원까지의 거리">
+  <rect x="140" y="20" width="120" height="230" class="ovl"/>
+  <line x1="140" y1="20" x2="140" y2="250" class="ax"/>
+  <line x1="260" y1="20" x2="260" y2="250" class="ax"/>
+  <text x="136" y="16" class="tm" text-anchor="end">이미지 2 테두리</text>
+  <text x="264" y="264" class="tm">이미지 1 테두리</text>
+  <circle cx="200" cy="140" r="90" class="dz"/>
+  <line x1="290" y1="140" x2="303.9" y2="140" class="tick"/> <line x1="272.8" y1="87.1" x2="285.3" y2="78" class="tick"/> <line x1="227.8" y1="54.4" x2="231.8" y2="42" class="tick"/> <line x1="172.2" y1="54.4" x2="169.8" y2="46.9" class="tick"/> <line x1="127.2" y1="87.1" x2="125.5" y2="85.9" class="tick"/> <line x1="110" y1="140" x2="112.1" y2="140" class="tick"/> <line x1="127.2" y1="192.9" x2="129.9" y2="190.9" class="tick"/> <line x1="172.2" y1="225.6" x2="172.6" y2="224.2" class="tick"/> <line x1="227.8" y1="225.6" x2="228.8" y2="228.7" class="tick"/> <line x1="272.8" y1="192.9" x2="280.2" y2="198.3" class="tick"/>
+  <circle cx="255.2" cy="53.2" r="3.2" class="p1"/> <circle cx="237.2" cy="45.1" r="3.2" class="p1"/> <circle cx="217.9" cy="41" r="3.2" class="p1"/> <circle cx="198.1" cy="41" r="3.2" class="p1"/> <circle cx="178.8" cy="45.1" r="3.2" class="p1"/> <circle cx="160.8" cy="53.2" r="3.2" class="p1"/> <circle cx="144.8" cy="64.8" r="3.2" class="p1"/> <circle cx="131.5" cy="79.5" r="3.2" class="p1"/> <circle cx="121.7" cy="96.6" r="3.2" class="p1"/> <circle cx="115.6" cy="115.4" r="3.2" class="p1"/> <circle cx="113.5" cy="135" r="3.2" class="p1"/> <circle cx="115.6" cy="154.6" r="3.2" class="p1"/> <circle cx="121.7" cy="173.4" r="3.2" class="p1"/> <circle cx="131.5" cy="190.5" r="3.2" class="p1"/> <circle cx="144.8" cy="205.2" r="3.2" class="p1"/> <circle cx="160.7" cy="216.8" r="3.2" class="p1"/> <circle cx="178.8" cy="224.9" r="3.2" class="p1"/> <circle cx="198.1" cy="229" r="3.2" class="p1"/> <circle cx="217.9" cy="229" r="3.2" class="p1"/> <circle cx="237.2" cy="224.9" r="3.2" class="p1"/> <circle cx="255.2" cy="216.8" r="3.2" class="p1"/>
+  <circle cx="305.5" cy="135" r="3.2" class="p2"/> <circle cx="303.4" cy="114.7" r="3.2" class="p2"/> <circle cx="297.1" cy="95.3" r="3.2" class="p2"/> <circle cx="286.9" cy="77.7" r="3.2" class="p2"/> <circle cx="273.2" cy="62.5" r="3.2" class="p2"/> <circle cx="256.8" cy="50.6" r="3.2" class="p2"/> <circle cx="238.1" cy="42.3" r="3.2" class="p2"/> <circle cx="218.2" cy="38" r="3.2" class="p2"/> <circle cx="197.8" cy="38" r="3.2" class="p2"/> <circle cx="177.9" cy="42.3" r="3.2" class="p2"/> <circle cx="159.3" cy="50.6" r="3.2" class="p2"/> <circle cx="159.2" cy="219.4" r="3.2" class="p2"/> <circle cx="177.9" cy="227.7" r="3.2" class="p2"/> <circle cx="197.8" cy="232" r="3.2" class="p2"/> <circle cx="218.2" cy="232" r="3.2" class="p2"/> <circle cx="238.1" cy="227.7" r="3.2" class="p2"/> <circle cx="256.8" cy="219.4" r="3.2" class="p2"/> <circle cx="273.2" cy="207.5" r="3.2" class="p2"/> <circle cx="286.9" cy="192.3" r="3.2" class="p2"/> <circle cx="297.1" cy="174.7" r="3.2" class="p2"/> <circle cx="303.4" cy="155.3" r="3.2" class="p2"/>
+</svg>
+<figcaption>홀 B를 크게 본 그림입니다. 파란 원이 설계, 청록 점은 이미지 1이, 보라 점은 이미지 2가 본 윤곽선 점입니다. 검은 짧은 선이 설계 가장자리에서 윤곽선 점까지 잰 거리입니다. 두 이미지가 함께 보는 위아래에는 점이 두 벌 있습니다.</figcaption>
+</figure>
+<p>그다음 한 측정 대상에 속한 모든 이미지의 거리를 함께 놓고, <b>위치 차이</b>(x, y)와 <b>크기 차이</b> 하나를 최소제곱으로 맞춥니다. 위치 차이는 한쪽 가장자리를 바깥으로, 반대쪽 가장자리를 안쪽으로 밀고, 크기 차이는 모든 가장자리를 똑같이 바깥으로 밉니다. 둘은 이렇게 다르게 나타나므로 서로 구별됩니다. 다른 쌍들보다 크게 벗어난 쌍(흩어진 정도의 세 배 밖)은 빼고 다시 맞춥니다. 이 위치 차이가 그 대상의 <b>차이</b>(SEM − 설계)입니다.</p>
+<p>원형 홀에서는 테두리를 따라 돌며 잰 거리가 물결 하나를 그립니다. 물결의 평균 높이가 크기 차이이고, 물결이 어느 쪽으로 얼마나 솟았는지가 위치 차이입니다. 테두리가 다 보이면 위치 차이는 홀 중심이 움직인 양과 같습니다.</p>
+<figure>
+<svg viewBox="0 0 660 262" style="max-width:660px" role="img" aria-label="홀 B의 테두리를 도는 각도에 따른 거리와 맞춘 곡선">
+  <text x="70" y="20" class="tm">설계 가장자리보다 바깥에 있는 거리 (위로 갈수록 바깥)</text>
+  <line x1="70" y1="150" x2="630" y2="150" class="ax"/>
+  <line x1="70" y1="114" x2="630" y2="114" class="lvl"/>
+  <text x="74" y="110" class="tm">평균 = 크기 차이</text>
+  <text x="74" y="146" class="tm">0 = 설계 가장자리 위</text>
+  <path d="M 70 66 L 77.8 63.6 L 85.6 61.5 L 93.3 59.9 L 101.1 58.6 L 108.9 57.8 L 116.7 57.4 L 124.4 57.5 L 132.2 57.9 L 140 58.8 L 147.8 60.2 L 155.6 61.9 L 163.3 64 L 171.1 66.5 L 178.9 69.4 L 186.7 72.6 L 194.4 76.1 L 202.2 79.9 L 210 84 L 217.8 88.3 L 225.6 92.8 L 233.3 97.4 L 241.1 102.2 L 248.9 107.1 L 256.7 112 L 264.4 117 L 272.2 121.9 L 280 126.7 L 287.8 131.5 L 295.6 136.1 L 303.3 140.6 L 311.1 144.8 L 318.9 148.8 L 326.7 152.6 L 334.4 156.1 L 342.2 159.2 L 350 162 L 357.8 164.4 L 365.6 166.5 L 373.3 168.1 L 381.1 169.4 L 388.9 170.2 L 396.7 170.6 L 404.4 170.5 L 412.2 170.1 L 420 169.2 L 427.8 167.8 L 435.6 166.1 L 443.3 164 L 451.1 161.5 L 458.9 158.6 L 466.7 155.4 L 474.4 151.9 L 482.2 148.1 L 490 144 L 497.8 139.7 L 505.6 135.2 L 513.3 130.6 L 521.1 125.8 L 528.9 120.9 L 536.7 116 L 544.4 111 L 552.2 106.1 L 560 101.3 L 567.8 96.5 L 575.6 91.9 L 583.3 87.4 L 591.1 83.2 L 598.9 79.2 L 606.7 75.4 L 614.4 71.9 L 622.2 68.8 L 630 66" class="curve"/>
+  <circle cx="161.3" cy="67" r="3.2" class="p1"/> <circle cx="180" cy="69.4" r="3.2" class="p1"/> <circle cx="198.7" cy="83.3" r="3.2" class="p1"/> <circle cx="217.3" cy="86.2" r="3.2" class="p1"/> <circle cx="236" cy="101.5" r="3.2" class="p1"/> <circle cx="254.7" cy="107.8" r="3.2" class="p1"/> <circle cx="273.3" cy="127.4" r="3.2" class="p1"/> <circle cx="292" cy="131.6" r="3.2" class="p1"/> <circle cx="310.7" cy="150.4" r="3.2" class="p1"/> <circle cx="329.3" cy="152.9" r="3.2" class="p1"/> <circle cx="348" cy="164.4" r="3.2" class="p1"/> <circle cx="366.7" cy="161.8" r="3.2" class="p1"/> <circle cx="385.3" cy="173.1" r="3.2" class="p1"/> <circle cx="404" cy="169.3" r="3.2" class="p1"/> <circle cx="422.7" cy="172.6" r="3.2" class="p1"/> <circle cx="441.3" cy="161" r="3.2" class="p1"/> <circle cx="460" cy="158.6" r="3.2" class="p1"/> <circle cx="478.7" cy="144.7" r="3.2" class="p1"/> <circle cx="497.3" cy="142.4" r="3.2" class="p1"/> <circle cx="516" cy="124.1" r="3.2" class="p1"/> <circle cx="534.7" cy="120.8" r="3.2" class="p1"/>
+  <circle cx="72" cy="68.9" r="3.2" class="p2"/> <circle cx="90.7" cy="57" r="3.2" class="p2"/> <circle cx="109.3" cy="59.4" r="3.2" class="p2"/> <circle cx="128" cy="55.6" r="3.2" class="p2"/> <circle cx="146.7" cy="63.9" r="3.2" class="p2"/> <circle cx="165.3" cy="61.6" r="3.2" class="p2"/> <circle cx="184" cy="71.6" r="3.2" class="p2"/> <circle cx="202.7" cy="75.8" r="3.2" class="p2"/> <circle cx="221.3" cy="91.6" r="3.2" class="p2"/> <circle cx="240" cy="99.3" r="3.2" class="p2"/> <circle cx="258.7" cy="115.4" r="3.2" class="p2"/> <circle cx="445.3" cy="166.4" r="3.2" class="p2"/> <circle cx="464" cy="156.4" r="3.2" class="p2"/> <circle cx="482.7" cy="152.2" r="3.2" class="p2"/> <circle cx="501.3" cy="135.9" r="3.2" class="p2"/> <circle cx="520" cy="130.6" r="3.2" class="p2"/> <circle cx="538.7" cy="112.1" r="3.2" class="p2"/> <circle cx="557.3" cy="105.6" r="3.2" class="p2"/> <circle cx="576" cy="90.9" r="3.2" class="p2"/> <circle cx="594.7" cy="86.7" r="3.2" class="p2"/> <circle cx="613.3" cy="70.9" r="3.2" class="p2"/>
+  <text x="124" y="44" class="tm">가장 많이 솟은 쪽 = 위치 차이의 방향</text>
+  <line x1="70" y1="182" x2="630" y2="182" class="ax"/>
+  <line x1="70" y1="182" x2="70" y2="187" class="ax"/><line x1="210" y1="182" x2="210" y2="187" class="ax"/><line x1="350" y1="182" x2="350" y2="187" class="ax"/><line x1="490" y1="182" x2="490" y2="187" class="ax"/><line x1="630" y1="182" x2="630" y2="187" class="ax"/>
+  <text x="70" y="200" class="tm" text-anchor="middle">0° 오른쪽</text>
+  <text x="210" y="200" class="tm" text-anchor="middle">90° 위</text>
+  <text x="350" y="200" class="tm" text-anchor="middle">180° 왼쪽</text>
+  <text x="490" y="200" class="tm" text-anchor="middle">270° 아래</text>
+  <text x="630" y="200" class="tm" text-anchor="middle">360°</text>
+  <rect x="145" y="210" width="410" height="5" class="band1"/>
+  <rect x="70" y="226" width="205" height="5" class="band2"/>
+  <rect x="425" y="226" width="205" height="5" class="band2"/>
+  <text x="64" y="216" class="tm" text-anchor="end">이미지 1</text>
+  <text x="64" y="232" class="tm" text-anchor="end">이미지 2</text>
+  <text x="350" y="254" class="tm" text-anchor="middle">홀 B의 테두리를 도는 각도</text>
+</svg>
+<figcaption>가로축은 홀 B의 테두리를 도는 각도, 세로축은 설계 가장자리보다 바깥에 있는 거리입니다. 청록 점은 이미지 1, 보라 점은 이미지 2에서 왔고, 아래 띠는 각 이미지가 본 범위입니다. 어느 이미지도 한 바퀴를 다 보지 못하지만, 두 이미지의 점을 함께 맞추면 곡선 하나가 정해집니다.</figcaption>
+</figure>
+<p>그래서 테두리 일부가 잘려 보여도, 다른 이미지가 본 부분이 같은 맞춤에 들어가므로 보이는 부분만의 중심처럼 한쪽으로 끌리지 않습니다. 이물 때문에 가장자리의 짧은 구간이 어긋나도 그 쌍들은 맞춤에서 빠집니다.</p>
+<p>어떤 방향의 위치는 그 방향으로 가장자리가 양쪽을 모두 향할 때만 측정됩니다. 한쪽만 향하면 위치가 움직인 것인지 크기가 변한 것인지 구별할 수 없기 때문입니다. 선 조각은 양쪽 가장자리가 선을 가로지르는 방향으로만 서로 반대를 향하므로, 세로 선 C의 조각은 x만, 가로 선 D의 조각은 y만 측정됩니다. 선을 따르는 방향은 <b>측정 안 됨</b>으로 남기고 0으로 채우지 않습니다.</p>
+<figure>
+<svg viewBox="0 0 520 232" style="max-width:520px" role="img" aria-label="세로 선 조각의 두 가장자리에서 잰 거리">
+  <line x1="120" y1="30" x2="120" y2="200" class="dz"/>
+  <line x1="180" y1="30" x2="180" y2="200" class="dz"/>
+  <line x1="128" y1="30" x2="128" y2="200" class="s1"/>
+  <line x1="200" y1="30" x2="200" y2="200" class="s1"/>
+  <line x1="120" y1="70" x2="127" y2="70" class="fa" marker-end="url(#af)"/>
+  <line x1="120" y1="115" x2="127" y2="115" class="fa" marker-end="url(#af)"/>
+  <line x1="120" y1="160" x2="127" y2="160" class="fa" marker-end="url(#af)"/>
+  <line x1="180" y1="70" x2="199" y2="70" class="fa" marker-end="url(#af)"/>
+  <line x1="180" y1="115" x2="199" y2="115" class="fa" marker-end="url(#af)"/>
+  <line x1="180" y1="160" x2="199" y2="160" class="fa" marker-end="url(#af)"/>
+  <line x1="155" y1="86" x2="155" y2="144" class="gd" marker-start="url(#ag)" marker-end="url(#ag)"/>
+  <text x="155" y="20" class="tm" text-anchor="middle">파랑: 설계, 청록: 윤곽선</text>
+  <text x="222" y="62" class="t">왼쪽 가장자리: 안쪽으로 (음수)</text>
+  <text x="222" y="84" class="t">오른쪽 가장자리: 바깥으로 (양수)</text>
+  <text x="222" y="122" class="t">위치 차이 = (오른쪽 − 왼쪽) ÷ 2</text>
+  <text x="222" y="144" class="t">크기 차이 = (오른쪽 + 왼쪽) ÷ 2</text>
+  <text x="222" y="184" class="t">위아래로 움직여도 달라지는 가장자리가</text>
+  <text x="222" y="204" class="t">없으므로 y는 측정 안 됨</text>
+</svg>
+<figcaption>세로 선 C의 조각 하나입니다. 두 가장자리에서 잰 거리로 x 방향의 위치 차이와 크기 차이가 정해지고, 위아래 위치는 정해지지 않습니다.</figcaption>
+</figure>
+<p><b>결과.</b> 측정 대상마다 차이(SEM − 설계)가 남습니다. 홀은 x와 y, 선 조각은 선을 가로지르는 방향의 값 하나입니다. 크기 차이도 함께 남습니다.</p>
+
+<h2>7단계. 좌표 보정</h2>
+<p><b>문제.</b> 차이에는 패턴의 오차와 함께 <b>측정 오차</b>가 들어 있습니다. 스테이지와 SEM의 배율과 회전, 스트라이프마다 다른 드리프트처럼 영역에 걸쳐 천천히 변하는 어긋남입니다. 이것을 덜어 내야 레지스트레이션 오차가 남습니다.</p>
+<p><b>하는 일.</b> 기본 방법은 <b>이동 창 아핀</b>입니다. 스트라이프를 찍은 방향을 따라 창을 조금씩 옮기며, 창마다 그 안에 든 측정 대상 모두에 아핀 변환 하나를 최소제곱으로 맞춥니다. 그리고 측정 대상마다, 가운데가 가장 가까운 창의 아핀 변환을 차이에서 뺍니다. 측정 오차는 창 하나 안에서 아핀 변환으로 나타낼 수 있다고 봅니다.</p>
+<p>홀처럼 두 방향이 측정된 대상은 식 두 개로, 선 조각은 선을 가로지르는 방향의 식 하나로 맞춤에 들어갑니다. 측정되지 않은 방향은 맞춤에 아무것도 보태지 않습니다.</p>
+<figure>
+<svg viewBox="0 0 700 300" style="max-width:700px" role="img" aria-label="좌표 보정 전의 차이와 보정 후의 레지스트레이션 오차">
+  <text x="55" y="16" class="t tb">보정 전: 차이 (SEM − 설계)</text>
+  <text x="415" y="16" class="t tb">보정 후: 레지스트레이션 오차</text>
+  <rect x="55" y="72" width="262" height="136" class="win"/>
+  <text x="60" y="88" class="tm">창</text>
+  <line x1="335" y1="110" x2="335" y2="172" class="ga" marker-end="url(#ag)"/>
+  <text x="342" y="146" class="tm">창을 옮김</text>
+<circle cx="80" cy="50" r="5" class="hole"/><line x1="80" y1="50" x2="84.8" y2="30.3" class="err" marker-end="url(#ae)"/>
+<circle cx="150" cy="50" r="5" class="hole"/><line x1="150" y1="50" x2="148.8" y2="43" class="err" marker-end="url(#ae)"/>
+<rect x="217.5" y="41" width="5" height="18" class="bar"/><line x1="220" y1="50" x2="222.4" y2="50" class="err" marker-end="url(#ae)"/>
+<circle cx="290" cy="50" r="5" class="hole"/><line x1="290" y1="50" x2="287.6" y2="51.7" class="err" marker-end="url(#ae)"/>
+<circle cx="80" cy="95" r="5" class="hole"/><line x1="80" y1="95" x2="89" y2="74.1" class="err" marker-end="url(#ae)"/>
+<circle cx="150" cy="95" r="5" class="hole"/><line x1="150" y1="95" x2="155.4" y2="85.6" class="err" marker-end="url(#ae)"/>
+<rect x="217.5" y="86" width="5" height="18" class="bar"/><line x1="220" y1="95" x2="230.2" y2="95" class="err" marker-end="url(#ae)"/>
+<circle cx="290" cy="95" r="5" class="hole"/><line x1="290" y1="95" x2="294.2" y2="95.5" class="err" marker-end="url(#ae)"/>
+<circle cx="80" cy="140" r="5" class="hole"/><line x1="80" y1="140" x2="95.6" y2="120.3" class="err" marker-end="url(#ae)"/>
+<circle cx="150" cy="140" r="5" class="hole"/><line x1="150" y1="140" x2="159.6" y2="133" class="err" marker-end="url(#ae)"/>
+<rect x="217.5" y="131" width="5" height="18" class="bar"/><line x1="220" y1="140" x2="233.2" y2="140" class="err" marker-end="url(#ae)"/>
+<circle cx="290" cy="140" r="5" class="hole"/><line x1="290" y1="140" x2="298.4" y2="141.7" class="err" marker-end="url(#ae)"/>
+<circle cx="80" cy="185" r="5" class="hole"/><line x1="80" y1="185" x2="99.8" y2="164.1" class="err" marker-end="url(#ae)"/>
+<circle cx="150" cy="185" r="5" class="hole"/><line x1="150" y1="185" x2="184.2" y2="160" class="err" marker-end="url(#ae)"/>
+<rect x="217.5" y="176" width="5" height="18" class="bar"/><line x1="220" y1="185" x2="241" y2="185" class="err" marker-end="url(#ae)"/>
+<circle cx="290" cy="185" r="5" class="hole"/><line x1="290" y1="185" x2="305" y2="185.5" class="err" marker-end="url(#ae)"/>
+<circle cx="80" cy="230" r="5" class="hole"/><line x1="80" y1="230" x2="106.4" y2="210.3" class="err" marker-end="url(#ae)"/>
+<circle cx="150" cy="230" r="5" class="hole"/><line x1="150" y1="230" x2="170.4" y2="223" class="err" marker-end="url(#ae)"/>
+<rect x="217.5" y="221" width="5" height="18" class="bar"/><line x1="220" y1="230" x2="244" y2="230" class="err" marker-end="url(#ae)"/>
+<circle cx="290" cy="230" r="5" class="hole"/><line x1="290" y1="230" x2="309.2" y2="231.7" class="err" marker-end="url(#ae)"/>
+<circle cx="80" cy="275" r="5" class="hole"/><line x1="80" y1="275" x2="110.6" y2="254.1" class="err" marker-end="url(#ae)"/>
+<circle cx="150" cy="275" r="5" class="hole"/><line x1="150" y1="275" x2="177" y2="265.6" class="err" marker-end="url(#ae)"/>
+<rect x="217.5" y="266" width="5" height="18" class="bar"/><line x1="220" y1="275" x2="251.8" y2="275" class="err" marker-end="url(#ae)"/>
+<circle cx="290" cy="275" r="5" class="hole"/><line x1="290" y1="275" x2="315.8" y2="275.5" class="err" marker-end="url(#ae)"/>
+<circle cx="440" cy="50" r="5" class="hole"/><line x1="440" y1="50" x2="443.6" y2="47.6" class="err" marker-end="url(#ae)"/>
+<circle cx="510" cy="50" r="5" class="hole"/><line x1="510" y1="50" x2="507.6" y2="53.6" class="err" marker-end="url(#ae)"/>
+<rect x="577.5" y="41" width="5" height="18" class="bar"/><line x1="580" y1="50" x2="581.2" y2="50" class="err" marker-end="url(#ae)"/>
+<circle cx="650" cy="50" r="5" class="hole"/><line x1="650" y1="50" x2="646.4" y2="48.8" class="err" marker-end="url(#ae)"/>
+<circle cx="440" cy="95" r="5" class="hole"/><line x1="440" y1="95" x2="442.4" y2="91.4" class="err" marker-end="url(#ae)"/>
+<circle cx="510" cy="95" r="5" class="hole"/><line x1="510" y1="95" x2="508.8" y2="96.2" class="err" marker-end="url(#ae)"/>
+<rect x="577.5" y="86" width="5" height="18" class="bar"/><line x1="580" y1="95" x2="583.6" y2="95" class="err" marker-end="url(#ae)"/>
+<circle cx="650" cy="95" r="5" class="hole"/><line x1="650" y1="95" x2="647.6" y2="92.6" class="err" marker-end="url(#ae)"/>
+<circle cx="440" cy="140" r="5" class="hole"/><line x1="440" y1="140" x2="443.6" y2="137.6" class="err" marker-end="url(#ae)"/>
+<circle cx="510" cy="140" r="5" class="hole"/><line x1="510" y1="140" x2="507.6" y2="143.6" class="err" marker-end="url(#ae)"/>
+<rect x="577.5" y="131" width="5" height="18" class="bar"/><line x1="580" y1="140" x2="581.2" y2="140" class="err" marker-end="url(#ae)"/>
+<circle cx="650" cy="140" r="5" class="hole"/><line x1="650" y1="140" x2="646.4" y2="138.8" class="err" marker-end="url(#ae)"/>
+<circle cx="440" cy="185" r="5" class="hole"/><line x1="440" y1="185" x2="442.4" y2="181.4" class="err" marker-end="url(#ae)"/>
+<circle cx="510" cy="185" r="5" class="hole"/><line x1="510" y1="185" x2="526.8" y2="170.6" class="err" marker-end="url(#ae)"/>
+<rect x="577.5" y="176" width="5" height="18" class="bar"/><line x1="580" y1="185" x2="583.6" y2="185" class="err" marker-end="url(#ae)"/>
+<circle cx="650" cy="185" r="5" class="hole"/><line x1="650" y1="185" x2="647.6" y2="182.6" class="err" marker-end="url(#ae)"/>
+<circle cx="440" cy="230" r="5" class="hole"/><line x1="440" y1="230" x2="443.6" y2="227.6" class="err" marker-end="url(#ae)"/>
+<circle cx="510" cy="230" r="5" class="hole"/><line x1="510" y1="230" x2="507.6" y2="233.6" class="err" marker-end="url(#ae)"/>
+<rect x="577.5" y="221" width="5" height="18" class="bar"/><line x1="580" y1="230" x2="581.2" y2="230" class="err" marker-end="url(#ae)"/>
+<circle cx="650" cy="230" r="5" class="hole"/><line x1="650" y1="230" x2="646.4" y2="228.8" class="err" marker-end="url(#ae)"/>
+<circle cx="440" cy="275" r="5" class="hole"/><line x1="440" y1="275" x2="442.4" y2="271.4" class="err" marker-end="url(#ae)"/>
+<circle cx="510" cy="275" r="5" class="hole"/><line x1="510" y1="275" x2="508.8" y2="276.2" class="err" marker-end="url(#ae)"/>
+<rect x="577.5" y="266" width="5" height="18" class="bar"/><line x1="580" y1="275" x2="583.6" y2="275" class="err" marker-end="url(#ae)"/>
+<circle cx="650" cy="275" r="5" class="hole"/><line x1="650" y1="275" x2="647.6" y2="272.6" class="err" marker-end="url(#ae)"/>
+</svg>
+<figcaption>원은 홀, 짧은 막대는 세로 선의 조각이고, 막대의 화살표는 선을 가로지르는 x 방향뿐입니다. 왼쪽에서 위치에 따라 고르게 변하는 부분이 측정 오차이고, 점선 상자가 창 하나입니다. 창마다 아핀 변환을 맞춰 빼면 오른쪽처럼 레지스트레이션 오차가 남고, 다른 대상과 다르게 어긋난 홀 하나가 드러납니다.</figcaption>
+</figure>
+<p>다른 방법은 <b>RANSAC 아핀</b>입니다. 분석 전체에 아핀 변환 하나를 둡니다. 무작위로 뽑은 <b>표본</b>으로 아핀 변환을 만들고, 허용 오차 0.5 nm 안에 <b>들어맞는</b> 대상(<b>인라이어</b>)이 가장 많은 것을 고른 뒤 인라이어 전체로 다시 맞춥니다. 표본은 아핀 변환이 정해질 때까지 대상을 하나씩 더해 뽑고, 선 조각은 선을 가로지르는 값이 0.5 nm 안이면 들어맞습니다.</p>
+<p>인라이어로 정해지지 않는 항은 숫자 대신 "측정 안 됨"으로 보고합니다. 예를 들어 세로 선 조각만 들어맞으면 x 이동과 x 배율만 정해지고, y 이동, y 배율, 회전, 직교도는 측정 안 됨으로 나옵니다. <b>아웃라이어</b>는 맞춤에서만 빠지고 결과에는 그대로 남습니다.</p>
+<p><b>결과.</b> 측정 대상마다 남은 차이가 <b>레지스트레이션 오차</b>입니다.</p>
+
+<h2>8단계. 결과 보기</h2>
+<p><b>문제.</b> 측정 대상마다 측정된 방향이 다르므로, 지도와 통계도 그에 맞춰야 합니다. 측정되지 않은 값을 0으로 그리면 없는 결과를 만들어 냅니다.</p>
+<p><b>하는 일.</b> Registration 탭은 다음과 같이 그립니다.</p>
+<ul>
+<li>dx 지도에는 x가 측정된 대상(홀과 세로 선 조각)만, dy 지도에는 y가 측정된 대상(홀과 가로 선 조각)만 들어갑니다. 행 평균, 열 평균, 격자 평균도 그 성분이 있는 대상만으로 냅니다.</li>
+<li>화살표는 홀이면 오차 그대로, 선 조각이면 선을 가로지르는 방향으로만 그립니다. 비스듬한 선의 조각은 dx와 dy 어느 지도에도 넣지 않고 화살표로만 보입니다.</li>
+<li>Δr(오차의 크기)은 두 방향이 모두 측정된 대상으로만 냅니다. 한 방향 값은 오차의 한 성분일 뿐이어서, 섞으면 크기가 실제보다 작아 보입니다.</li>
+<li>격자 평균에서는 칸마다 그 칸의 dx 평균과 dy 평균이 화살표 하나가 됩니다. 세로 선 조각의 dx와 가로 선 조각의 dy가 여기서 한 화살표로 합쳐집니다.</li>
+<li>Map data로 내보내면 측정되지 않은 값은 빈칸입니다.</li>
+</ul>
+<figure>
+<svg viewBox="0 0 700 250" style="max-width:700px" role="img" aria-label="dx 지도, dy 지도, 화살표에 들어가는 측정 대상">
+  <text x="20" y="28" class="t tb">dx 지도</text>
+  <text x="250" y="28" class="t tb">dy 지도</text>
+  <text x="480" y="28" class="t tb">화살표</text>
+  <g>
+    <rect x="20" y="40" width="200" height="200" class="frame"/>
+    <circle cx="65" cy="85" r="11" class="dfaint"/><circle cx="120" cy="70" r="15" class="dfaint"/>
+    <rect x="170" y="40" width="15" height="200" class="dfaint"/><rect x="20" y="190" width="125" height="12.5" class="dfaint"/>
+    <circle cx="65" cy="85" r="3.5" class="mk"/><circle cx="120" cy="70" r="3.5" class="mk"/>
+    <circle cx="177.5" cy="50" r="3.5" class="mk"/><circle cx="177.5" cy="70" r="3.5" class="mk"/><circle cx="177.5" cy="90" r="3.5" class="mk"/><circle cx="177.5" cy="110" r="3.5" class="mk"/><circle cx="177.5" cy="130" r="3.5" class="mk"/><circle cx="177.5" cy="150" r="3.5" class="mk"/><circle cx="177.5" cy="170" r="3.5" class="mk"/><circle cx="177.5" cy="190" r="3.5" class="mk"/><circle cx="177.5" cy="210" r="3.5" class="mk"/><circle cx="177.5" cy="230" r="3.5" class="mk"/>
+  </g>
+  <g>
+    <rect x="250" y="40" width="200" height="200" class="frame"/>
+    <circle cx="295" cy="85" r="11" class="dfaint"/><circle cx="350" cy="70" r="15" class="dfaint"/>
+    <rect x="400" y="40" width="15" height="200" class="dfaint"/><rect x="250" y="190" width="125" height="12.5" class="dfaint"/>
+    <circle cx="295" cy="85" r="3.5" class="mk"/><circle cx="350" cy="70" r="3.5" class="mk"/>
+    <circle cx="257.8" cy="196.25" r="3.5" class="mk"/><circle cx="273.4" cy="196.25" r="3.5" class="mk"/><circle cx="289.1" cy="196.25" r="3.5" class="mk"/><circle cx="304.7" cy="196.25" r="3.5" class="mk"/><circle cx="320.3" cy="196.25" r="3.5" class="mk"/><circle cx="335.9" cy="196.25" r="3.5" class="mk"/><circle cx="351.6" cy="196.25" r="3.5" class="mk"/><circle cx="367.2" cy="196.25" r="3.5" class="mk"/>
+  </g>
+  <g>
+    <rect x="480" y="40" width="200" height="200" class="frame"/>
+    <circle cx="525" cy="85" r="11" class="dfaint"/><circle cx="580" cy="70" r="15" class="dfaint"/>
+    <rect x="630" y="40" width="15" height="200" class="dfaint"/><rect x="480" y="190" width="125" height="12.5" class="dfaint"/>
+    <line x1="525" y1="85" x2="540" y2="75" class="err" marker-end="url(#ae)"/>
+    <line x1="580" y1="70" x2="567.5" y2="77.5" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="50" x2="645" y2="50" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="70" x2="632.5" y2="70" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="90" x2="647.5" y2="90" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="110" x2="640" y2="110" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="130" x2="630" y2="130" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="150" x2="642.5" y2="150" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="170" x2="650" y2="170" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="190" x2="635" y2="190" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="210" x2="642.5" y2="210" class="err" marker-end="url(#ae)"/>
+    <line x1="637.5" y1="230" x2="627.5" y2="230" class="err" marker-end="url(#ae)"/>
+    <line x1="487.8" y1="196.25" x2="487.8" y2="201.25" class="err" marker-end="url(#ae)"/>
+    <line x1="503.4" y1="196.25" x2="503.4" y2="188.75" class="err" marker-end="url(#ae)"/>
+    <line x1="519.1" y1="196.25" x2="519.1" y2="198.75" class="err" marker-end="url(#ae)"/>
+    <line x1="534.7" y1="196.25" x2="534.7" y2="206.25" class="err" marker-end="url(#ae)"/>
+    <line x1="550.3" y1="196.25" x2="550.3" y2="191.25" class="err" marker-end="url(#ae)"/>
+    <line x1="565.9" y1="196.25" x2="565.9" y2="203.75" class="err" marker-end="url(#ae)"/>
+    <line x1="581.6" y1="196.25" x2="581.6" y2="193.75" class="err" marker-end="url(#ae)"/>
+    <line x1="597.2" y1="196.25" x2="597.2" y2="201.25" class="err" marker-end="url(#ae)"/>
+  </g>
+</svg>
+<figcaption>예의 영역을 세 번 그린 것입니다. 옅은 파랑은 설계이고, 검은 점은 그 지도에 들어가는 측정 대상입니다. dx 지도에는 홀 A, B와 세로 선 C의 조각이, dy 지도에는 홀 A, B와 가로 선 D의 조각이 들어갑니다. 화살표는 홀이면 아무 방향으로, 선 조각이면 선을 가로지르는 방향으로만 그려집니다.</figcaption>
+</figure>
+<p><b>결과.</b> 패턴의 모양과 상관없이, 측정된 방향마다 레지스트레이션 오차 지도가 남습니다. 탭의 요약에는 두 방향이 측정된 대상과 한 방향만 측정된 대상의 개수가 따로 나옵니다.</p>
+
+<h2>이 분석이 가정하는 것</h2>
+<ul>
+<li>설계 클립은 마스크 패턴의 이상적인 모양이라고 봅니다.</li>
+<li>측정 대상 하나의 가장자리는 모두 같은 크기 차이를 가진다고 봅니다.</li>
+<li>측정 오차는 창 하나 안에서(이동 창 아핀), 또는 분석 전체에서(RANSAC 아핀) 아핀 변환으로 나타낼 수 있다고 봅니다.</li>
+<li>이미지 한 장보다 멀리 떨어진 가장자리는 한 측정 대상에 넣지 않습니다. 그 사이의 스티칭 오차가 섞이지 않게 하기 위해서입니다.</li>
+<li>선을 따르는 방향의 위치는 재지 않습니다. 선의 끝이 든 조각도 끝 쪽으로는 한쪽만 향하므로, 그 방향은 측정되지 않습니다.</li>
+</ul>
+<p>3단계의 윤곽선 잇기와 5단계 이후의 방식은 2026년 12월 21일에 만들어졌고, 실제 이미지에서는 아직 돌려 보지 않았습니다.</p>
+
+<h2>로그에서 단계마다 볼 줄</h2>
+<div class="tw"><table>
+<tr><th>단계</th><th>로그 줄의 시작</th><th>볼 것</th></tr>
+<tr><td>3</td><td><code>Design outlines across the clips</code></td><td>클립 경계에서 이어진 윤곽선의 수, 이웃 클립이 있는데도 이어지지 않은 끝</td></tr>
+<tr><td>5</td><td><code>Patterns to measure</code></td><td>통째인 패턴과 조각의 수, 위치로 묶은 조각, 한쪽만 향해 재지 못한 부분</td></tr>
+<tr><td>6</td><td><code>Patterns against their design</code></td><td>두 방향 측정, 한 방향만 측정(x, y, 비스듬), 측정 안 됨의 수</td></tr>
+<tr><td>6</td><td><code>Measured from several images</code></td><td>같은 대상을 두 이미지가 얼마나 다르게 놓는지(중앙값, 최댓값). 크면 이미지끼리 어긋나 있다는 뜻입니다.</td></tr>
+<tr><td>7</td><td><code>RANSAC affine (</code></td><td>인라이어의 비율, "not measured"로 나온 항</td></tr>
+<tr><td>전체</td><td><code>Design comparison time</code></td><td>단계마다 걸린 시간</td></tr>
+</table></div>
+
+<h2>관련 설정</h2>
+<div class="tw"><table>
+<tr><th>설정</th><th>뜻</th><th>기본값</th></tr>
+<tr><td><code>piece_nm</code></td><td>조각 길이의 상한</td><td>0: 이미지 짧은 변의 10분의 1</td></tr>
+<tr><td><code>design_tolerance_nm</code></td><td>윤곽선 점과 설계 가장자리 점을 쌍으로 묶는 최대 거리</td><td>10 nm</td></tr>
+<tr><td><code>corner_margin_nm</code></td><td>설계 모서리에서 이 거리 안의 쌍을 뺍니다. 마스크는 모서리가 둥글어 그곳의 윤곽선이 설계 안쪽에 놓이기 때문입니다.</td><td>0 (꺼짐)</td></tr>
+<tr><td><code>group_radius_nm</code></td><td>이웃 클립의 두 점을 같은 가장자리로 보는 거리</td><td>5 nm</td></tr>
+<tr><td><code>calibration</code></td><td>좌표 보정 방법</td><td>moving window (이동 창 아핀)</td></tr>
+<tr><td><code>moving_window_um</code>, <code>moving_step_um</code></td><td>창의 길이, 창을 옮기는 간격</td><td>40 µm, 5 µm</td></tr>
+<tr><td><code>moving_window_per_stripe</code></td><td>스트라이프마다 따로 창을 둡니다</td><td>꺼짐</td></tr>
+<tr><td>RANSAC 허용 오차</td><td>인라이어의 기준</td><td>0.5 nm (바꾸지 않음)</td></tr>
+</table></div>
+<p class="small">모두 Parameters 창에 있습니다. 좌표 보정과 창에 관한 설정은 Registration에, 나머지는 Advanced에 있습니다.</p>
+
+<h2>근거</h2>
+<p class="small">docs/SPEC.md의 S2(윤곽선), S5(윤곽선 스티칭), S6(설계와의 비교), S7과 S8(좌표 보정, 결과), docs/DECISIONS.md의 D155, D156, D207, D215, D216, D217, D218. 2026년 12월 22일 기준입니다.</p>
+
+</main>
+</body>
+</html>
