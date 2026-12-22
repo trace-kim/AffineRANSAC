@@ -27,6 +27,7 @@ from affine_ransac.registration import DesignErrors, registration_error
 MIN_OUTLINE_PAIRS = 6     # a unit is fitted from at least this many paired edge points: twice its three unknowns
 WHOLE, PIECE, TOGETHER = 0, 1, 2  # how a unit was made: a whole pattern, a piece of an outline, pieces of several
 FIT_CHUNK = 100_000       # the units are fitted in chunks of about this many pairs, several at the same time
+IMAGES_AT_ONCE = 32       # images given to the CPU threads together to be paired: progress is told between them
 
 
 @dataclass
@@ -283,60 +284,70 @@ class UnitFits:
 
 def image_pairs(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, sem_corrections: np.ndarray,
                 offsets: np.ndarray, adjacent: list[list[int]], gate_nm: float, margin_nm: float,
-                corner_margin_nm: float, progress) -> tuple:
+                corner_margin_nm: float, progress, partners: dict) -> tuple:
     """Every edge point of every placed image (offsets not NaN) paired with the nearest design edge point within
     gate_nm that faces the same way, of its own clip and, beyond its field, its neighbours' (around_rows): moved onto
-    the design by its image's offset to find its design edge, then measured where the two stitchings put them: how far
-    the contour edge lies beyond its design edge, along the design's normal. With corner_margin_nm > 0 the pairs whose
-    design point lies closer than it to a corner are left out (the mask rounds corners). Only pairs on a unit are kept.
+    the design by its image's offset to find its design edge (or as found when the images were placed all at once:
+    partners, DesignPlacement.partners, each image's taken out once used), then measured where the two stitchings put
+    them: how far the contour edge lies beyond its design edge, along the design's normal. With corner_margin_nm > 0
+    the pairs whose design point lies closer than it to a corner are left out (the mask rounds corners). Only pairs on
+    a unit are kept. IMAGES_AT_ONCE images after the other, those on the CPU threads.
     Returns (image, design point, beyond) per pair (int32, int32, float32) and per image its edge points, those paired,
     those left out near a corner."""
     clips, n = joined.clips, len(sem)
     edge_points, on_design, near_corner = (np.zeros(n, dtype=np.int64) for _ in range(3))
-    images, points, beyond = [], [], []
-    placed = [k for k in np.flatnonzero(np.isfinite(offsets[:, 0])) if k in clips.boxes]
-    for done, k in enumerate(placed):
-        progress(done, len(placed))
-        edge_points[k] = len(sem[k].xy)
-        if len(sem[k].xy) == 0:
-            continue
+    placed = [k for k in np.flatnonzero(np.isfinite(offsets[:, 0])) if k in clips.boxes and len(sem[k].xy)]
+
+    def design_points(k) -> tuple[np.ndarray, np.ndarray]:
+        """Image k's edge points that have a design edge, and the design point of each."""
+        if k in partners:
+            partner = partners.pop(k)  # not needed after this: as many numbers as the image has edge points
+            found = np.flatnonzero(partner >= 0)
+            return found, partner[found]
         mine = sem[k].moved(sem_corrections[k] - offsets[k])  # on the design, only to find each point's design edge
         rows = around_rows(k, clips, adjacent, margin_nm, mine.xy, 2 * gate_nm)
-        if len(rows) == 0:
-            continue
         tree = facing_tree(EdgePoints(clips.points.xy[rows], clips.points.normals[rows], clips.points.step_nm), gate_nm)
         distance, index = tree.query(np.hstack([mine.xy, 2 * gate_nm * mine.normals]), distance_upper_bound=gate_nm,
                                      workers=current().workers(len(mine.xy)))
         found = np.flatnonzero(np.isfinite(distance))
-        point = rows[index[found]]
-        on_design[k] = len(point)
+        return found, rows[index[found]]
+
+    def pairs_of(k) -> tuple[np.ndarray, np.ndarray]:
+        """Image k's pairs kept: (design point, beyond) of each."""
+        found, point = design_points(k)
         away = clips.to_corner[point] >= corner_margin_nm if corner_margin_nm > 0 else np.ones(len(point), bool)
-        near_corner[k] = int((~away).sum())
+        edge_points[k], on_design[k], near_corner[k] = len(sem[k].xy), len(point), int((~away).sum())
         keep = away & (units.of_point[point] >= 0)
         found, point = found[keep], point[keep]
         contour = sem[k].xy[found] + sem_corrections[k]  # where the SEM stitching put it
-        images.append(np.full(len(point), k, dtype=np.int32))
-        points.append(point.astype(np.int32))
-        beyond.append(((contour - clips.points.xy[point]) * clips.points.normals[point]).sum(axis=1).astype(np.float32))
-    empty = [np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float32)]
-    joined_parts = [np.concatenate(part) if part else e for part, e in zip((images, points, beyond), empty)]
-    return (*joined_parts, edge_points, on_design, near_corner)
+        beyond = ((contour - clips.points.xy[point]) * clips.points.normals[point]).sum(axis=1)
+        return point.astype(np.int32), beyond.astype(np.float32)
+
+    kept = [(np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float32))]
+    for done in range(0, len(placed), IMAGES_AT_ONCE):
+        progress(done, len(placed))
+        kept += current().map(pairs_of, placed[done:done + IMAGES_AT_ONCE])
+    points, beyond = (np.concatenate(part) for part in zip(*kept))
+    image = np.repeat(np.array(placed, dtype=np.int32), [len(point) for point, _ in kept[1:]])
+    return image, points, beyond, edge_points, on_design, near_corner
 
 
 def measured_units(sem: list[EdgePoints], joined: JoinedOutlines, units: Units, sem_corrections: np.ndarray,
                    offsets: np.ndarray, neighbours: list[tuple[int, int]], gate_nm: float, margin_nm: float,
-                   corner_margin_nm: float = 0.0, progress=lambda done, total: None) -> UnitFits:
+                   corner_margin_nm: float = 0.0, progress=lambda done, total: None, partners: dict | None = None
+                   ) -> UnitFits:
     """Every unit measured once, from the pairs of every image that sees it (image_pairs; sem: per image its contour
     edge points, mask nm at its stage position; sem_corrections: the images' stitching; offsets: per image SEM − design
     where the two stitchings put them, design_offsets; neighbours: (i, j) of overlapping images; margin_nm: how far
-    inside its field a clip's edges stop). A unit with at least MIN_OUTLINE_PAIRS pairs is fitted (group_fit, in chunks
-    of about FIT_CHUNK pairs on the CPU threads): its shift SEM − design both ways if its kept edges face both ways
-    along both axes, else along the one way they do (`across`: along the line, NaN, never zero), else not measured; its
-    growth if a way is. progress(done, total) before each placed image is paired."""
+    inside its field a clip's edges stop; partners: the pairs already found, DesignPlacement.partners, emptied here). A
+    unit with at least MIN_OUTLINE_PAIRS pairs is fitted (group_fit, in chunks of about FIT_CHUNK pairs on the CPU
+    threads): its shift SEM − design both ways if its kept edges face both ways along both axes, else along the one way
+    they do (`across`: along the line, NaN, never zero), else not measured; its growth if a way is. progress(done,
+    total) before every IMAGES_AT_ONCE placed images are paired."""
     n, n_units = len(sem), len(units.place)
     image, point, beyond, edge_points, on_design, near_corner = image_pairs(
         sem, joined, units, sem_corrections, offsets, adjacent_images(n, neighbours), gate_nm, margin_nm,
-        corner_margin_nm, progress)
+        corner_margin_nm, progress, {} if partners is None else partners)
     pairs_bytes = image.nbytes + point.nbytes + beyond.nbytes
     unit = units.of_point[point]
     counts = np.bincount(unit, minlength=n_units)

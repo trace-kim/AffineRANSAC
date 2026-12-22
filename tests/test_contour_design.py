@@ -2,14 +2,18 @@
 about the real images."""
 
 import numpy as np
+import pytest
 
 from affine_ransac import contour_design
+from affine_ransac.contour_compute import computing, working_gpus
 from affine_ransac.contour_design import best_offset, clip_tone, design_edges, design_offsets
 from affine_ransac.contour_stitching import EdgePoints
 from affine_ransac.pipeline import tile_neighbours
+from affine_ransac.step_log import StepLog
 
 PIXEL, FOV = 1.0, np.array([400.0, 400.0])
 PITCH, RADIUS = 40.0, 10.0
+needs_gpu = pytest.mark.skipif(not working_gpus(1)[0], reason="no CUDA GPU that CuPy can use on this PC")
 
 
 def circle(cx, cy, radius=RADIUS, clockwise=False):
@@ -116,14 +120,66 @@ def test_every_image_follows_its_neighbours_onto_one_copy_of_a_repeating_pattern
     for reach in (np.inf, 0.0):
         monkeypatch.setattr(contour_design, "REACH_GATES", reach)
         again = design_offsets(*given)
-        assert all(np.array_equal(getattr(again, name), getattr(placed, name)) for name in
-                   ("offsets", "pairs", "compared", "paired", "rms_nm", "directions", "own"))
+        assert all(np.array_equal(getattr(again, name), getattr(placed, name)) for name in PLACED)
     assert placed.skipped == {}
     # one copy for all (-25 nm from the design: the copy at +15 nm); within 0.2 nm, as the offset is a shift alone:
     # the edges' bias on the holes cut by each image's border moves it a little (it only chooses the pairs)
     assert np.allclose(placed.offsets, (15.0, 0.0), atol=0.2)
     assert placed.own.tolist() == [True, False, False] and (placed.directions == 2).all()
     assert (placed.paired == placed.compared).all() and (placed.pairs >= placed.paired).all()
+
+
+PLACED = ("offsets", "pairs", "compared", "paired", "rms_nm", "directions", "own", "positions")  # fields to compare
+
+
+def nine_images():
+    """design_offsets' input: nine images (3 x 3) of a lattice with one hole in six missing, their stage errors known to
+    the stitching but for the last image, stitched (17, -13) nm off: its contours miss the design where its neighbours'
+    offset puts it."""
+    rng = np.random.default_rng(223)
+    centres = np.array([[300.0 * column, 300.0 * row] for row in range(3) for column in range(3)])
+    errors = rng.uniform(-12, 12, (9, 2))
+    shapes = [shape for shape in lattice(-180, 801, -180, 801) if rng.random() < 5 / 6]
+    sem = [sem_points(shapes, c + e, c, seed=k) for k, (c, e) in enumerate(zip(centres, errors))]
+    clips = [design_edges([[ring - c for ring in rings] for rings in shapes], FOV, PIXEL) for c in centres]
+    sem_corrections = errors - errors[0]
+    sem_corrections[8] += (17.0, -13.0)
+    fovs = np.tile(FOV, (9, 1))
+    return (sem, clips, sem_corrections, np.zeros((9, 2)), centres, fovs, tile_neighbours(centres, fovs), 40.0, 10.0,
+            PIXEL)
+
+
+def test_all_images_at_once_are_placed_as_one_after_the_other(monkeypatch):
+    """D223: the same images placed the same way, an image stitched off its neighbours on its own in the end; offsets
+    within a few thousandths of a nm. An image that moves out of its reach is lined up as one by one (reach none)."""
+    given = nine_images()
+    one, log = design_offsets(*given), StepLog()
+    together = design_offsets(*given, log=log, at_once=True)
+    assert log.counts["rounds"] < 9 < log.counts["lined_up"]  # the image stitched off was tried again
+    monkeypatch.setattr(contour_design, "REACH_GATES", 0.0)
+    for placed in (together, design_offsets(*given, at_once=True)):
+        assert placed.skipped == one.skipped == {} and placed.own.sum() == 2 and placed.own[8]
+        for name in ("own", "directions", "positions"):
+            assert np.array_equal(getattr(placed, name), getattr(one, name))
+        for name in ("pairs", "compared", "paired"):
+            assert np.abs(getattr(placed, name) - getattr(one, name)).max() <= 5
+        assert np.allclose(placed.offsets, one.offsets, atol=0.005)
+        assert np.allclose(placed.rms_nm, one.rms_nm, atol=0.001)
+    assert one.partners == {} and sorted(together.partners) == list(range(9))
+    assert all((together.partners[k] >= 0).sum() == together.pairs[k] for k in range(9))
+
+
+@pytest.mark.parametrize("how", [dict(threads=6), pytest.param(dict(threads=6, gpus=1), marks=needs_gpu)])
+def test_all_images_at_once_give_the_same_bits_whatever_computes_them(how):
+    given = nine_images()
+    with computing(threads=1):
+        expected = design_offsets(*given, at_once=True)
+    said = []
+    with computing(**how, log=said.append):
+        placed = design_offsets(*given, at_once=True)
+    assert said == []  # no batch failed on the GPU
+    assert all(np.array_equal(getattr(placed, name), getattr(expected, name)) for name in PLACED)
+    assert all(np.array_equal(placed.partners[k], expected.partners[k]) for k in range(9))
 
 
 def test_an_image_without_a_clip_or_not_stitched_is_not_placed_and_says_why():

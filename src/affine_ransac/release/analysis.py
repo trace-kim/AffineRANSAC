@@ -98,7 +98,7 @@ from affine_ransac.step_log import StepLog, timed
 # Raised by one whenever the same folder and parameters would give other numbers than before (docs/SPEC.md,
 # "Versions and run files"; tests/test_release_versions.py holds the results of each number). A saved run of a
 # lower number is shown as outdated.
-ANALYSIS = 18  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
+ANALYSIS = 19  # 4: edge refinement at the mid-level (D122); 5: refinement none (was stitch_refined off) chooses the
               # design tone with the detected centres too (D124); 6: image by image places by agreement (D138); 7:
               # and pairs its overlaps within a quarter of the contact spacing, using those that line up (D139); 8:
               # the design pairs chosen where the stitching put the images (D143); 9: the in-image correction is
@@ -110,7 +110,8 @@ ANALYSIS = 18  # 4: edge refinement at the mid-level (D122); 5: refinement none 
               # (D216); 14: and the pieces measured one way only calibrated too, as one value each (D217); 15: by
               # the RANSAC affine too (D218); 16: the images stitched by their contours all at once (D220); 17: and the
               # design clips by their outlines (D220); 18: one image after the other, and an image on its design clip, no
-              # longer lose the right place to the pixel grid (D221)
+              # longer lose the right place to the pixel grid (D221); 19: with a GPU, pattern contours are placed on
+              # the design all images at once (D223)
 DEFAULTS = Settings(max_match_nm=100.0)  # the release's defaults, where they differ from the research app's
 # The settings a user can change (Parameters dialog), per kind of folder. The others keep their defaults. The
 # contact layer is not one of them: it is detected in the .oas files (detect_layer); nor is first_stripe_upward:
@@ -264,7 +265,9 @@ def analyse_folder(folder, kind: str, settings: Settings, records: list | None =
     their SEM stitching from there (stitch_pinned); kept in the result (a failed one's too) in any run.
     gpus: how many GPUs do the searches of a pattern-contours run's stitching (D214; 0: the CPU, on its threads;
     contour_compute.ALL_GPUS: every one found; more than found, or none usable: those found, and the log says so).
-    This PC's choice, not a setting of the run: the placement is the same on any of them."""
+    This PC's choice, not a setting of the run: the images are stitched the same on any of them. With a GPU they are
+    placed on the design all at once, not one after the other, so the patterns' errors differ a little from those of a
+    run without one (D223)."""
     s = settings
     lines = []
     pins = list(pins)
@@ -811,11 +814,12 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     clips draw told on the image with the most edge points (clip_tone), every clip then taken to draw that way; the
     clips stitched by their outlines (stitched_clips) and their outlines joined across the clips
     (contour_units.joined_outlines, within group_radius_nm, D215); every image's offset SEM − design where the two
-    stitchings put them (design_offsets: up to design_search_nm on its own, edges within design_tolerance_nm); the units
-    cut from the design (design_units, piece_nm, D216) and each measured once from every image that sees it
-    (measured_units; corners left out on request, corner_margin_nm), all logged with record. edges: per image its edge
-    points, mask nm at its stage position. Returns (s with the layer, the design corrections, the placement, the units
-    measured), or None, logged with !!, without a clip or a single layer to read."""
+    stitchings put them (design_offsets: up to design_search_nm on its own, edges within design_tolerance_nm; all images
+    at once if the run computes on a GPU, else one after the other, D223); the units cut from the design (design_units,
+    piece_nm, D216) and each measured once from every image that sees it (measured_units; corners left out on request,
+    corner_margin_nm), all logged with record. edges: per image its edge points, mask nm at its stage position. Returns
+    (s with the layer, the design corrections, the placement, the units measured), or None, logged with !!, without a
+    clip or a single layer to read."""
     n, tile_ids = len(records), [r.tile_id for r in records]
     if not any(r.oas_path is not None and Path(r.oas_path).is_file() for r in records):
         record("!! Not compared with the design: no image has an .oas clip")
@@ -879,13 +883,16 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     took("join the outlines across the clips")
 
     progress(0.8, "Placing every image's design on its contours")
-    placement_work = StepLog()
+    placement_work, at_once = StepLog(), bool(current().devices)
+    record("The design is placed on the contours " + (
+        "all images at once, their edges paired on the GPU" if at_once else
+        "one image after the other (all at once with a GPU chosen under Analysis > Contour stitching on)"))
     with timed(timing, "place every image's design"):
         placement = design_offsets(edges, clips, corrections, design_corrections, centers, sizes, neighbours,
                                    s.design_search_nm, s.design_tolerance_nm, pixel_nm, known,
                                    lambda done, total: progress(0.8 + 0.1 * done / total,
                                                                 f"Placing the design of image {done + 1} of {total}"),
-                                   placement_work, placed)
+                                   placement_work, placed, at_once)
     for line in design_placement_text(placement, tile_ids, neighbours, s):
         record(line)
     took("place every image's design", placement_work)
@@ -903,7 +910,8 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
         fits = measured_units(edges, joined, units, corrections, placement.offsets, neighbours, s.design_tolerance_nm,
                               FRAME_PX * pixel_nm, s.corner_margin_nm,
                               lambda done, total: progress(0.92 + 0.08 * done / total,
-                                                           f"Measuring the patterns of image {done + 1} of {total}"))
+                                                           f"Measuring the patterns of image {done + 1} of {total}"),
+                              placement.partners)
     for line in unit_text(fits, tile_ids, s):
         record(line)
     took("measure the units")

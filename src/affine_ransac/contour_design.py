@@ -13,14 +13,19 @@ edges lie apart across the edges, edges facing the same way only. Two things dif
 - placed_clips(), around_rows(): the clips where the design stitching put them, end to end; the design around an
   image (its clip, and beyond its field its neighbours'), as far as its edge points can reach.
 - design_offsets(): every image's offset SEM − design where the stitchings put it, each image following its placed
-  neighbours (as registration.design_errors_after_stitching does for contacts, D143).
+  neighbours (as registration.design_errors_after_stitching does for contacts, D143): one image after the other, or
+  all that can go at the same time (D223), which is what a run with a GPU does. OnDesign lines them up either way.
 The patterns are then measured against the design by contour_units (D215, D216).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import numba
 import numpy as np
 
+from affine_ransac.contour_compute import current
+from affine_ransac.contour_pairs import nearest_points
+from affine_ransac.contour_places import Around, OverlapEdges, edge_pairs, overlap_edges
 from affine_ransac.contour_stitching import (GATE_PX, MIN_POINTS, SHARED_NOISE_PX, WELL_MEASURED, EdgePoints,
                                              across_distances, as_good, capped_rms, coarse_fit, exact_fits,
                                              facing_tree, grid_shifts, mismatch, separate_groups, thinned, tile_box)
@@ -143,17 +148,20 @@ def shift_and_growth(apart: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray
     return move, float(mean_apart - mean_normal @ move), int(well.sum())
 
 
-def lined_up_grown(theirs: EdgePoints, mine: EdgePoints, shift, gate: float, tree, steps: int = 10,
-                   reach: float = np.inf) -> tuple[np.ndarray, int, float, int] | None:
-    """contour_stitching.lined_up with a growth shared by every edge (shift_and_growth): `shift` of my edge points made
-    exact, moved until my edges lie on theirs but for the growth (distances beyond three robust spreads left out; again
-    until it moves less than 0.01 nm). Returns (shift, pairs, the rms distance left across the edges after the move
-    and the growth, each pair counted at most at three spreads, directions measured); None if it moves further than
-    reach along x or y, where theirs may lack edges."""
+def lining_up(shift, steps: int = 10, reach: float = np.inf):
+    """`shift` of an image's edge points made exact, as contour_stitching.lined_up does but with a growth shared by
+    every edge (shift_and_growth): moved until its edges lie on the design's but for the growth (distances beyond three
+    robust spreads left out; again until it moves less than 0.01 nm).
+
+    A generator, as the pairs may come from a search tree (lined_up_grown) or, for many images at once, from a GPU
+    (OnDesign.together): it yields each shift at which it needs the edges paired, and is sent what across_distances
+    gives there. It returns (shift, pairs, the rms distance left across the edges after the move and the growth, each
+    pair counted at most at three spreads, directions measured); None if it moves further than reach along x or y,
+    where the design it is given may lack edges."""
     shift, measured, growth = np.asarray(shift, dtype=float), 0, 0.0
     start = shift
     for _ in range(steps):
-        apart, normals = across_distances(tree, theirs, mine, shift, gate)
+        apart, normals = yield shift
         if len(apart) < 3:
             return shift, len(apart), np.nan, 0
         centred = np.abs(apart - np.median(apart))
@@ -164,8 +172,37 @@ def lined_up_grown(theirs: EdgePoints, mine: EdgePoints, shift, gate: float, tre
             return None
         if np.linalg.norm(step) < 0.01:
             break
-    apart, normals = across_distances(tree, theirs, mine, shift, gate)
+    apart, normals = yield shift
     return shift, len(apart), capped_rms(apart - growth), measured
+
+
+def lined_up_grown(theirs: EdgePoints, mine: EdgePoints, shift, gate: float, tree, reach: float = np.inf
+                   ) -> tuple[np.ndarray, int, float, int] | None:
+    """lining_up of my edge points from this shift, paired with theirs by their tree (facing_tree)."""
+    moves = lining_up(shift, reach=reach)
+    shift = next(moves)
+    while True:
+        try:
+            shift = moves.send(across_distances(tree, theirs, mine, shift, gate))
+        except StopIteration as done:
+            return done.value
+
+
+@numba.njit(cache=True, nogil=True)
+def across_partners(partners, mine, shift, xy, normals):
+    """contour_stitching.across_distances where the pairs are known: partners, per edge point of mine ((M, 2) nm) its
+    row in the design's points (xy, normals), -1: none. The same bits; compiled, as in numpy its large temporary arrays
+    would take most of the time of a step."""
+    paired = np.sum(partners >= 0)
+    apart, facing, i = np.empty(paired), np.empty((paired, 2)), 0
+    for p in range(len(partners)):
+        row = partners[p]
+        if row >= 0:
+            facing[i] = normals[row]
+            apart[i] = ((xy[row, 0] - mine[p, 0] - shift[0]) * normals[row, 0]
+                        + (xy[row, 1] - mine[p, 1] - shift[1]) * normals[row, 1])
+            i += 1
+    return apart, facing
 
 
 @dataclass
@@ -298,6 +335,109 @@ def around_rows(k: int, clips: PlacedClips, adjacent: list[list[int]], margin: f
 
 
 @dataclass
+class LinedUp:
+    """An image lined up with the design around it (OnDesign)."""
+    shift: np.ndarray   # (2,) nm: moves its edge points from where the stitching put them onto the design
+    pairs: int          # this and the next four: as in DesignPlacement
+    rms_nm: float
+    directions: int
+    compared: int
+    paired: int
+    partners: np.ndarray | None = None  # DesignPlacement.partners (together only)
+
+
+class OnDesign:
+    """The images' contours where the stitching put them and the stitched design around them, to be lined up with each
+    other: one image, its edges paired by a search tree (alone), or many at the same time, paired on the GPUs
+    (together, D223). The moves are computed by the same code (lining_up); the pairs are the same but where two design
+    points lie equally near, or one a gate away, to the rounding of float32."""
+
+    def __init__(self, sem: list[EdgePoints], sem_corrections: np.ndarray, clips: PlacedClips,
+                 adjacent: list[list[int]], gate_nm: float, bin_nm: float):
+        self.sem, self.corrections, self.clips, self.adjacent = sem, sem_corrections, clips, adjacent
+        self.gate, self.bin = gate_nm, bin_nm
+
+    def around(self, k: int, xy: np.ndarray, reach: float) -> tuple[np.ndarray, EdgePoints]:
+        """The design image k's edge points, now at xy, can meet by moving up to reach nm each way: (its rows in the
+        clips' points, these points)."""
+        rows = around_rows(k, self.clips, self.adjacent, FRAME_PX * self.bin, xy, reach + 2 * self.gate)
+        return rows, EdgePoints(self.clips.points.xy[rows], self.clips.points.normals[rows], self.bin)
+
+    def compared(self, k: int, mine: EdgePoints, shift) -> np.ndarray:
+        """Which of image k's edge points lie, so moved, where its design is complete."""
+        return points_in_box(mine.xy + shift, self.clips.boxes[k], -2 * self.gate)
+
+    def alone(self, k: int, start: np.ndarray) -> LinedUp:
+        """Image k lined up from the shift `start` with the design it can reach by moving REACH_GATES gates, or with
+        all of it if it moves further."""
+        mine = self.sem[k].moved(self.corrections[k])
+        for reach in (REACH_GATES * self.gate, np.inf):
+            _, theirs = self.around(k, mine.xy + start, reach)
+            tree = facing_tree(theirs, self.gate)
+            found = lined_up_grown(theirs, mine, start, self.gate, tree, reach)
+            if found is not None:
+                break
+        shift = found[0]
+        inside = self.compared(k, mine, shift)
+        paired = across_distances(tree, theirs, EdgePoints(mine.xy[inside], mine.normals[inside], self.bin), shift,
+                                  self.gate)[0]
+        return LinedUp(*found, len(inside), len(paired))
+
+    def together(self, images: list[int], starts: np.ndarray) -> list[LinedUp]:
+        """These images, each lined up from its own shift (starts: (m, 2)), in batches on the GPUs, or without one an
+        image to each CPU thread (Compute.batches: the same numbers). One that moves further than REACH_GATES gates:
+        alone()."""
+        points = np.cumsum([len(self.sem[k].xy) for k in images])
+        full = np.diff(points // max(current().cells_at_once(), 1))  # as many edge points as a batch may hold cells
+        batches = np.split(np.arange(len(images)), np.flatnonzero(full) + 1)
+        found = [one for batch in current().batches(
+            lambda batch, xp: self.batch(xp, [images[q] for q in batch], starts[batch]), batches) for one in batch]
+        return [self.alone(k, start) if one is None else one for k, start, one in zip(images, starts, found)]
+
+    def batch(self, xp, images: list[int], starts: np.ndarray) -> list[LinedUp | None]:
+        """These images lined up at the same time (None: one moved too far). xp (NumPy, or CuPy: on its current device)
+        finds every edge point's design point (contour_pairs.nearest_points); the CPU threads compute the moves."""
+        mine, reach = [self.sem[k].moved(self.corrections[k]) for k in images], REACH_GATES * self.gate
+
+        def gathered(q) -> tuple[OverlapEdges, np.ndarray]:
+            """Image q's edge points at its start and the design they can meet; the rows of that in the clips."""
+            at = mine[q].moved(starts[q])
+            rows, theirs = self.around(images[q], at.xy, reach)
+            (x0, y0), (x1, y1) = at.xy.min(axis=0), at.xy.max(axis=0)
+            box, reached = (x0, x1, y0, y1), (x0 - reach, x1 + reach, y0 - reach, y1 + reach)
+            edges = overlap_edges(Around(theirs, at, reached, box, reach), self.bin, gate_nm=self.gate)
+            return edges, rows[edges.order]
+
+        edges, rows = zip(*current().map(gathered, range(len(images))))
+        pairs = edge_pairs(edges)
+        pairs = pairs if xp is np else pairs.on(xp)
+        moves = [lining_up(start, reach=reach) for start in starts]
+        shift, found = np.array([next(one) for one in moves]), [None] * len(images)
+
+        def go_on(q, point) -> bool:
+            """Image q's next shift from its pairs at the last one (point: per edge point its row in the design it can
+            meet, -1: none); False: done, its result in found."""
+            partners = np.where(point >= 0, rows[q].take(point, mode="clip"), -1) if len(rows[q]) else point
+            try:
+                shift[q] = moves[q].send(across_partners(partners, mine[q].xy, shift[q], self.clips.points.xy,
+                                                         self.clips.points.normals))
+                return True
+            except StopIteration as done:
+                if done.value is not None:
+                    inside = self.compared(images[q], mine[q], shift[q])
+                    found[q] = LinedUp(*done.value, len(inside), int((partners[inside] >= 0).sum()),
+                                       partners.astype(np.int32))
+                return False
+
+        moving = np.arange(len(images))
+        while len(moving):
+            points = nearest_points(xp, pairs, moving, (shift - starts)[moving] / self.gate)
+            ends = np.cumsum([len(mine[q].xy) for q in moving])[:-1]
+            moving = moving[current().map(lambda job: go_on(*job), zip(moving, np.split(points, ends)))]
+        return found
+
+
+@dataclass
 class DesignPlacement:
     """Every image's design placed on its contours where the stitchings put them (design_offsets)."""
     offsets: np.ndarray     # (n, 2) SEM − design per image, both stitched, nm; NaN: not placed
@@ -310,13 +450,17 @@ class DesignPlacement:
     own: np.ndarray         # (n,) bool: matched on its own at the nominal placement (best_offset), not following
     positions: np.ndarray   # (n,) of those, separate offsets that fit as well (> 1: a repeating pattern, the smallest)
     skipped: dict           # image -> why it has no offset
+    # image -> per edge point the row of the clips' points it is paired with there, -1: none; only of the images placed
+    # all at once: the measurement takes them instead of pairing again (contour_units.image_pairs)
+    partners: dict = field(default_factory=dict)
 
 
 def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_corrections: np.ndarray,
                    design_corrections: np.ndarray, centers: np.ndarray, fovs: np.ndarray,
                    neighbours: list[tuple[int, int]], search_nm: float, gate_nm: float, bin_nm: float,
                    known: dict | None = None, progress=lambda done, total: None,
-                   log: StepLog | None = None, placed: PlacedClips | None = None) -> DesignPlacement:
+                   log: StepLog | None = None, placed: PlacedClips | None = None, at_once: bool = False
+                   ) -> DesignPlacement:
     """Every image's offset SEM − design where the stitchings put them (D207).
 
     sem: per image its edge points, mask nm at its stage position (as placed_by_contours takes them); design: per image
@@ -338,32 +482,24 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
     complete waits for other neighbours, and is matched on its own as in 2 if none come. So on a repeating pattern
     every image of a group lies on the same copy of the pattern (any copy will do against the design, D105; neighbours
     a copy apart would not). An image placed with fewer than MIN_POINTS edge points paired is not placed.
-    progress(done, total) after every image tried: the images no longer waiting, of all. log optionally records the
-    time and work of each part: the searches on its own (best_offset's) and the lining up with the stitched design."""
+    at_once (D223): in 1, every waiting image with a placed neighbour goes in the same round, lined up together
+    (OnDesign.together), instead of the one with the most. The same rules, many times faster; an image may start from
+    fewer neighbours, so the numbers differ a little.
+    progress(done, total) after every image tried, or round: the images no longer waiting, of all. log optionally
+    records the time and work of each part: the searches on its own (best_offset's), the lining up with the stitched
+    design, and the rounds that took."""
     n, known = len(sem), dict(known or {})
     found = DesignPlacement(np.full((n, 2), np.nan), np.zeros(n, int), np.zeros(n, int), np.zeros(n, int),
                             np.full(n, np.nan), np.zeros(n, int), np.zeros(n, bool), np.ones(n, int), {})
-    margin = FRAME_PX * bin_nm
     clips = placed_clips(design, design_corrections, centers, fovs) if placed is None else placed
-    boxes = clips.boxes
     for k in range(n):
         reason = ("no design clip" if design[k] is None else "its image not stitched" if np.isnan(sem_corrections[k]).any()
-                  else "its design clip not stitched" if k not in boxes else "no contour" if len(sem[k].xy) == 0
+                  else "its design clip not stitched" if k not in clips.boxes else "no contour" if len(sem[k].xy) == 0
                   else "no edge in its design clip" if len(design[k].points.xy) == 0 else "")
         if reason:
             found.skipped[k] = reason
     adjacent = adjacent_images(n, neighbours)
-
-    def lined_up_around(k, mine, start) -> tuple:
-        """Image k's edge points lined up with the design around it from this shift, with what lies near them there,
-        or with all of it if they move further: (theirs, its tree, lined_up_grown's)."""
-        for reach in (REACH_GATES * gate_nm, np.inf):
-            rows = around_rows(k, clips, adjacent, margin, mine.xy + start, reach + 2 * gate_nm)
-            theirs = EdgePoints(clips.points.xy[rows], clips.points.normals[rows], bin_nm)
-            tree = facing_tree(theirs, gate_nm)
-            lined_up = lined_up_grown(theirs, mine, start, gate_nm, tree, reach=reach)
-            if lined_up is not None:
-                return theirs, tree, lined_up
+    on_design = OnDesign(sem, sem_corrections, clips, adjacent, gate_nm, bin_nm)
 
     waiting = np.zeros(n, bool)
     waiting[[k for k in range(n) if k not in found.skipped]] = True
@@ -371,36 +507,43 @@ def design_offsets(sem: list[EdgePoints], design: list[DesignEdges | None], sem_
     points = np.array([len(e.xy) for e in sem])
     while waiting.any():
         progress(int(n - waiting.sum()), n)
-        first = not (support[waiting] > 0).any()  # no waiting image has a placed neighbour: a new group starts
-        k = int(np.argmax(np.where(waiting, points if first else support, -1)))
-        waiting[k] = False
+        ready = np.flatnonzero(waiting & (support > 0)).tolist()
+        first = not ready  # no waiting image has a placed neighbour: a new group starts
+        if first or not at_once:
+            ready = [int(np.argmax(np.where(waiting, points if first else support, -1)))]
+        waiting[ready] = False
         if first:  # matched on its own, at the nominal placement
+            k = ready[0]
             fit = known.pop(k) if k in known else best_offset(design[k].points, sem[k].moved(-centers[k]), fovs[k],
                                                               search_nm, bin_nm, gate_nm, log)
             if fit is None:
                 found.skipped[k] = f"its contours lie on its design clip nowhere within {search_nm:g} nm"
                 continue
-            start = fit.offset + sem_corrections[k] - design_corrections[k]
+            starts = np.array([fit.offset + sem_corrections[k] - design_corrections[k]])
         else:
-            start = np.median([found.offsets[j] for j in adjacent[k] if not np.isnan(found.offsets[j, 0])], axis=0)
-        with timed(log, "line up with the stitched design"):
-            mine = sem[k].moved(sem_corrections[k])
-            theirs, tree, (shift, pairs, rms, directions) = lined_up_around(k, mine, -start)  # mine onto theirs
-            complete = points_in_box(mine.xy + shift, boxes[k], -2 * gate_nm)
-            paired = len(across_distances(tree, theirs, EdgePoints(mine.xy[complete], mine.normals[complete], bin_nm),
-                                          shift, gate_nm)[0])
+            starts = np.array([np.median([found.offsets[j] for j in adjacent[k] if not np.isnan(found.offsets[j, 0])],
+                                         axis=0) for k in ready])
+        with timed(log, "line up with the stitched design"):  # the contours are moved onto the design: −offset
+            lined_up = on_design.together(ready, -starts) if at_once else [on_design.alone(ready[0], -starts[0])]
         if log is not None:
-            log.counts["lined_up"] = log.counts.get("lined_up", 0) + 1
-        if not first and paired < MIN_FOLLOWED * len(complete):  # stitched off the neighbours it followed (or they
-            support[k], waiting[k] = 0, True                     # off it): again with others, or on its own
-            continue
-        if pairs < MIN_POINTS:
-            found.skipped[k] = f"fewer than {MIN_POINTS} of its edge points lie on its design"
-            continue
-        found.offsets[k], found.pairs[k], found.rms_nm[k], found.directions[k] = -shift, pairs, rms, directions
-        found.compared[k], found.paired[k], found.own[k] = len(complete), paired, first
-        found.positions[k] = fit.positions if first else 1
-        for u in adjacent[k]:
-            support[u] += waiting[u]
+            log.count("lined_up", len(ready))
+            if at_once:
+                log.count("rounds")
+        placed_now = []
+        for k, one in zip(ready, lined_up):
+            if not first and one.paired < MIN_FOLLOWED * one.compared:  # stitched off the neighbours it followed (or
+                support[k], waiting[k] = 0, True                        # they off it): again with others, or on its own
+            elif one.pairs < MIN_POINTS:
+                found.skipped[k] = f"fewer than {MIN_POINTS} of its edge points lie on its design"
+            else:
+                placed_now.append(k)
+                found.offsets[k], found.pairs[k], found.rms_nm[k] = -one.shift, one.pairs, one.rms_nm
+                found.directions[k], found.compared[k], found.paired[k] = one.directions, one.compared, one.paired
+                found.own[k], found.positions[k] = first, fit.positions if first else 1
+                if one.partners is not None:
+                    found.partners[k] = one.partners
+        for k in placed_now:
+            for u in adjacent[k]:
+                support[u] += waiting[u]
     found.skipped = dict(sorted(found.skipped.items()))
     return found

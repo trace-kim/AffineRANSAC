@@ -3,7 +3,9 @@ shift on which GPUs.
 
 The numbers do not depend on it. The searches sum whole numbers (contour_grid), exact on the CPU and on a GPU; the
 rest (the trees' queries, the images searched at the same time) gives each result from the same inputs whatever runs
-beside it. So a run on one thread, on every thread, on one GPU or on several places every image the same.
+beside it. So a run on one thread, on every thread, on one GPU or on several places every image the same. The design
+comparison takes another way where a GPU is chosen (all images at once, contour_design.design_offsets, D223), so its
+numbers differ a little between a run with a GPU and one without; not with the number of threads or of GPUs.
 
 - Compute: the threads and GPUs of one run. current(): the one in use.
 - computing(): use another one for a block (a run's choice of GPUs), closed afterwards.
@@ -201,7 +203,8 @@ class Compute:
             text += f"; its searches of every shift on {len(self.devices)} GPU{'s' if len(self.devices) > 1 else ''} ({names})"
             return text + (f" ({self.problem})" if self.problem else "")
         if self.asked:
-            return f"!! {text}: no GPU could be used ({self.problem}), so the CPU does the searches (the same numbers)"
+            return (f"!! {text}: no GPU could be used ({self.problem}), so the CPU does the searches (the same "
+                    f"placement)")
         return text
 
     def close(self):

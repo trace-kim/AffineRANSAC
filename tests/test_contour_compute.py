@@ -54,7 +54,7 @@ def test_a_run_without_a_usable_gpu_computes_on_the_cpu_and_says_so(monkeypatch)
     images, said = mosaic(), []
     with computing(threads=2, gpus=2, log=said.append) as compute:
         assert compute.devices == [] and compute.text().startswith("!! ")
-        assert "CuPy is not installed" in compute.text() and "the same numbers" in compute.text()
+        assert "CuPy is not installed" in compute.text() and "the same placement" in compute.text()
         found = placed_by_contours(*images, WINDOW, PIXEL)[0]
     assert np.array_equal(found, stitched(*images, threads=2)[0]) and said == []
 

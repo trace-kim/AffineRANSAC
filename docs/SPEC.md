@@ -1149,11 +1149,14 @@ differ in its last digits from run sums of the same sector.)
   thread, many, one GPU or several** (`tests/test_contour_compute.py`, `tests/test_contour_grid.py`; the GPU tests
   run where CuPy finds a GPU, the GPU's steps are also checked on NumPy arrays). The GPU count is therefore not a
   setting of the run but a choice of the PC: MaskReg *Analysis → Contour stitching on* (the CPU at first; remembered
-  as `stitch_gpus`), `analyse_folder(gpus=)`, the agent's `--gpus`. The run logs "Stitching by contours computes on
+  as `stitch_gpus`), `analyse_folder(gpus=)`, the agent's `--gpus`. One thing does depend on it, whether any GPU is
+  used, not how many: the design comparison (last point). The run logs "Stitching by contours computes on
   … CPU threads[; its searches of every shift on n GPU(s) (…)]". The seconds logged per step add up the threads'
   seconds for the steps of the images searched at the same time (more than the time that passed).
-- The same blocks serve the design comparison (the clips' stitching, `best_offset`, `design_offsets`), which
-  computes the same way inside the run's `computing` block.
+- The same blocks serve the design comparison (the clips' stitching, `best_offset`, `design_offsets`,
+  `measured_units`), which computes inside the run's `computing` block. In a run with a GPU all images are placed on
+  their design at once, in a run on the CPU alone one after the other (D223; S6, *Contours against the design*,
+  step 4): the patterns' errors differ a little between the two.
 
 Exact comparisons query the facing tree and solve the small normal equations in batches of at most 64 shifts
 (at most 600 sampled points each), keeping every candidate and the same gate, border test, measured directions
@@ -1448,6 +1451,22 @@ edge), and **a clip may draw the area around the patterns**, its edges then faci
    copy of the pattern (any copy will do against the design, D105; neighbours a copy apart would not, D191). The
    search tree of an image holds the design it can reach by moving `REACH_GATES` (8) gates from where it starts, no
    more; an image that moves further is lined up again with all of it, so the numbers are those of all of it (D222).
+
+   *In a run with a GPU, all images at once* (D223; `design_offsets(at_once=True)`, `OnDesign.together`): in rounds
+   outwards from the first image, every waiting image with a placed neighbour goes in the same round, each from the
+   median of its placed neighbours' offsets; the rest of the rules above holds unchanged. The images of a round go in
+   batches of as many edge points as `Compute.cells_at_once` allows. In a batch the GPU finds the design point nearest
+   to every contour edge point (`contour_pairs.nearest_points`: the pairs of the search tree, from cells two gates
+   wide, in float32), for all its images at once; the CPU threads compute each image's move from its pairs
+   (`lining_up`, the same code as one after the other), and those still moving go again. An image that moves further
+   than `REACH_GATES` gates is lined up as one after the other. The pairs found last are kept
+   (`DesignPlacement.partners`) for the measurement. The result is the same bit for bit on any number of GPUs, on the
+   CPU threads, and where a batch that fails on a GPU is done on the CPU (`Compute.batches`); it differs a little from
+   one after the other: an image may start from fewer neighbours, and float32 can take another of two design points as
+   near as each other, or one a gate away. The log says which way was taken, and with `rounds=` how many it took.
+   Synthetic (`tests/test_contour_design.py`: nine images, one stitched off, so tried again and on its own in the
+   end): the same images placed the same way, offsets within 0.005 nm; the same bits on one thread, six and a GPU.
+
 The offset of each image (stitched SEM − stitched design, nm, NaN if not placed) is `ReleaseResult.design_offsets`;
 the clips' stitching `design_stitch`, the clips `oas_paths`, `oas_centers` the image centres. The log: the clips read
 and their edge points; which way they draw, told on which image and how well; the clips stitched (`!!` those not); the
@@ -1506,7 +1525,8 @@ beyond its field less `FRAME_PX`, its neighbours' (`around_rows`). With `corner_
 corners, so the contour there lies inside the design's edges. Only the pairs on a unit are kept, stored compactly
 (image int32, design point int32, distance float32: the log gives their memory). A pair's distance is measured where
 the two stitchings put them: how far the contour edge point lies beyond its design edge point, along the design's
-normal.
+normal. The images are paired `IMAGES_AT_ONCE` (32) after the other, those on the CPU threads; where they were placed
+all at once, the pairs found there are taken instead (D223).
 **Fit** (`measured_units`, `group_fit`): every unit with at least `MIN_OUTLINE_PAIRS` pairs is fitted once, from the
 pairs of all the images together: least squares of the distances with a shift and one growth shared by its edges,
 again without the pairs beyond three robust spreads of what the first fit leaves; unweighted (two images' points on

@@ -7,7 +7,7 @@ import numpy as np
 from dataclasses import fields, replace
 
 from affine_ransac import contour_units
-from affine_ransac.contour_design import FRAME_PX, design_edges, placed_clips
+from affine_ransac.contour_design import FRAME_PX, design_edges, design_offsets, placed_clips
 from affine_ransac.contour_units import (PIECE, TOGETHER, WHOLE, design_units, joined_outlines, measured_units,
                                          unit_observations)
 from affine_ransac.io.design import drawn_shapes
@@ -202,13 +202,31 @@ def test_every_pattern_is_measured_its_own_way_the_lines_across_only_never_zero_
     assert len(points.across) == len(points.observations.tile) == sum(len(p) for p in points.sem_points)
 
 
-def test_the_units_measure_the_same_however_many_are_fitted_at_the_same_time(monkeypatch):
+def test_the_units_measure_the_same_however_many_are_done_at_the_same_time(monkeypatch):
     moves = np.array([[1.0, -0.5], [-0.8, 0.6], [0.7, 0.3], [0.4, -0.9]])
     _, together = measured([HOLE, BLOB, LINE, BAR], moves)
-    monkeypatch.setattr(contour_units, "FIT_CHUNK", 1)  # every unit on its own
+    monkeypatch.setattr(contour_units, "FIT_CHUNK", 1)       # every unit fitted on its own
+    monkeypatch.setattr(contour_units, "IMAGES_AT_ONCE", 1)  # and every image paired on its own
     _, alone = measured([HOLE, BLOB, LINE, BAR], moves)
     for field in fields(together):
         assert np.array_equal(getattr(alone, field.name), getattr(together, field.name), equal_nan=True), field.name
+
+
+def test_the_pairs_found_when_the_images_were_placed_all_at_once_are_taken_for_the_measurement():
+    """D223: not looked for again, let go of once used; the units measure what they do with the pairs of a tree."""
+    shapes, zero, neighbours = [HOLE, BLOB, LINE, BAR], np.zeros((2, 2)), tile_neighbours(CENTRES, FOVS)
+    found, units = units_of(shapes)
+    sem = [sem_points(shapes, c, c, seed=k) for k, c in enumerate(CENTRES)]
+    placed = design_offsets(sem, clips_of(shapes), zero, zero, CENTRES, FOVS, neighbours, 30.0, 10.0, PIXEL,
+                            at_once=True)
+    given = (sem, found, units, zero, placed.offsets, neighbours, 10.0, FRAME_PX * PIXEL)
+    by_tree = measured_units(*given)
+    assert sorted(placed.partners) == [0, 1]
+    fits = measured_units(*given, partners=placed.partners)
+    assert placed.partners == {} and np.array_equal(fits.directions, by_tree.directions)
+    assert np.abs(fits.pairs - by_tree.pairs).max() <= 2 and np.array_equal(fits.edge_points, by_tree.edge_points)
+    for name in ("shift", "shift_across", "growth", "rms_nm"):
+        assert np.allclose(getattr(fits, name), getattr(by_tree, name), atol=0.005, equal_nan=True), name
 
 
 def test_an_image_not_placed_gives_no_pair_and_a_pattern_without_a_contour_is_missing():

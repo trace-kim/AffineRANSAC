@@ -798,7 +798,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.gpu_menu.addAction(f"No GPU to use: {problem}").setEnabled(False)
 
     def set_stitch_gpus(self, count: int):
-        """Remember how many GPUs the stitching by contours uses from the next run on (D214)."""
+        """Remember how many GPUs the stitching by contours and its design comparison use from the next run on (D214,
+        D223)."""
         self.stitch_gpus = count
         self.preferences.setValue("stitch_gpus", count)
 

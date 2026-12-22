@@ -399,27 +399,34 @@ def test_load_contours_draws_every_clip_where_the_run_placed_it_off_at_start(tmp
     view.close()
 
 
-def test_the_run_is_the_same_whatever_it_computes_on_and_its_log_says_on_what(tmp_path):
+def test_the_images_are_stitched_the_same_whatever_a_run_computes_on_and_its_log_says_on_what(tmp_path):
     """D214: how many GPUs do the stitching's searches is the PC's choice, not a setting of the run: the same
-    placements and patterns as on the CPU. Asked for a GPU where none can be used, the run computes on the CPU and
-    its log says so."""
+    stitchings as on the CPU. With a GPU the images are placed on the design all at once, not one after the other
+    (D223), so the patterns' errors differ a little, those of few edge points the most. Asked for a GPU where none can
+    be used, the run computes on the CPU, as one without, and its log says so."""
     from affine_ransac import contour_compute
     records = write_folder(tmp_path)
     on_cpu, text = run(tmp_path, records)
     assert re.search(r"^Stitching by contours computes on \d+ CPU threads?$", text, re.MULTILINE)
+    assert "The design is placed on the contours one image after the other" in text
     lines = []
     asked = analyse_folder(tmp_path, "images", ON_DESIGN, records, log=lines.append, gpus=contour_compute.ALL_GPUS)
     said = [line for line in lines if "Stitching by contours computes on" in line]
-    if contour_compute.working_gpus(1)[0]:  # this PC has a GPU CuPy can use
+    has_gpu = bool(contour_compute.working_gpus(1)[0])  # this PC has a GPU CuPy can use
+    if has_gpu:
         assert "its searches of every shift on" in said[0]
+        assert "The design is placed on the contours all images at once, their edges paired on the GPU" in lines
         assert [line for line in lines if "!!" in line] == [line for line in text.split("\n") if "!!" in line]
     else:
-        assert said[0].startswith("!! ") and "no GPU could be used" in said[0] and "the same numbers" in said[0]
+        assert said[0].startswith("!! ") and "no GPU could be used" in said[0] and "the same placement" in said[0]
     assert len(said) == 1
     np.testing.assert_array_equal(asked.stitch.corrections, on_cpu.stitch.corrections)  # bit for bit
     np.testing.assert_array_equal(asked.design_stitch.corrections, on_cpu.design_stitch.corrections)
-    np.testing.assert_array_equal(asked.sem_nm, on_cpu.sem_nm)
-    np.testing.assert_array_equal(asked.design_nm, on_cpu.design_nm)
-    np.testing.assert_array_equal(asked.moving.residuals, on_cpu.moving.residuals)
+    np.testing.assert_array_equal(asked.design_nm, on_cpu.design_nm)  # the same patterns measured
+    both = np.isfinite(on_cpu.moving.residuals).all(axis=1)  # the patterns measured both ways
+    assert both.sum() > 200 and np.array_equal(both, np.isfinite(asked.moving.residuals).all(axis=1))
+    for one, other in ((asked.sem_nm, on_cpu.sem_nm), (asked.moving.residuals[both], on_cpu.moving.residuals[both])):
+        apart = np.abs(one - other).max(axis=1)
+        assert np.percentile(apart, 90) < 0.005 and apart.max() < 0.1 if has_gpu else apart.max() == 0
     fingerprint = [line for line in text.split("\n") if line.startswith("Placement fingerprint")]
     assert fingerprint and fingerprint == [line for line in lines if line.startswith("Placement fingerprint")]

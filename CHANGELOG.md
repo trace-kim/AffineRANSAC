@@ -191,6 +191,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   gives the same errors as long as the repeats are alike (D221). **Analysis 18**.
 - Pattern contours: placing every image's design on its contours and measuring the patterns against it take less time
   (the log's *Design comparison time* lines). The numbers are the same (D222).
+- Pattern contours, with a GPU chosen under *Analysis → Contour stitching on*: all images are placed on their design at
+  once, not one after the other, many times faster; the log says so. The patterns' errors differ a little from those of
+  a run without a GPU: nearly all in the last digits only; on synthetic images 4 of 38,851 patterns by more than
+  0.01 nm, the largest by 0.34 nm (D223). **Analysis 19**.
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

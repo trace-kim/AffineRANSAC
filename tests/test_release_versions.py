@@ -139,6 +139,9 @@ RESULTS[17] = RESULTS[16]
 # 18 (D221): the stitching by contours one after the other, and an image on its design clip, no longer lose the right
 # place to the pixel grid (pattern-contours runs only). These folders are contacts: their numbers are those of 17.
 RESULTS[18] = RESULTS[17]
+# 19 (D223): with a GPU, pattern contours are placed on the design all images at once (pattern-contours runs only).
+# These folders are contacts: their numbers are those of 18.
+RESULTS[19] = RESULTS[18]
 
 # Per FORMAT: the arrays (without the optional contact_sizes/* and intrafield/*, D141) and the info keys of a run file.
 STITCH = ["corrections", "pairs/box", "pairs/center", "pairs/ia/data", "pairs/ia/lengths", "pairs/ib/data",

@@ -8,7 +8,8 @@ parameters except those given with --set (only the ones of the Parameters dialog
 run file of its own (--out; default maskreg_runs/<folder name>_<time>.npz under the current folder), never as the
 folder's saved run, which stays the user's. An image folder's run reads and fills the store of its images'
 extraction in the data folder, as a restart in MaskReg does (D193). --gpus: how many GPUs do the searches of a
-pattern-contours run's stitching (0, the default: the CPU; -1: every one found; the same placement on any, D214).
+pattern-contours run's stitching (0, the default: the CPU; -1: every one found; the same placement on any, D214); with
+one or more the images are also placed on the design all at once, with slightly other numbers (D223).
 review: the same summary of a run file saved before.
 
 Standard output is one JSON object, the review of the run (review); the log and the progress go to standard error.
