@@ -297,15 +297,14 @@ def joined(lists: Lists, t: np.ndarray, island: np.ndarray) -> tuple[np.ndarray,
     both their islands are joined, except the weak ones (less than half as sure as the surest, and than SURE): they
     wait, as they may still grow."""
     t, island, weak = t.copy(), island.copy(), []
-    says, words = np.flatnonzero(np.diff(lists.start)).tolist(), {}
+    says, words = np.flatnonzero(np.diff(lists.start)), {}
     while True:
+        says = says[island[lists.first[says]] != island[lists.second[says]]]  # those inside an island stay there
         borders = {}  # two islands -> the overlaps between them, and which of the two has each one's second image
-        for e in says:
-            a, b = int(island[lists.first[e]]), int(island[lists.second[e]])
-            if a != b:
-                member, sign = borders.setdefault((min(a, b), max(a, b)), ([], []))
-                member.append(e)
-                sign.append(1 if a < b else -1)
+        for e, a, b in zip(says.tolist(), island[lists.first[says]].tolist(), island[lists.second[says]].tolist()):
+            member, sign = borders.setdefault((min(a, b), max(a, b)), ([], []))
+            member.append(e)
+            sign.append(1 if a < b else -1)
         if not borders:
             return t, island, weak
         new = list(borders.keys() - words.keys())  # those that did not change are not asked again

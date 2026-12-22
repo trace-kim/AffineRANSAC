@@ -180,10 +180,33 @@ ones with holes all alike, 2 of 96 in the undistorted ones with holes all alike,
 
 ## Measured: the time
 
-The placement alone, on this PC's one GPU (RTX 4060 Ti, 16 GB; the prototype held to 6 GB, to 1.5 GB in the checks above).
-Every image right in all of them, by both ways.
+The placement alone, on this PC (12 threads; one GPU, an RTX 4060 Ti of 16 GB). Every image right in all of them, by both
+ways.
 
-| Mosaic | today, one GPU (two runs) | all at once, one GPU (best of 3) |
+**The code as built**, two or three runs each:
+
+| Mosaic | one GPU: one by one | one GPU: all at once | no GPU: one by one | no GPU: all at once |
+|---|---|---|---|---|
+| 64 images, round shapes | 8.5 to 9.6 s | 0.9 to 1.3 s | 14.1 to 14.4 s | 7.0 to 7.3 s |
+| 64, rough lines | 3.3 to 3.8 s | 0.64 to 0.67 s | 6.3 to 6.4 s | 3.3 s |
+| 64, hole array, 0.3 nm off, stage ±45 nm | 6.3 to 6.4 s | 1.0 to 1.1 s | not measured | not measured |
+| 16, round shapes | not measured | not measured | 3.1 to 3.3 s | 1.3 to 1.7 s |
+| 16, rough lines | not measured | not measured | 1.3 s | 0.7 to 0.8 s |
+| 16, hole array, 0.3 nm off, stage ±45 nm | not measured | not measured | 3.1 s | 2.2 to 2.5 s |
+
+So 5 to 9 times faster on one GPU and about twice as fast without one. Without a GPU it is the final code. On the GPU it is
+the code of a few hours earlier: one by one before D221, all at once before the edge points were gathered a second time to
+save memory. That adds about 0.1 s for 64 images (lining the overlaps up took 0.08 to 0.09 s, now 0.17 to 0.20 s; measured
+without a GPU, the gathering never runs on one). Not measured again on the GPU, as it was in use.
+
+**Many images.** 1,024 small images (480 px, 20 % overlap, random round shapes), the whole placement without a GPU:
+48.7 s, every image right, 10 of them named as not sure. 144 of them: 9.0 s, one by one 50.4 s. So the time grows in
+proportion to the images. Only joining the islands and the solve grow faster; from made-up lists of places they take
+about 0.1 to 0.2 s for 256 images and 1 to 3.5 s for 3,024 (shapes, repeats, lines, 10 of 100 overlaps misread).
+
+**The prototype** (held to 6 GB of the GPU, to 1.5 GB in the checks above), before the build:
+
+| Mosaic | one by one, one GPU (two runs) | all at once, one GPU (best of 3) |
 |---|---|---|
 | 64 images, round shapes | 8.5 / 9.6 s | 1.10 s |
 | 64, hole array, holes 1 nm off | 5.5 / 6.1 s | 0.79 s |
@@ -193,11 +216,11 @@ Every image right in all of them, by both ways.
 | 36, hole array, 4 edge points per px, stage ±45 nm | 8.2 / 12.8 s | 0.77 s |
 | 256, round shapes | 38.2 / 38.5 s | 3.12 s |
 
-So 6 to 12 times faster than today's version on the same single GPU. The time grows in proportion to the images. Most of it
+So 6 to 12 times faster than one by one on the same single GPU. The time grows in proportion to the images. Most of it
 is step 1 (0.50 of 0.79 s, 2.20 of 3.12 s), whose cost follows the grid cells and the facing sectors in use, not what
 the images show: 3.4 ns a cell here with all eight. For the user's 78-image run of 2026-12-16 (382 million cells, all
 eight) that step would take about 1.3 s on this GPU (worked out in proportion). The other steps depend on the images.
-Step 1 splits over several GPUs, overlap by overlap; not measured, this PC has one. Without a GPU: not measured.
+Step 1 splits over several GPUs, overlap by overlap; not measured, this PC has one.
 
 **The most a whole run can gain.** In that run (before D214, with the design comparison) the two stitchings took 351 of
 585 s (289.4 images, 61.4 clips). With both at zero 234 s stay: at most 2.5 times faster than that run as a whole. The
