@@ -10,7 +10,7 @@ import pytest
 
 from affine_ransac import contour_gpu, contour_grid
 from affine_ransac.contour_compute import Compute, computing
-from affine_ransac.contour_pairs import BLOCKS, DISTANCES, WHOLE, pair_sums
+from affine_ransac.contour_pairs import BLOCKS, DISTANCES, WHOLE, nearest_points, pair_sums
 from affine_ransac.contour_places import (MOST_BLOCKS, around_overlap, batches_of, blocks_of, edge_pairs, fitting_shifts,
                                           overlap_edges, overlap_places, spreads_worse)
 from affine_ransac.contour_stitching import (GATE_PX, EdgePoints, across_distances, facing_tree, grid_shifts, mismatch,
@@ -57,6 +57,16 @@ def sums_of_the_tree(overlap, shift, other):
     return np.array([x @ x, x @ y, y @ y, x @ off, y @ off, off @ off, len(off), len(mine.xy)])
 
 
+def points_of_the_tree(overlap, shift):
+    """nearest_points of one overlap at one shift, from the tree of the placement one by one (facing_tree, float64)."""
+    tree = facing_tree(EdgePoints(*np.split(overlap.theirs.astype(float), 2, axis=1), 1.0), 1.0)
+    at = overlap.mine[:, :2] + shift.astype(np.float32)
+    distance, row = tree.query(np.hstack([at, 2 * overlap.mine[:, 2:]]).astype(float), distance_upper_bound=1.0)
+    x0, x1, y0, y1 = overlap.inside
+    compared = (at[:, 0] >= x0) & (at[:, 0] <= x1) & (at[:, 1] >= y0) & (at[:, 1] <= y1)
+    return np.where(compared & np.isfinite(distance), row, -1)
+
+
 def test_the_pairs_are_those_of_the_placement_one_by_one_and_groups_add_up_to_the_whole():
     rng = np.random.default_rng(220)
     overlaps, sampled = some_overlaps(rng)
@@ -66,6 +76,8 @@ def test_the_pairs_are_those_of_the_placement_one_by_one_and_groups_add_up_to_th
         expected = sums_of_the_tree(overlaps[e], shift[q].astype(np.float32), other[q].astype(np.float32))
         assert expected[6] > 0 and np.array_equal(whole[q, 0, 6:], expected[6:])  # the pairs, the points compared
         np.testing.assert_allclose(whole[q, 0, :6], expected[:6], atol=0.01)
+        points = nearest_points(np, pairs, [e], shift[q])  # the pairs themselves
+        assert len(points) == len(overlaps[e].mine) and np.array_equal(points, points_of_the_tree(overlaps[e], shift[q]))
 
     sample = edge_pairs(sampled)
     by_block = pair_sums(np, sample, which, shift, other, MOST_BLOCKS, BLOCKS)
@@ -88,6 +100,9 @@ def test_a_gpu_gives_the_bits_of_the_cpu():
         pairs = edge_pairs(points)
         on_cpu = pair_sums(np, pairs, which, shift, other, groups, by)
         np.testing.assert_array_equal(pair_sums(cupy, pairs.on(cupy), which, shift, other, groups, by), on_cpu)
+        points = nearest_points(np, pairs, which, shift)
+        assert (points >= 0).any() and (points < 0).any()
+        np.testing.assert_array_equal(nearest_points(cupy, pairs.on(cupy), which, shift), points)
 
 
 @pytest.mark.parametrize("rounding", [contour_gpu.ROUNDING, -1.0])  # -1: never near enough, so again in float64

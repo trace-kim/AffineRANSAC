@@ -1321,9 +1321,10 @@ neither can; an image of another pattern left out or named, a stretched one, and
 is computed on the CPU in float64. Its searches are FFTs in float32, many overlaps in one stack (`batches_of`: grids of
 like size, at most `CELLS_AT_ONCE` 2²³ cells and what half its free memory takes at 64 bytes a cell), rounded to the
 whole numbers they must be; a stack with a sum further than `ROUNDING` 0.25 from one is done again in float64. Its exact
-comparisons (`contour_pairs.pair_sums`: the edge points paired, Σ n nᵀ, Σ n · distance and Σ distance² per group) are a
-loop written twice, in numba and in CUDA, step for step the same: float32 positions in gates, the points looked at in
-the same order, no multiplication fused with an addition, the sums in units of 2⁻³⁰. `Compute.batches` gives the
+comparisons (`contour_pairs.pair_sums`: the edge points paired, Σ n nᵀ, Σ n · distance and Σ distance² per group;
+`nearest_points`: the pairs themselves, by the same search, for the design comparison) are a loop written twice, in
+numba and in CUDA, step for step the same: float32 positions in gates, the points looked at in the same order, no
+multiplication fused with an addition, the sums in units of 2⁻³⁰. `Compute.batches` gives the
 batches to the GPUs, each taking the next one that waits, or one overlap to each CPU thread; a batch that fails on a
 GPU is done on the CPU (logged once, `!!`). Synthetic (`tests/test_contour_places.py`): the pairs of the placement one
 by one; shapes leave the true shift alone on the list, equal holes every repeat; the lists bit for bit the same on one

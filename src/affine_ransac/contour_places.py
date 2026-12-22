@@ -62,6 +62,7 @@ class OverlapEdges:
     block: np.ndarray   # (M,) the block each lies in
     layout: tuple[int, int]  # the blocks down and across
     theirs: np.ndarray  # (N, 4) float32: the first image's points, cell by cell
+    order: np.ndarray   # (N,) the row each of them had in Around.theirs
     cells: np.ndarray
     wide: int
     inside: np.ndarray  # (4,): where a moved point is compared
@@ -99,11 +100,13 @@ def around_overlap(first: EdgePoints, first_box, second: EdgePoints, second_box,
     return Around(first.inside(part, grown + 2 * gate), mine, compared, part, grown)
 
 
-def overlap_edges(around: Around, bin_nm: float, block_nm: float | None = None) -> OverlapEdges:
+def overlap_edges(around: Around, bin_nm: float, block_nm: float | None = None, gate_nm: float | None = None
+                  ) -> OverlapEdges:
     """These edge points ready for the exact comparison; of the second image's all, in one block, or with block_nm at
-    most SAMPLE that do not share noise, in blocks so wide (blocks_of)."""
+    most SAMPLE that do not share noise, in blocks so wide (blocks_of). gate_nm: another gate than GATE_PX pixels."""
     x0, x1, y0, y1 = around.part
-    gate, size = GATE_PX * bin_nm, np.maximum([x1 - x0, y1 - y0], 0.0)
+    gate = GATE_PX * bin_nm if gate_nm is None else gate_nm
+    size = np.maximum([x1 - x0, y1 - y0], 0.0)
     origin = np.array([x0, y0]) - around.reach_nm - 3 * gate
     wide, high = (np.ceil((size + 2 * around.reach_nm + 6 * gate) / (2 * gate)).astype(int) + 1).tolist()
 
@@ -117,11 +120,12 @@ def overlap_edges(around: Around, bin_nm: float, block_nm: float | None = None) 
     by_block, theirs = np.argsort(block, kind="stable"), framed(around.theirs)
     column, row = (theirs[:, :2] * np.float32(0.5)).astype(int).T
     cell = row * wide + column
+    order = np.argsort(cell, kind="stable")
     cells = np.r_[0, np.cumsum(np.bincount(cell, minlength=wide * high))]
     inside = (np.array(around.compared) - np.repeat(origin, 2)) / gate
     inside = np.clip(inside, 1.0, np.repeat([2.0 * wide - 2, 2.0 * high - 2], 2))  # the cells around it exist
-    return OverlapEdges(framed(mine)[by_block], block[by_block], layout, theirs[np.argsort(cell, kind="stable")], cells,
-                        wide, inside.astype(np.float32))
+    return OverlapEdges(framed(mine)[by_block], block[by_block], layout, theirs[order], order, cells, wide,
+                        inside.astype(np.float32))
 
 
 def blocks_of(xy: np.ndarray, size: np.ndarray, side: float) -> tuple[np.ndarray, tuple[int, int]]:
