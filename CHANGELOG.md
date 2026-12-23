@@ -199,6 +199,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   corners, edge points; what the clips hold, the slowest clip, the machine's memory meanwhile), and, one image after
   the other, how clearly the stage position chose for the images where repeats fit equally well. Results unchanged
   (D224).
+- Pattern contours: **reading the design clips takes less time.** A clip's edge points are made for all its outlines at
+  once and only inside the image's field; before, they were made along everything the clip draws, and those outside
+  the field dropped. The numbers are the same. The log's *Design clips hold* line says how many edge points lie along
+  the outlines and how many of them inside the fields (D225).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

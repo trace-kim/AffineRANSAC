@@ -972,7 +972,8 @@ def clip_reading_text(reading: ClipReading, finding_s: float, tile_ids: list[str
     steps = {"find the layer (every clip opened once)": finding_s,
              **{step: reading.work.seconds.get(step, 0.0) for step in CLIP_STEPS}}
     counts = {name: reading.work.counts.get(name, 0)
-              for name in ("shapes drawn", "shapes merged", "outlines", "corners", "edge points made", "edge points kept")}
+              for name in ("shapes drawn", "shapes merged", "outlines", "corners", "edge points along the outlines",
+                           "edge points kept")}
     k = int(np.nanargmax(reading.seconds))
     slowest = reading.logs[k]
     before = ("unknown" if memory_before is None else
@@ -984,8 +985,8 @@ def clip_reading_text(reading: ClipReading, finding_s: float, tile_ids: list[str
         + ", ".join(f"{step} {seconds:.1f} s" for step, seconds in steps.items()),
         f"Design clips hold: {reading.file_bytes / 2 ** 20:.1f} MiB of files; {counts['shapes drawn']} shapes drawn, "
         f"{counts['shapes merged']} after merging, {counts['outlines']} outlines with {counts['corners']} corners; "
-        f"{counts['edge points made']} edge points made along them, {counts['edge points kept']} kept inside the "
-        f"fields; one clip's shapes reach up to {reading.extent_nm / 1000:.2f} µm across (fields up to "
+        f"{counts['edge points along the outlines']} edge points along them, {counts['edge points kept']} of them "
+        f"inside the fields; one clip's shapes reach up to {reading.extent_nm / 1000:.2f} µm across (fields up to "
         f"{sizes.max() / 1000:.2f} µm)",
         f"Design clips: median {np.nanmedian(reading.seconds):.2f} s per clip; slowest {tile_ids[k]} "
         f"{reading.seconds[k]:.1f} s ("

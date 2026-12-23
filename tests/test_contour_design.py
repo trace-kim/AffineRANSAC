@@ -6,8 +6,10 @@ import pytest
 
 from affine_ransac import contour_design
 from affine_ransac.contour_compute import computing, working_gpus
-from affine_ransac.contour_design import best_offset, clip_tone, design_edges, design_offsets
-from affine_ransac.contour_stitching import EdgePoints
+from affine_ransac.contour_design import (DesignEdges, best_offset, clip_tone, design_edges, design_offsets,
+                                          signed_area)
+from affine_ransac.contour_stitching import EdgePoints, tile_box
+from affine_ransac.overlap import points_in_box
 from affine_ransac.pipeline import tile_neighbours
 from affine_ransac.step_log import StepLog
 
@@ -53,6 +55,123 @@ def test_the_outline_is_sampled_inside_each_side_facing_out_of_the_shape_the_cli
     assert xy[on_bar, 0].max() < 200 - 3 * PIXEL                # the clip's frame at 200 nm: no edge there
     assert np.isclose(edges.to_corner[on_square].min(), 0.5) and np.isclose(edges.to_corner[on_square].max(), 49.5)
     assert edges.to_corner[on_bar].max() < 47                   # from its corners at x = 150 (those at 250 are further)
+
+
+def edges_one_outline_at_a_time(shapes, fov_nm, pixel_nm) -> DesignEdges:
+    """design_edges as it was before D225: every point of every side made, one outline at a time, and those outside
+    the field dropped afterwards. What it gives is what design_edges must give, to the last bit."""
+    def corner_distances(side, length, which, along):
+        before = np.roll(side, 1, axis=0)
+        turn = np.arctan2(before[:, 0] * side[:, 1] - before[:, 1] * side[:, 0], (before * side).sum(axis=1))
+        corner = np.abs(turn) >= np.radians(contour_design.CORNER_DEG) - 1e-9
+        to_start = np.where(corner[which], along * length[which], np.inf)
+        to_end = np.where(np.roll(corner, -1)[which], (1 - along) * length[which], np.inf)
+        return np.minimum(to_start, to_end)
+
+    xy, normals, owner, corners = [], [], [], []
+    for rings in shapes:
+        for r, ring in enumerate(rings):
+            ring = np.asarray(ring, dtype=float)
+            if len(ring) < 3 or signed_area(ring) == 0:
+                continue
+            side = np.roll(ring, -1, axis=0) - ring
+            length = np.hypot(side[:, 0], side[:, 1])
+            ring, side, length = ring[length > 0], side[length > 0], length[length > 0]
+            out = np.column_stack([side[:, 1], -side[:, 0]]) / length[:, None] * np.sign(signed_area(ring))
+            if r > 0:
+                out = -out
+            count = np.ceil(length / pixel_nm).astype(int)
+            which = np.repeat(np.arange(len(side)), count)
+            along = (np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count) + 0.5) / count[which]
+            xy.append(ring[which] + along[:, None] * side[which])
+            normals.append(out[which])
+            owner.append(np.full(len(which), len(owner)))
+            corners.append(corner_distances(side, length, which, along))
+    if not xy:
+        return DesignEdges(EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm), np.empty(0), np.empty(0, int),
+                           np.empty(0, bool))
+    xy, normals, owner, corners = (np.concatenate(part) for part in (xy, normals, owner, corners))
+    keep = np.zeros(len(xy), bool)
+    keep[points_in_box(xy, tile_box((0.0, 0.0), fov_nm), -contour_design.FRAME_PX * pixel_nm)] = True
+    stretch, end = contour_design.stretches(owner, keep)
+    return DesignEdges(EdgePoints(xy[keep], normals[keep], pixel_nm), corners[keep], stretch[keep], end[keep])
+
+
+def same_bits(a: DesignEdges, b: DesignEdges) -> bool:
+    """The two give the same edge points to the last bit, the signs of zeros too."""
+    pairs = [(a.points.xy, b.points.xy), (a.points.normals, b.points.normals), (a.to_corner, b.to_corner),
+             (a.stretch, b.stretch), (a.end, b.end)]
+    return (a.points.step_nm == b.points.step_nm
+            and all(p.dtype == q.dtype and p.shape == q.shape and p.tobytes() == q.tobytes() for p, q in pairs))
+
+
+def random_ring(rng, fov, pixel) -> np.ndarray:
+    """An outline of some kind, at any angle, inside the field, across its frame or far outside it."""
+    kind, centre = rng.integers(0, 8), rng.uniform(-1.5, 1.5, 2) * fov
+    limit = fov / 2 - contour_design.FRAME_PX * pixel  # where the kept area ends
+    if kind == 0:  # 3 to 40 corners around a centre
+        angles = np.sort(rng.uniform(0, 2 * np.pi, rng.integers(3, 41)))
+        ring = centre + rng.uniform(5, 800) * np.column_stack([np.cos(angles), np.sin(angles)])
+    elif kind == 1:  # a long thin bar at any angle, often through the field
+        length, width, angle = rng.uniform(100, 20_000), rng.uniform(5, 80), rng.uniform(0, np.pi)
+        bar = np.array([[-length, -width], [length, -width], [length, width], [-length, width]]) / 2
+        ring = rng.uniform(-0.6, 0.6, 2) * fov + bar @ np.array([[np.cos(angle), np.sin(angle)],
+                                                               [-np.sin(angle), np.cos(angle)]])
+    elif kind == 2:  # a box on whole nm, some of its sides exactly on the limit of the kept area
+        x, y = (rng.choice([-limit[c], limit[c], np.round(rng.uniform(-fov[c], fov[c]))]) for c in (0, 1))
+        w, h = np.round(rng.uniform(1, 900, 2))
+        ring = np.array([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+    elif kind == 3:  # a box with corners given twice (sides of no length)
+        w, h = rng.uniform(10, 500, 2)
+        ring = np.repeat(centre * 0.4 + np.array([[0, 0], [w, 0], [w, h], [0, h]]), rng.integers(1, 3, 4), axis=0)
+    elif kind == 4:  # no area: three corners in a line, or one corner three times
+        ring = centre * 0.3 + np.outer([0.0, 1.0, 2.0], rng.uniform(-50, 50, 2)) * rng.integers(0, 2)
+    elif kind == 5:  # far outside the field
+        ring = centre * 20 + rng.uniform(-300, 300, (rng.integers(3, 12), 2))
+    elif kind == 6:  # a staircase of short sides
+        steps = rng.integers(4, 60)
+        x = np.repeat(np.arange(steps + 1) * rng.uniform(0.3, 30), 2)[1:]
+        y = np.repeat(np.arange(steps + 1) * rng.uniform(0.3, 30), 2)[:-1]
+        ring = centre * 0.5 + np.vstack([np.column_stack([x, y]), [[x[-1], y[0] - 10], [x[0], y[0] - 10]]])
+    else:  # a long side a hair off the limit of the kept area, level or all but level
+        off, tilt = rng.choice([0.0, 1e-13, 1e-9, 1e-6, pixel / 1000, 0.3]) * rng.choice([-1, 1], 2)
+        ring = np.array([[-limit[0] * 3, limit[1] + off], [limit[0] * 3, limit[1] + off + tilt],
+                         [limit[0] * 3, limit[1] + 50], [-limit[0] * 3, limit[1] + 50]])
+        ring = ring[:, ::-1] if rng.random() < 0.5 else ring
+    return ring[::-1] if rng.random() < 0.5 else ring
+
+
+def test_the_edge_points_made_together_are_those_made_one_outline_at_a_time_to_the_last_bit():
+    """D225: all outlines of a clip in the same arrays, and no point made where the field does not reach."""
+    seen = 0
+    for seed in range(250):
+        rng = np.random.default_rng(seed)
+        fov = rng.choice([1440.0, 2880.0, 300.0]) * np.array([1.0, rng.choice([1.0, 0.5, 2.0])])
+        pixel = float(rng.choice([2880 / 2048, 2880 / 1024, 0.35, 1.5]))
+        shapes = []
+        for _ in range(rng.integers(0, 30)):
+            rings = [random_ring(rng, fov, pixel)]
+            if rng.random() < 0.3:  # holes: any rings, facing the other way
+                rings += [random_ring(rng, fov, pixel) for _ in range(rng.integers(1, 3))]
+            shapes.append(rings)
+        if rng.random() < 0.2:  # corners on a 0.1 nm grid, as a clip's are
+            shapes = [[np.round(ring * 10) * 0.1 for ring in rings] for rings in shapes]
+        before, now = edges_one_outline_at_a_time(shapes, fov, pixel), design_edges(shapes, fov, pixel)
+        assert same_bits(before, now), f"seed {seed}"
+        seen += len(now.points.xy)
+    assert seen > 1_000_000  # the clips did hold edges inside their fields
+
+
+def test_no_edge_point_is_made_where_the_field_does_not_reach():
+    """A line 100 µm long through the 400 nm field: the points made are those of its stretch inside the field."""
+    line = np.array([[-10.0, -50_000.0], [10.0, -50_000.0], [10.0, 50_000.0], [-10.0, 50_000.0]])
+    log = StepLog()
+    edges = design_edges([[line]], FOV, PIXEL, log)
+    assert log.counts["edge points along the outlines"] == 200_040
+    assert len(edges.points.xy) == log.counts["edge points kept"] == 2 * 394  # 400 px less the frame's 3 at each end
+    assert log.counts["edge points kept"] <= log.counts["edge points made"] <= 2 * 394 + 8
+    assert same_bits(edges, edges_one_outline_at_a_time([[line]], FOV, PIXEL))
+    assert edges.end.sum() == 4 and len(np.unique(edges.stretch)) == 2  # its two sides, each cut at both ends
 
 
 def test_an_images_offset_from_its_clip_and_which_way_the_clip_draws():

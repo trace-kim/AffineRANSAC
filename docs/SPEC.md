@@ -1419,6 +1419,16 @@ edge), and **a clip may draw the area around the patterns**, its edges then faci
    stitching as before) sampled along every side at most a pixel apart (the run's pixel size), each point inside its
    side, facing out of its drawn shape (into a hole on a hole's outline); the points closer than `FRAME_PX` (3) pixels
    to the field's border, or outside it, left out: a shape cut by the clip's frame ends there, no edge on the mask.
+   The points of all the outlines of a clip are made together, and only where they can lie inside the field (D225):
+   every side of every outline in the same arrays (`outline_sides`; which way a ring runs from the areas summed for
+   all rings at once, `ring_ways`, by `signed_area` itself where the rounding of that sum could change the answer);
+   per side the run of its points that can lie inside the field less its frame (`point_runs`, told with a thousandth
+   of a pixel to spare and rounded outwards); the points before and after the run are not made, one row standing for
+   those before and one for those after, left out, so that the stretches end there as if every point had been made.
+   A clip may draw far beyond its field: nothing is made there. The points are those made one outline at a time,
+   every point of every side, to the last bit (`tests/test_contour_design.py`: 250 random clips of outlines at any
+   angle, across the frame, far outside, with corners given twice, without area, with holes, with a side a hair off
+   the frame's limit).
    Every closed outline (a drawn shape's, or one of its holes': a clip that draws the area around contacts has one
    shape whose holes are the contacts) on its own: its area centroid, whether the frame cuts it (`whole`: no point
    left out), and per point the distance along its side to the nearer end that is a corner (`to_corner`: the outline
@@ -1626,8 +1636,11 @@ grid cells and candidate offsets compared, the placement its lining up; the stit
 counts its `grid_cells`), the status bar counts the images while the design is placed and the patterns measured, and
 the run's last line gives each stage's time (contour extraction, stitching, design comparison, calibration) and names
 the slowest. Reading the clips (D224), after *Design clips: …*: the seconds of finding the layer, opening the files,
-merging the shapes, taking their corners and making the edge points; what the clips hold; the median and the slowest
-clip with its own steps and counts; the machine's CPU and memory meanwhile; the step that took most.
+merging the shapes, taking their corners and making the edge points; what the clips hold (the edge points along
+their outlines and how many of them lie inside the fields: a clip that draws far beyond its field shows there, and in
+how far one clip's shapes reach); the median and the slowest clip with its own steps and counts (the edge points made
+among them, D225: those inside the field and a few around it); the machine's CPU and memory meanwhile; the step that
+took most.
 
 **The RANSAC affine with values measured one way (D218), built** (S7). Synthetic
 (`tests/test_release_contour_design.py`): on the four-image folder the affine leaves the patterns measured both ways

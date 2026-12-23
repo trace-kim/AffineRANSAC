@@ -230,7 +230,7 @@ def test_the_patterns_measured_are_calibrated_and_the_run_saved(tmp_path):
                      r"[\d.]+ s, make the edge points [\d.]+ s", text)
     kept = re.search(r"their outlines give (\d+) edge points", text)[1]
     assert re.search(rf"Design clips hold: [\d.]+ MiB of files; \d+ shapes drawn, \d+ after merging, \d+ outlines with "
-                     rf"\d+ corners; \d+ edge points made along them, {kept} kept inside the fields", text)
+                     rf"\d+ corners; \d+ edge points along them, {kept} of them inside the fields", text)
     assert re.search(r"Design clips: median [\d.]+ s per clip; slowest T\d [\d.]+ s \(open the file", text)
     assert "Design clips: the machine while they were read: " in text
     assert re.search(r"Design clips read, slowest step: .+ \([\d.]+ s of [\d.]+ s\)", text)

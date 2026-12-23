@@ -64,15 +64,97 @@ def signed_area(ring: np.ndarray) -> float:
     return float((x * np.roll(y, -1) - np.roll(x, -1) * y).sum() / 2)
 
 
-def corner_distances(side: np.ndarray, length: np.ndarray, which: np.ndarray, along: np.ndarray) -> np.ndarray:
-    """For points on a ring's sides (side, length: per side; which: each point's side; along: how far along it, 0 to 1),
-    the distance along the side to the nearer of its two ends that is a corner (the ring turns there by CORNER_DEG
-    or more); inf if neither is."""
-    before = np.roll(side, 1, axis=0)  # the side ending where each side starts
-    turn = np.arctan2(before[:, 0] * side[:, 1] - before[:, 1] * side[:, 0], (before * side).sum(axis=1))
+@dataclass
+class Sides:
+    """Every side of a clip's outlines in the same arrays, one outline after the other (outline_sides)."""
+    start: np.ndarray    # (S, 2) where the side starts, tile-local nm
+    vector: np.ndarray   # (S, 2) from there to where it ends
+    length: np.ndarray   # (S,) nm, above 0
+    out: np.ndarray      # (S, 2) the way it faces: out of its drawn shape (into a hole on a hole's outline)
+    outline: np.ndarray  # (S,) the outline it is on, counted over the clip
+    before: np.ndarray   # (S,) the side before it along its outline (before an outline's first side: its last)
+    after: np.ndarray    # (S,) and the side after it
+
+
+def ring_ways(points: np.ndarray, first: np.ndarray, sizes: np.ndarray, following: np.ndarray,
+              has_length: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per ring of `points` (the rings end to end: ring r is points[first[r]:first[r] + sizes[r]]; following: for
+    each corner the next one along its ring), whether it has an area (a ring without one gives no edge) and which way
+    it runs: +1 anticlockwise, -1 clockwise, the sign of signed_area of the ring without its sides of no length
+    (has_length). The areas of all rings are summed in one go here, in another order than signed_area sums a ring's:
+    where the rounding of the sum could change the answer, signed_area itself gives it."""
+    x, y = points[:, 0], points[:, 1]
+    there, back = x * y[following], x[following] * y
+    area = np.add.reduceat(there - back, first) / 2
+    rounding = 4 * sizes * np.finfo(float).eps * np.add.reduceat(np.abs(there) + np.abs(back), first)
+    has_area, way = np.ones(len(first), bool), np.sign(area)
+    for r in np.flatnonzero(np.abs(area) <= rounding):
+        ring, kept = points[first[r]:first[r] + sizes[r]], has_length[first[r]:first[r] + sizes[r]]
+        has_area[r], way[r] = signed_area(ring) != 0, np.sign(signed_area(ring[kept]))
+    return has_area, way
+
+
+def outline_sides(shapes: list[list[np.ndarray]]) -> Sides | None:
+    """The sides of every outline of a clip's drawn shapes (per shape its outline, then the outline of each hole);
+    None: no outline has an area. An outline of fewer than 3 corners or without area gives none, nor does a side of no
+    length (a corner given twice)."""
+    rings = [np.asarray(ring, dtype=float) for rings in shapes for ring in rings]
+    is_hole = np.array([r > 0 for rings in shapes for r in range(len(rings))], dtype=bool)
+    sizes = np.array([len(ring) for ring in rings], dtype=np.int64)
+    usable = sizes >= 3
+    if not usable.any():
+        return None
+    points = np.concatenate([ring for ring, ok in zip(rings, usable) if ok])
+    is_hole, sizes = is_hole[usable], sizes[usable]
+    first = np.cumsum(sizes) - sizes
+    following = np.arange(len(points)) + 1
+    following[first + sizes - 1] = first  # after a ring's last corner comes its first
+    vector = points[following] - points
+    length = np.hypot(vector[:, 0], vector[:, 1])
+    has_area, way = ring_ways(points, first, sizes, following, length > 0)
+    ring = np.repeat(np.arange(len(sizes)), sizes)
+    taken = (length > 0) & has_area[ring]
+    if not taken.any():
+        return None
+    start, vector, length, ring = points[taken], vector[taken], length[taken], ring[taken]
+    out = np.column_stack([vector[:, 1], -vector[:, 0]]) / length[:, None] * way[ring][:, None]
+    out[is_hole[ring]] = -out[is_hole[ring]]  # out of the drawn shape is into its hole
+    begins = np.flatnonzero(np.r_[True, ring[1:] != ring[:-1]])  # each outline's first side
+    ends = np.r_[begins[1:], len(ring)] - 1
+    before, after = np.arange(len(ring)) - 1, np.arange(len(ring)) + 1
+    before[begins], after[ends] = ends, begins
+    return Sides(start, vector, length, out, ring, before, after)
+
+
+def point_runs(sides: Sides, count: np.ndarray, low, high, spare: float) -> tuple[np.ndarray, np.ndarray]:
+    """Per side, the first and the last of its `count` points (point i lies (i + 0.5) / count of the way along it)
+    that can lie within low <= (x, y) <= high; last = first - 1: none can. Told with `spare` nm around the limits and
+    rounded outwards, so that the rounding here never leaves out a point that lies within them."""
+    first, last = np.zeros(len(count), np.int64), count - 1
+    for axis in (0, 1):
+        start, vector = sides.start[:, axis], sides.vector[:, axis]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a, b = (low[axis] - spare - start) / vector, (high[axis] + spare - start) / vector
+        level = vector == 0  # the side runs along this axis' limits: all of it within them, or none
+        within = (start >= low[axis] - spare) & (start <= high[axis] + spare)
+        # how far along the side (0: its start, 1: its end) it comes within the limits, and leaves them again
+        enters = np.where(level, np.where(within, 0.0, 2.0), np.minimum(a, b))
+        leaves = np.where(level, np.where(within, 1.0, -1.0), np.maximum(a, b))
+        first = np.maximum(first, np.floor(np.clip(enters, -1.0, 2.0) * count - 0.5).astype(np.int64))
+        last = np.minimum(last, np.ceil(np.clip(leaves, -1.0, 2.0) * count - 0.5).astype(np.int64))
+    return first, np.maximum(last, first - 1)
+
+
+def corner_distances(sides: Sides, which: np.ndarray, along: np.ndarray) -> np.ndarray:
+    """For points on the sides (which: each point's side; along: how far along it, 0 to 1), the distance along the side
+    to the nearer of its two ends that is a corner (the outline turns there by CORNER_DEG or more); inf if neither
+    is."""
+    before = sides.vector[sides.before]  # the side ending where each side starts
+    turn = np.arctan2(before[:, 0] * sides.vector[:, 1] - before[:, 1] * sides.vector[:, 0],
+                      (before * sides.vector).sum(axis=1))
     corner = np.abs(turn) >= np.radians(CORNER_DEG) - 1e-9  # at the start of each side
-    to_start = np.where(corner[which], along * length[which], np.inf)
-    to_end = np.where(np.roll(corner, -1)[which], (1 - along) * length[which], np.inf)
+    to_start = np.where(corner[which], along * sides.length[which], np.inf)
+    to_end = np.where(corner[sides.after][which], (1 - along) * sides.length[which], np.inf)
     return np.minimum(to_start, to_end)
 
 
@@ -82,40 +164,44 @@ def design_edges(shapes: list[list[np.ndarray]], fov_nm, pixel_nm: float, log: S
     nm) as edge points at most a pixel apart along each side, each facing out of its shape. A point sits inside its side,
     never on a corner, so the way it faces is that of its side. The points closer than FRAME_PX pixels to the field's
     border, or outside the field, are left out: a shape cut by the clip's frame ends there, which is no edge on the mask
-    (as an image's contours leave out its outermost pixels). log optionally counts the outlines, their corners and the
-    edge points made along them and kept."""
-    xy, normals, owner, corners = [], [], [], []
-    for rings in shapes:
-        for r, ring in enumerate(rings):
-            ring = np.asarray(ring, dtype=float)
-            if len(ring) < 3 or signed_area(ring) == 0:
-                continue
-            side = np.roll(ring, -1, axis=0) - ring
-            length = np.hypot(side[:, 0], side[:, 1])
-            ring, side, length = ring[length > 0], side[length > 0], length[length > 0]
-            out = np.column_stack([side[:, 1], -side[:, 0]]) / length[:, None] * np.sign(signed_area(ring))
-            if r > 0:
-                out = -out  # out of the drawn shape is into its hole
-            count = np.ceil(length / pixel_nm).astype(int)
-            which = np.repeat(np.arange(len(side)), count)
-            along = (np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count) + 0.5) / count[which]
-            xy.append(ring[which] + along[:, None] * side[which])
-            normals.append(out[which])
-            owner.append(np.full(len(which), len(owner)))
-            corners.append(corner_distances(side, length, which, along))
-    if not xy:
+    (as an image's contours leave out its outermost pixels).
+
+    The points of all outlines are made together, and only those that can lie inside the field (point_runs): a clip
+    may draw far beyond it. log optionally counts the outlines, their corners, the edge points along them, and those
+    made and kept."""
+    sides = outline_sides(shapes)
+    if sides is None:
         return DesignEdges(EdgePoints(np.empty((0, 2)), np.empty((0, 2)), pixel_nm), np.empty(0), np.empty(0, int),
                            np.empty(0, bool))
-    xy, normals, owner, corners = (np.concatenate(part) for part in (xy, normals, owner, corners))
-    keep = np.zeros(len(xy), bool)
-    keep[points_in_box(xy, tile_box((0.0, 0.0), fov_nm), -FRAME_PX * pixel_nm)] = True
+    count = np.ceil(sides.length / pixel_nm).astype(int)  # the points of each side
+    box, frame = tile_box((0.0, 0.0), fov_nm), FRAME_PX * pixel_nm
+    first, last = point_runs(sides, count, (box[0] + frame, box[2] + frame), (box[1] - frame, box[3] - frame),
+                             pixel_nm / 1000)
+    made = last - first + 1
+    # The points of a side before and after its run are not made. One row stands for those before it and one for those
+    # after it, both left out, so that the stretches end there as if every point had been made.
+    lead, trail = (first > 0) | (made == 0), (made > 0) & (last < count - 1)
+    rows = lead + made + trail
+    side = np.repeat(np.arange(len(count)), rows)
+    place = np.arange(rows.sum()) - np.repeat(np.cumsum(rows) - rows, rows) - lead[side]  # among its side's points made
+    is_point = (place >= 0) & (place < made[side])
+    which = side[is_point]
+    along = (first[which] + place[is_point] + 0.5) / count[which]
+    xy = sides.start[which] + along[:, None] * sides.vector[which]
+    inside = np.zeros(len(xy), bool)
+    inside[points_in_box(xy, box, -frame)] = True
+    keep = np.zeros(len(side), bool)
+    keep[is_point] = inside
     if log is not None:
         log.count("outlines", sum(len(rings) for rings in shapes))
         log.count("corners", sum(len(ring) for rings in shapes for ring in rings))
+        log.count("edge points along the outlines", int(count.sum()))
         log.count("edge points made", len(xy))
-        log.count("edge points kept", int(keep.sum()))
-    stretch, end = stretches(owner, keep)
-    return DesignEdges(EdgePoints(xy[keep], normals[keep], pixel_nm), corners[keep], stretch[keep], end[keep])
+        log.count("edge points kept", int(inside.sum()))
+    stretch, end = stretches(sides.outline[side], keep)
+    which, along = which[inside], along[inside]
+    return DesignEdges(EdgePoints(xy[inside], sides.out[which], pixel_nm), corner_distances(sides, which, along),
+                       stretch[keep], end[keep])
 
 
 def stretches(owner: np.ndarray, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
