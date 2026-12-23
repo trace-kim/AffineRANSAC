@@ -43,6 +43,20 @@ def test_largest_image_is_used_and_unknown_header_or_memory_allows_one_task(monk
     assert memory.contour_workers(["small"] * 5, 4) == 1
 
 
+def test_the_workers_for_the_design_clips_follow_the_cpu_the_memory_the_pool_and_the_clips(monkeypatch):
+    monkeypatch.setattr(memory, "worker_count", lambda: 8)
+    monkeypatch.setattr(memory, "memory_gb", lambda: (2, 64, 10, 80))  # 62 GiB RAM free, 70 GiB commit free
+    assert memory.clip_workers(100) == 8
+    assert memory.clip_workers(100, pool=SimpleNamespace(_max_workers=3)) == 3  # a borrowed pool's own size
+    assert memory.clip_workers(5) == 5 and memory.clip_workers(1) == 1  # no more than the clips
+    monkeypatch.setattr(memory, "memory_gb", lambda: (20, 32, 45, 50))  # commit, not RAM, limits: 5 GiB free
+    assert memory.clip_workers(100) == 3  # one per GiB of 60% of it
+    monkeypatch.setattr(memory, "memory_gb", lambda: (31.5, 32, 49.5, 50))
+    assert memory.clip_workers(100) == 1
+    monkeypatch.setattr(memory, "memory_gb", lambda: None)  # unknown memory: one
+    assert memory.clip_workers(100) == 1
+
+
 def test_image_header_reader_accepts_real_unicode_image_paths(tmp_path, monkeypatch):
     path = tmp_path / "테스트.png"
     ok, data = cv2.imencode(".png", np.zeros((30, 40), np.uint8))

@@ -43,6 +43,19 @@ def contour_workers(paths, upscale: int, record=lambda text: None, *, pool=None)
     return workers
 
 
+def clip_workers(clips: int, *, pool=None) -> int:
+    """How many worker processes may read design clips at the same time (release.analysis.read_clips): what the CPU
+    and a borrowed pool allow, one per GiB of 60% of the RAM/commit headroom (the same floor per worker as
+    contour_workers; an allowance, a clip's shapes are not known before it is read), no more than the clips.
+    Unknown memory permits one."""
+    capacity = min(worker_count(), getattr(pool, "_max_workers", worker_count()))
+    memory = memory_gb()
+    if memory is None:
+        return 1
+    available = max(0.0, min(memory[1] - memory[0], memory[3] - memory[2]))
+    return max(1, min(capacity, int(0.6 * available), clips))
+
+
 def bounded_results(pool, function, arguments, limit: int):
     """Yield results in input order with at most limit submitted tasks; cancel pending work on close/error.
 

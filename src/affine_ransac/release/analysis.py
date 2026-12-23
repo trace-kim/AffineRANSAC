@@ -43,7 +43,9 @@ from the stage positions again.
 import hashlib
 import re
 import time
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -59,7 +61,7 @@ from affine_ransac.analysis import (ALL_AT_ONCE, BY_IMAGE, CALIBRATIONS, CONTOUR
                                    HORIZONTAL_LS, RANSAC_AFFINE,
                                    ContactSizes, Settings, any_shape_options, check_image_records, check_settings,
                                    checked_overlaps, contour_options, detect_layer, helper_pool, in_image_map,
-                                   load_image_tiles, merged_contact_sizes, placement_guide, placement_text,
+                                   load_image_tiles, merged_contact_sizes, only_layer, placement_guide, placement_text,
                                    report_stitching, tile_options, uses_design_side, uses_edge_noise,
                                    uses_edges_before_denoise, uses_inner_contours, uses_smoothing)
 from affine_ransac.contour_compute import computing, current
@@ -68,7 +70,7 @@ from affine_ransac.contour_stitching import EdgePoints, edge_points, overlap_dis
 from affine_ransac.contour_design import FRAME_PX, DesignPlacement, clip_tone, design_edges, design_offsets, placed_clips
 from affine_ransac.contour_units import (MIN_OUTLINE_PAIRS, PIECE, TOGETHER, WHOLE, JoinedOutlines, UnitFits, Units,
                                          design_units, joined_outlines, measured_units, unit_observations)
-from affine_ransac.contour_memory import bounded_results, contour_workers
+from affine_ransac.contour_memory import bounded_results, clip_workers, contour_workers
 from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, corrected, moving_window_affine,
                                                  moving_window_per_group, moving_window_per_stripe, one_way,
                                                  one_way_residuals)
@@ -77,7 +79,7 @@ from affine_ransac.geometry.affine import TERMS, report_terms, told_terms
 from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.intrafield import IntrafieldMap, correct_points
-from affine_ransac.io.design import contact_outlines, drawn_shapes, list_layers, load_layout
+from affine_ransac.io.design import contact_outlines, drawn_shapes, layers_with_shapes, list_layers, load_layout
 from affine_ransac.machine import MachineLoad, memory_gb
 from affine_ransac.io.contour_csv import read_contour_folder
 from affine_ransac.io.sem_image import load_sem_image
@@ -657,8 +659,8 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     # the entries are looked up as each image is sent: after a write that failed, none is stored
     arguments = ((str(records[k].image_path), tuple(sizes[k]), options, None if unwritten else entries[k], designs[k])
                  for k in todo)
-    with helper_pool(workers) if pool is None else nullcontext(pool) as pool:  # a pool given is left running
-        with closing(bounded_results(pool, _timed_edge_tile, arguments, workers)) as results:
+    with helper_pool(workers) if pool is None else nullcontext(pool) as helpers:  # a pool given is left running
+        with closing(bounded_results(helpers, _timed_edge_tile, arguments, workers)) as results:
             for k, (extraction, seconds, counts, problem) in zip(todo, results):
                 if problem and not unwritten:
                     record(f"!! The store could not be written ({problem}): the run goes on without storing")
@@ -729,7 +731,7 @@ def stitch_by_contours(folder, records: list, s: Settings, record, lines: list[s
     start = time.perf_counter()
     on_design = placed_on_design(records, s, edges, centers, sizes, corrections, pixel_nm, record,
                                  lambda fraction, stage: progress(DESIGN_SHARE + (CALIBRATION_SHARE - DESIGN_SHARE)
-                                                                  * fraction, stage))
+                                                                  * fraction, stage), pool)
     stages["design comparison"] = time.perf_counter() - start
     image_paths, none = [str(r.image_path) for r in records], [np.empty((0, 2)) for _ in range(n)]
     if on_design is None:  # nothing to compare with: the stitching alone (D156)
@@ -808,10 +810,12 @@ def placed_images(edges: list[EdgePoints], centers: np.ndarray, sizes: np.ndarra
 
 
 def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], centers: np.ndarray, sizes: np.ndarray,
-                     corrections: np.ndarray, pixel_nm: float, record, progress
+                     corrections: np.ndarray, pixel_nm: float, record, progress,
+                     pool: ProcessPoolExecutor | None = None
                      ) -> tuple[Settings, np.ndarray, DesignPlacement, UnitFits] | None:
     """Pattern contours (D207): each image's design placed on its stitched contours. Every image's .oas clip read as
-    edge points (contour_design.design_edges; the layer found as contact runs find it, detect_layer); which way the
+    edge points (read_clips, D226: each opened once, by the worker processes of pool where they take long; the layer
+    the one with shapes over all clips, as contact runs find it, only_layer); which way the
     clips draw told on the image with the most edge points (clip_tone), every clip then taken to draw that way; the
     clips stitched by their outlines (stitched_clips) and their outlines joined across the clips
     (contour_units.joined_outlines, within group_radius_nm, D215); every image's offset SEM − design where the two
@@ -825,20 +829,19 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     if not any(r.oas_path is not None and Path(r.oas_path).is_file() for r in records):
         record("!! Not compared with the design: no image has an .oas clip")
         return None
-    started, machine, memory_before = time.perf_counter(), MachineLoad(), memory_gb()
+    machine, memory_before, timing = MachineLoad(), memory_gb(), StepLog()
+    with timed(timing, "read the clips"):
+        clips, reading = read_clips(records, sizes, pixel_nm, progress, pool)
     try:
-        layer = detect_layer(records)
+        layer = only_layer(reading.layers)
     except ValueError as error:
         record(f"!! Not compared with the design: {error}")
         return None
-    finding = time.perf_counter() - started
-    s, timing = replace(s, layer=layer[0], datatype=layer[1]), StepLog()
-    with timed(timing, "read the clips"):
-        clips, reading = read_clips(records, layer, sizes, pixel_nm, progress)
+    s = replace(s, layer=layer[0], datatype=layer[1])
     record(f"Design clips: {sum(c is not None for c in clips)} of {n} images have one (layer {layer[0]}/{layer[1]}, "
            f"the only layer with shapes); their outlines give {sum(len(c.points.xy) for c in clips if c)} edge "
            f"points, those along the clips' frames left out")
-    for line in clip_reading_text(reading, finding, tile_ids, sizes, machine, memory_before):
+    for line in clip_reading_text(reading, tile_ids, sizes, machine, memory_before):
         record(line)
 
     def took(step, work: StepLog | None = None):  # each step's time as soon as it is done, so that a run stopped
@@ -918,70 +921,186 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     return s, design_corrections, placement, fits
 
 
-CLIP_STEPS = ("open the file", "merge the shapes", "take their corners", "make the edge points")
+CLIP_STEPS = ("open the file", "find the layer", "merge the shapes", "take their corners", "make the edge points")
+# The design clips are read on this thread alone for this long; worker processes are asked for only if the clips
+# then left would take it longer than this again, so a folder of light clips starts none.
+ALONE_S = 2.0
+# What stops the worker processes' reading of the clips, not the run: one ended, they could not be started, or one
+# had too little memory.
+WORKERS_FAIL = (BrokenProcessPool, OSError, MemoryError)
 
 
 @dataclass
 class ClipReading:
-    """Where the time of reading the design clips went (read_clips), for the log."""
+    """What reading the design clips gave besides the clips (read_clips): the layers they hold, and where the time
+    went, for the log."""
     work: StepLog              # every step's seconds (CLIP_STEPS) and the counts, over all clips
-    logs: list                 # per image its clip's StepLog; None: no clip
+    logs: list                 # per image its clip's (steps' seconds, counts); None: no clip
     seconds: np.ndarray        # (n,) per image its clip's seconds; NaN: no clip
+    layers: dict = field(default_factory=dict)  # (layer, datatype) -> the first file with shapes on it
     extent_nm: float = 0.0     # the largest width or height of one clip's drawn shapes
     file_bytes: int = 0
+    alone: int = 0             # the clips read on this thread; the others were read by the worker processes
+    workers: int = 0           # the worker processes asked for (clip_workers); 1: only one allowed, so none asked
+                               # for; 0: the clips were not worth any
+    ready_s: float = np.nan    # how long after that the first was ready; NaN: none before the last clip was read
+    stopped: str = ""          # why the workers stopped before they had read their clips, which this thread then read
 
 
-def read_clips(records: list, layer: tuple[int, int], sizes: np.ndarray, pixel_nm: float, progress
-               ) -> tuple[list, ClipReading]:
-    """Every image's .oas clip as edge points (contour_design.design_edges of io.design.drawn_shapes; None: no clip),
-    one after the other on this thread, progress(fraction of the design comparison, stage) after each; and where the
-    time went, clip by clip and step by step (ClipReading)."""
-    n, clips = len(records), []
+def _read_clip(oas_path: str, fov_nm, pixel_nm: float) -> tuple:
+    """One image's .oas clip, opened once; at module level so that worker processes can run it. Returns the layers
+    that hold shapes in it; its edge points (contour_design.design_edges of io.design.drawn_shapes) if that is one
+    layer, none (an empty DesignEdges) for a clip without a shape, and None for a clip with several layers, which is
+    not read (the run cannot tell which one is the design: placed_on_design); each step's seconds and the counts (a
+    StepLog's, which itself cannot be sent from a worker); the largest width or height of its drawn shapes, nm."""
+    log = StepLog()
+    with timed(log, "open the file"):
+        layout = load_layout(oas_path)
+    with timed(log, "find the layer"):
+        layers = layers_with_shapes(layout)
+    if len(layers) > 1:
+        return layers, None, log.seconds, log.counts, 0.0
+    shapes = drawn_shapes(layout, *layers[0], log=log) if layers else []
+    with timed(log, "make the edge points"):
+        clip = design_edges(shapes, fov_nm, pixel_nm, log)
+    rings = [ring for rings in shapes for ring in rings]
+    extent = float(np.ptp(np.concatenate(rings), axis=0).max()) if rings else 0.0
+    return layers, clip, log.seconds, log.counts, extent
+
+
+def _ready() -> bool:
+    """Asked of the worker processes before they are given design clips (read_clips): an answer says that one of
+    them has started and has loaded this module."""
+    return True
+
+
+def read_clips(records: list, sizes: np.ndarray, pixel_nm: float, progress,
+               pool: ProcessPoolExecutor | None = None) -> tuple[list, ClipReading]:
+    """Every image's .oas clip as edge points (_read_clip; None: no clip), progress(fraction of the design
+    comparison, stage) after each; and the layers the clips hold and where the time went, clip by clip and step by
+    step (ClipReading).
+
+    The clips are read one after the other on this thread for ALONE_S seconds. If those left would then take it
+    longer than that again, worker processes are asked for (clip_workers of them: those of pool, which is left
+    running, else of a pool started here and ended with the reading). This thread reads on until the first of them
+    is ready; they read the rest, several clips at a time (D226). If they cannot be started, or one of them ends or
+    has too little memory, this thread reads the clips left (ClipReading.stopped says why). Threads would not do:
+    KLayout keeps Python's lock while it works."""
+    n = len(records)
+    clips, layers = [None] * n, [()] * n
     reading = ClipReading(StepLog(), [None] * n, np.full(n, np.nan))
-    for k, r in enumerate(records):
-        clip = None
-        if r.oas_path is not None and Path(r.oas_path).is_file():
-            one = StepLog()
-            with timed(one, "open the file"):
-                layout = load_layout(r.oas_path)
-            shapes = drawn_shapes(layout, *layer, log=one)
-            with timed(one, "make the edge points"):
-                clip = design_edges(shapes, sizes[k], pixel_nm, one)
-            rings = [ring for rings in shapes for ring in rings]
-            if rings:
-                reading.extent_nm = max(reading.extent_nm, float(np.ptp(np.concatenate(rings), axis=0).max()))
-            reading.file_bytes += Path(r.oas_path).stat().st_size
-            reading.logs[k], reading.seconds[k] = one, sum(one.seconds.values())
-            for name, seconds in one.seconds.items():
-                reading.work.add(name, seconds)
-            for name, value in one.counts.items():
-                reading.work.count(name, value)
-        clips.append(clip)
-        progress(0.2 * (k + 1) / n, f"Reading the design clip of image {k + 1} of {n}")
+    todo = deque(k for k, r in enumerate(records) if r.oas_path is not None and Path(r.oas_path).is_file())
+    without, started = n - len(todo), time.perf_counter()
+
+    def arguments(k: int) -> tuple:  # what _read_clip is given for image k
+        return str(records[k].oas_path), sizes[k], pixel_nm
+
+    def take(k: int, found: tuple):
+        layers[k], clips[k], seconds, counts, extent = found
+        reading.logs[k], reading.seconds[k] = (seconds, counts), sum(seconds.values())
+        reading.extent_nm = max(reading.extent_nm, extent)
+        reading.file_bytes += Path(records[k].oas_path).stat().st_size
+        for name, value in seconds.items():
+            reading.work.add(name, value)
+        for name, value in counts.items():
+            reading.work.count(name, value)
+        done = without + int(np.isfinite(reading.seconds).sum())
+        progress(0.2 * done / n, f"Reading the design clip of image {done} of {n}")
+
+    def read_here(enough):
+        """Clips read on this thread, one after the other, until none is left or enough() says so."""
+        while todo and not enough():
+            k = todo.popleft()
+            take(k, _read_clip(*arguments(k)))
+            reading.alone += 1
+
+    def worth_workers() -> bool:  # at this thread's pace so far, the clips left take it longer than ALONE_S again
+        passed = time.perf_counter() - started
+        return passed > ALONE_S and passed * len(todo) > ALONE_S * reading.alone
+
+    def workers_stopped(error: Exception):
+        """The workers cannot start or go on: this thread reads the clips left. Kept workers of which one has ended
+        fail the run instead, as in every other step: MaskReg then starts new ones (D151)."""
+        if pool is not None and isinstance(error, BrokenProcessPool):
+            raise error
+        reading.stopped = f"{type(error).__name__}: {error}"
+
+    read_here(worth_workers)
+    if todo:  # worth worker processes
+        reading.workers = clip_workers(len(todo), pool=pool)
+    helpers, ready, asked = None, [], time.perf_counter()
+    try:
+        if reading.workers > 1:
+            try:  # a new pool starts one worker with each of these
+                helpers = helper_pool(reading.workers) if pool is None else pool
+                ready = [helpers.submit(_ready) for _ in range(reading.workers)]
+            except WORKERS_FAIL as error:
+                workers_stopped(error)
+        if ready:
+            read_here(lambda: any(answer.done() for answer in ready))
+            if todo:  # one is ready and clips are left for them
+                reading.ready_s = time.perf_counter() - asked
+            left = list(todo)
+            todo.clear()
+            with closing(bounded_results(helpers, _read_clip, map(arguments, left), reading.workers)) as results:
+                for k in left:
+                    try:
+                        found = next(results)
+                    except WORKERS_FAIL as error:
+                        workers_stopped(error)
+                        todo.extend(unread for unread in left if np.isnan(reading.seconds[unread]))
+                        break
+                    take(k, found)
+    finally:
+        if pool is None and helpers is not None:  # not waited for: workers still starting end by themselves
+            helpers.shutdown(wait=False, cancel_futures=True)
+    read_here(lambda: False)  # the rest on this thread too: no second process allowed, or the workers stopped
+    for k in range(n):  # as detect_layer names them: per layer the first file, in the images' order
+        for layer in layers[k]:
+            reading.layers.setdefault(layer, Path(records[k].oas_path).name)
     return clips, reading
 
 
-def clip_reading_text(reading: ClipReading, finding_s: float, tile_ids: list[str], sizes: np.ndarray,
-                      machine: MachineLoad, memory_before) -> list[str]:
-    """Where the time of reading the design clips went (read_clips; finding_s: the seconds detect_layer took before,
-    which opens every clip too), in words, one line each: the steps' seconds over all clips; what the clips hold; the
-    slowest clip with its own steps and counts; the machine's CPU and memory meanwhile (machine: MachineLoad made when
-    the reading started; memory_before: memory_gb() then); the step that took the most."""
+def read_by(reading: ClipReading) -> str:
+    """Who read the design clips, in words (clip_reading_text): this thread, or it and the worker processes; and why
+    no worker process read any, where the clips were worth it."""
+    read = int(np.isfinite(reading.seconds).sum())
+    if reading.alone < read:
+        return (f"{reading.alone} on this thread and {read - reading.alone} by {reading.workers} worker processes, "
+                f"ready after {reading.ready_s:.1f} s (the steps' seconds add up over the processes: more than the "
+                f"time that passed)")
+    why = ""
+    if reading.stopped:
+        why = f" ({reading.workers} worker processes were asked for and stopped before they had read one)"
+    elif reading.workers == 1:
+        why = " (no worker processes: the clips left, the CPU and the free memory allowed only one)"
+    elif reading.workers > 1:
+        why = f" ({reading.workers} worker processes were asked for and not ready before the last clip was read)"
+    return f"all {read} on this thread, one after the other{why}"
+
+
+def clip_reading_text(reading: ClipReading, tile_ids: list[str], sizes: np.ndarray, machine: MachineLoad,
+                      memory_before) -> list[str]:
+    """Where the time of reading the design clips went (read_clips), in words, one line each: who read the clips and
+    the steps' seconds over all clips; what the clips hold; the slowest clip with its own steps and counts; the
+    machine's CPU and memory meanwhile (machine: MachineLoad made when the reading started; memory_before:
+    memory_gb() then); the step that took the most."""
     if not np.isfinite(reading.seconds).any():
         return []
-    steps = {"find the layer (every clip opened once)": finding_s,
-             **{step: reading.work.seconds.get(step, 0.0) for step in CLIP_STEPS}}
+    steps = {step: reading.work.seconds.get(step, 0.0) for step in CLIP_STEPS}
     counts = {name: reading.work.counts.get(name, 0)
               for name in ("shapes drawn", "shapes merged", "outlines", "corners", "edge points along the outlines",
                            "edge points kept")}
     k = int(np.nanargmax(reading.seconds))
-    slowest = reading.logs[k]
+    slowest_s, slowest_counts = reading.logs[k]
     before = ("unknown" if memory_before is None else
               f"RAM in use {memory_before[0]:.0f} of {memory_before[1]:.0f} GB, committed {memory_before[2]:.0f} of "
               f"{memory_before[3]:.0f} GB")
     longest = max(steps, key=steps.get)
-    return [
-        "Design clips read, one after the other on one thread: "
+    stopped = [f"!! The worker processes stopped reading the design clips ({reading.stopped}): this thread read "
+               f"the clips left"] if reading.stopped else []
+    return stopped + [
+        f"Design clips read, {read_by(reading)}: "
         + ", ".join(f"{step} {seconds:.1f} s" for step, seconds in steps.items()),
         f"Design clips hold: {reading.file_bytes / 2 ** 20:.1f} MiB of files; {counts['shapes drawn']} shapes drawn, "
         f"{counts['shapes merged']} after merging, {counts['outlines']} outlines with {counts['corners']} corners; "
@@ -990,8 +1109,8 @@ def clip_reading_text(reading: ClipReading, finding_s: float, tile_ids: list[str
         f"{sizes.max() / 1000:.2f} µm)",
         f"Design clips: median {np.nanmedian(reading.seconds):.2f} s per clip; slowest {tile_ids[k]} "
         f"{reading.seconds[k]:.1f} s ("
-        + ", ".join(f"{step} {seconds:.1f} s" for step, seconds in slowest.seconds.items()) + "; "
-        + ", ".join(f"{name} {value}" for name, value in slowest.counts.items()) + ")",
+        + ", ".join(f"{step} {seconds:.1f} s" for step, seconds in slowest_s.items()) + "; "
+        + ", ".join(f"{name} {value}" for name, value in slowest_counts.items()) + ")",
         f"Design clips: the machine while they were read: {machine.text() or 'unknown'} (at the start: {before})",
         f"Design clips read, slowest step: {longest} ({steps[longest]:.1f} s of {sum(steps.values()):.1f} s)"]
 

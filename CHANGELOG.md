@@ -203,6 +203,12 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   once and only inside the image's field; before, they were made along everything the clip draws, and those outside
   the field dropped. The numbers are the same. The log's *Design clips hold* line says how many edge points lie along
   the outlines and how many of them inside the fields (D225).
+- Pattern contours: **the design clips are read several at a time.** Each clip is opened once (before, twice: once
+  for its layer). Where the clips take longer than a few seconds, worker processes like those that extract the images
+  read them, as many at a time as the PC's cores and free memory allow; a folder of light clips is read as before.
+  If the worker processes cannot start or one fails, the run reads the clips left itself. The numbers are the same.
+  The log's first *Design clips read* line says how many clips the worker processes read and how long they took to
+  be ready, or why none read any (D226).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

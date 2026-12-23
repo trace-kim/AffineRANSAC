@@ -505,6 +505,12 @@ def detect_layer(records: list) -> tuple[int, int]:
         if r.oas_path is not None and Path(r.oas_path).is_file():
             for layer in layers_with_shapes(load_layout(r.oas_path)):
                 found.setdefault(layer, Path(r.oas_path).name)
+    return only_layer(found)
+
+
+def only_layer(found: dict) -> tuple[int, int]:
+    """The one (layer, datatype) of found: per layer that holds shapes in the .oas files, the first file that holds
+    it. ValueError as detect_layer's."""
     if not found:
         raise ValueError("No .oas file holds any shape: no contact layer to use")
     if len(found) > 1:

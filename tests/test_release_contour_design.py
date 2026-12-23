@@ -5,29 +5,39 @@ amount from its design: what the run does, nothing about the real images."""
 import json
 import os
 import re
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt starts
 
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import klayout.db as kdb
 import numpy as np
 import pyqtgraph as pg
 import pytest
 from pyqtgraph.Qt import QtWidgets
 
-from affine_ransac.analysis import ALL_AT_ONCE, ONE_BY_ONE, Settings, saved_settings
+from affine_ransac.analysis import (ALL_AT_ONCE, ONE_BY_ONE, Settings, detect_layer, helper_pool, only_layer,
+                                    saved_settings)
+from affine_ransac.contour_design import design_edges
 from affine_ransac.contour_islands import AllAtOnce
 from affine_ransac.contour_stitching import ContourChoice
 from affine_ransac.io.design import drawn_shapes, load_layout
-from affine_ransac.release.analysis import (AnalysisFailed, all_at_once_text, analyse_folder, read_contours,
+from affine_ransac.machine import MachineLoad
+from affine_ransac.release import analysis as release_analysis
+from affine_ransac.release.analysis import (AnalysisFailed, ClipReading, _ready, all_at_once_text, analyse_folder,
+                                            clip_reading_text, placed_on_design, read_by, read_clips, read_contours,
                                             stitched_clips, tied_text)
 from affine_ransac.release.cache import load_cache, save_cache
 from affine_ransac.release.views import PLACED_DESIGN, StitchingView
 from affine_ransac.step_log import StepLog
+from test_contour_design import same_bits
 from test_contour_stitching import holes, wide_mosaic
-from test_release_design_side import CENTRES, FOV, RUN, write_clip, write_image
+from test_release_design_side import CENTRES, FOV, PIXEL, RUN, write_clip, write_image
 
 SHIFT = np.array([2.5, -1.5])  # the pattern on the mask, from its design (nm)
 # one contour per edge: the insides of the bands (D200), from the images alone
@@ -225,9 +235,9 @@ def test_the_patterns_measured_are_calibrated_and_the_run_saved(tmp_path):
                  "place every image's design", "cut the outlines into units", "measure the units"):
         assert f"Design comparison time: {step}: " in text
     # where reading the clips took its time, step by step, what they hold, the slowest clip and step
-    assert re.search(r"Design clips read, one after the other on one thread: find the layer \(every clip opened "
-                     r"once\) [\d.]+ s, open the file [\d.]+ s, merge the shapes [\d.]+ s, take their corners "
-                     r"[\d.]+ s, make the edge points [\d.]+ s", text)
+    assert re.search(r"Design clips read, all 4 on this thread, one after the other: open the file [\d.]+ s, find "
+                     r"the layer [\d.]+ s, merge the shapes [\d.]+ s, take their corners [\d.]+ s, make the edge "
+                     r"points [\d.]+ s", text)
     kept = re.search(r"their outlines give (\d+) edge points", text)[1]
     assert re.search(rf"Design clips hold: [\d.]+ MiB of files; \d+ shapes drawn, \d+ after merging, \d+ outlines with "
                      rf"\d+ corners; \d+ edge points along them, {kept} of them inside the fields", text)
@@ -300,6 +310,178 @@ def test_an_image_without_a_clip_is_named_and_a_folder_without_clips_stops_after
     assert stopped.stitched_only and "!! Not compared with the design: no image has an .oas clip" in text
     assert "The images are stitched by their contours (Stitching tab)" in str(stopped)
     assert stopped.result.oas_paths == [] and len(stopped.result.design_offsets) == 0
+
+
+def test_design_clips_read_by_worker_processes_are_those_read_on_this_thread_to_the_last_bit(tmp_path, monkeypatch):
+    """D226: each clip is opened once. Light clips are all read on this thread; where they take it long, worker
+    processes read the rest."""
+    for k, centre in enumerate(CENTRES):
+        write_clip(tmp_path / f"SA{k:06d}.oas", centre)
+    records = [SimpleNamespace(oas_path=tmp_path / f"SA{k % 4:06d}.oas") for k in range(12)]
+    records.insert(5, SimpleNamespace(oas_path=None))  # an image without a clip
+    sizes, ids, said = np.full((13, 2), FOV), [f"T{k}" for k in range(13)], []
+
+    def with_clip(clips: list) -> list:
+        assert clips[5] is None
+        return clips[:5] + clips[6:]
+
+    here, alone = read_clips(records, sizes, PIXEL, lambda fraction, stage: said.append((fraction, stage)))
+    assert (alone.alone, alone.workers) == (12, 0) and alone.layers == {(1, 0): "SA000000.oas"}
+    assert [stage for _, stage in said] == [f"Reading the design clip of image {k} of 13" for k in range(2, 14)]
+    assert said[-1][0] == pytest.approx(0.2) and (np.diff([fraction for fraction, _ in said]) > 0).all()
+    # a clip as it was read before: opened, the shapes of the layer found before, their edge points
+    before = design_edges(drawn_shapes(load_layout(records[0].oas_path), 1, 0), sizes[0], PIXEL)
+    assert same_bits(here[0], before) and len(before.points.xy) > 1000
+    first = clip_reading_text(alone, ids, sizes, MachineLoad(), None)[0]
+    assert first.startswith("Design clips read, all 12 on this thread, one after the other: open the file ")
+
+    monkeypatch.setattr(release_analysis, "ALONE_S", 0.0)  # as if the clips took long
+    monkeypatch.setattr(release_analysis, "clip_workers", lambda clips, pool=None: 1)  # as if short of memory
+    _, short = read_clips(records, sizes, PIXEL, lambda fraction, stage: None)
+    assert (short.alone, short.workers) == (12, 1)
+    assert "(no worker processes: the clips left, the CPU and the free memory allowed only one): " in (
+        clip_reading_text(short, ids, sizes, MachineLoad(), None)[0])
+
+    monkeypatch.setattr(release_analysis, "clip_workers", lambda clips, pool=None: 2)
+    waited = []
+
+    def wait_once(fraction, stage):  # after this thread's first clip: time for a running worker to answer
+        if not waited:
+            waited.append(time.sleep(0.5))
+
+    with helper_pool(2) as pool:
+        assert pool.submit(_ready).result()  # a worker is running
+        there, shared = read_clips(records, sizes, PIXEL, wait_once, pool)
+        assert pool.submit(_ready).result()  # the pool given is left running
+        assert shared.alone < 12 and shared.workers == 2 and np.isfinite(shared.ready_s)
+        assert shared.layers == alone.layers
+        assert all(same_bits(a, b) for a, b in zip(with_clip(here), with_clip(there)))
+        first = clip_reading_text(shared, ids, sizes, MachineLoad(), None)[0]
+        assert re.match(rf"Design clips read, {shared.alone} on this thread and {12 - shared.alone} by 2 worker "
+                        rf"processes, ready after [\d.]+ s \(.+\): open the file [\d.]+ s, find the layer ", first)
+
+        # without a pool given, one is started for the clips (here: this one) and ended with them
+        monkeypatch.setattr(release_analysis, "helper_pool", lambda workers: pool)
+        waited.clear()
+        again, own = read_clips(records, sizes, PIXEL, wait_once)
+        assert own.alone < 12 and all(same_bits(a, b) for a, b in zip(with_clip(here), with_clip(again)))
+        with pytest.raises(RuntimeError):
+            pool.submit(_ready)
+
+
+def test_clips_the_worker_processes_did_not_read_are_read_on_this_thread(tmp_path, monkeypatch):
+    """A worker that ends, or has too little memory, stops the workers' reading, not the run."""
+    for k, centre in enumerate(CENTRES):
+        write_clip(tmp_path / f"SA{k:06d}.oas", centre)
+    records = [SimpleNamespace(oas_path=tmp_path / f"SA{k % 4:06d}.oas") for k in range(8)]
+    sizes, ids = np.full((8, 2), FOV), [f"T{k}" for k in range(8)]
+    here, _ = read_clips(records, sizes, PIXEL, lambda fraction, stage: None)
+
+    def nothing(fraction, stage):
+        pass
+
+    def workers(error, good: int, ended: list | None = None) -> SimpleNamespace:
+        """Worker processes that read `good` clips and fail with `error` from then on."""
+        sent = []
+
+        def submit(function, *arguments):
+            future = Future()
+            sent.extend([arguments] if function is not _ready else [])
+            if len(sent) <= good:
+                future.set_result(function(*arguments))
+            else:
+                future.set_exception(error)
+            return future
+
+        return SimpleNamespace(submit=submit, shutdown=lambda **how: ended.append(how))
+
+    def same_clips(clips) -> bool:
+        return all(same_bits(a, b) for a, b in zip(here, clips))
+
+    monkeypatch.setattr(release_analysis, "ALONE_S", 0.0)  # as if the clips took long
+    monkeypatch.setattr(release_analysis, "clip_workers", lambda clips, pool=None: 2)
+    # the run's own workers: one ends after two clips
+    ended = []
+    monkeypatch.setattr(release_analysis, "helper_pool", lambda count: workers(BrokenProcessPool("gone"), 2, ended))
+    there, reading = read_clips(records, sizes, PIXEL, nothing)
+    assert same_clips(there) and reading.alone == 6 and reading.stopped == "BrokenProcessPool: gone"
+    assert ended == [{"wait": False, "cancel_futures": True}]
+    lines = clip_reading_text(reading, ids, sizes, MachineLoad(), None)
+    assert lines[0] == ("!! The worker processes stopped reading the design clips (BrokenProcessPool: gone): this "
+                        "thread read the clips left")
+    assert lines[1].startswith("Design clips read, 6 on this thread and 2 by 2 worker processes, ready after ")
+
+    # they cannot be started at all (too little memory for a process)
+    def no_room(count):
+        raise OSError("the paging file is too small")
+
+    monkeypatch.setattr(release_analysis, "helper_pool", no_room)
+    there, reading = read_clips(records, sizes, PIXEL, nothing)
+    assert same_clips(there) and reading.alone == 8 and reading.stopped == "OSError: the paging file is too small"
+    assert "all 8 on this thread, one after the other (2 worker processes were asked for and stopped before they " \
+           "had read one): " in clip_reading_text(reading, ids, sizes, MachineLoad(), None)[1]
+
+    # workers MaskReg keeps (D151): too little memory in one is no reason to stop the run; one that ended is, as in
+    # every other step, so that MaskReg starts new ones
+    there, reading = read_clips(records, sizes, PIXEL, nothing, workers(MemoryError(), 3))
+    assert same_clips(there) and reading.alone == 5 and reading.stopped == "MemoryError: "
+    with pytest.raises(BrokenProcessPool):
+        read_clips(records, sizes, PIXEL, nothing, workers(BrokenProcessPool("gone"), 3))
+    def broken(function, *arguments):
+        raise BrokenProcessPool("gone")
+
+    with pytest.raises(BrokenProcessPool):  # found broken when asked
+        read_clips(records, sizes, PIXEL, nothing, SimpleNamespace(submit=broken))
+
+
+def test_the_log_says_who_read_the_design_clips():
+    def reading(alone, workers, ready_s=np.nan):
+        return ClipReading(StepLog(), [None] * 5, np.ones(5), alone=alone, workers=workers, ready_s=ready_s)
+
+    assert read_by(reading(5, 0)) == "all 5 on this thread, one after the other"
+    assert read_by(reading(5, 4)) == ("all 5 on this thread, one after the other (4 worker processes were asked for "
+                                      "and not ready before the last clip was read)")
+    assert read_by(reading(2, 4, 1.3)).startswith("2 on this thread and 3 by 4 worker processes, ready after 1.3 s (")
+
+
+def write_boxes(path: Path, layers) -> None:
+    """A clip with one box on each (layer, datatype) of layers; without any: a blank clip."""
+    layout = kdb.Layout()
+    layout.dbu = 0.0001
+    top = layout.create_cell("TOP")
+    for layer, datatype in layers:
+        top.shapes(layout.layer(layer, datatype)).insert(kdb.Box(-500, -500, 500, 500))
+    layout.write(str(path))
+
+
+def test_the_layer_of_the_design_is_told_from_the_clips_as_they_are_read(tmp_path):
+    """D226: the layer is no longer looked for in a pass of its own over the clips; what a run says of it is the
+    same."""
+    write_clip(tmp_path / "holes.oas", CENTRES[0])
+    write_boxes(tmp_path / "blank.oas", [])
+    write_boxes(tmp_path / "two.oas", [(1, 0), (8, 1)])
+    write_boxes(tmp_path / "other.oas", [(8, 1)])
+    sizes = np.full((3, 2), FOV)
+
+    def records(*names):
+        return [SimpleNamespace(oas_path=tmp_path / name, tile_id=name) for name in names]
+
+    def nothing(fraction, stage):
+        pass
+
+    clips, reading = read_clips(records("blank.oas", "holes.oas", "holes.oas"), sizes, PIXEL, nothing)
+    assert only_layer(reading.layers) == (1, 0)
+    assert len(clips[0].points.xy) == 0 and len(clips[1].points.xy) > 1000  # a blank clip is read: no edge in it
+
+    clips, _ = read_clips(records("holes.oas", "two.oas", "blank.oas"), sizes, PIXEL, nothing)
+    assert clips[1] is None and clips[0] is not None  # a clip with two layers is not read
+    for names in (("holes.oas", "two.oas", "blank.oas"), ("other.oas", "holes.oas", "blank.oas"), ("blank.oas",) * 3):
+        with pytest.raises(ValueError) as before:
+            detect_layer(records(*names))  # as the layer was found until D226, and still is for contacts
+        lines = []
+        on_design = placed_on_design(records(*names), ON_DESIGN, None, None, sizes, None, PIXEL, lines.append, nothing)
+        assert on_design is None and lines == [f"!! Not compared with the design: {before.value}"]
+    assert "No .oas file holds any shape" in lines[0]
 
 
 def test_a_pattern_the_image_does_not_have_is_named_and_corners_can_be_left_out(tmp_path):

@@ -1414,9 +1414,10 @@ image's contours as two images are by the stitching by contours: by the distance
 same way only, with two differences: the **gate is `design_tolerance_nm`**, not `GATE_PX` pixels (a contour lies on one
 side of the white band, and the mask has its own size error, so every edge of a pattern can lie some nm off its design
 edge), and **a clip may draw the area around the patterns**, its edges then facing the other way. Step 1, built:
-1. **The clips as edge points** (`design_edges`): each image's clip (`io.design.drawn_shapes`, the layer found as for
-   contacts, `detect_layer`; none, or several layers: not compared, logged with `!!`, the run stops after the
-   stitching as before) sampled along every side at most a pixel apart (the run's pixel size), each point inside its
+1. **The clips as edge points** (`design_edges`): each image's clip (`io.design.drawn_shapes`; the layer is the one
+   that holds shapes over all clips, as for contacts, `only_layer`; none, or several layers: not compared, logged
+   with `!!`, the run stops after the stitching as before) sampled along every side at most a pixel apart (the run's
+   pixel size), each point inside its
    side, facing out of its drawn shape (into a hole on a hole's outline); the points closer than `FRAME_PX` (3) pixels
    to the field's border, or outside it, left out: a shape cut by the clip's frame ends there, no edge on the mask.
    The points of all the outlines of a clip are made together, and only where they can lie inside the field (D225):
@@ -1429,6 +1430,22 @@ edge), and **a clip may draw the area around the patterns**, its edges then faci
    every point of every side, to the last bit (`tests/test_contour_design.py`: 250 random clips of outlines at any
    angle, across the frame, far outside, with corners given twice, without area, with holes, with a side a hair off
    the frame's limit).
+   **Reading the clips** (`release/analysis.read_clips`, D226). Each clip is opened once (`_read_clip`): the layers
+   that hold shapes in it and, where that is one layer, its shapes merged and their edge points. A clip without a
+   shape gives no edge point; one with several layers is not read. The layers of all clips are checked when all are
+   read (`only_layer`, in the words of `detect_layer`). The clips are read one after the other on the run's thread
+   for `ALONE_S` (2 s). If those left would then take it longer than that again, worker processes read them:
+   `contour_memory.clip_workers` of them (what the tile work's `worker_count` and a borrowed pool allow, one per GiB
+   of 60 % of the free RAM and commit, no more than the clips; fewer than two: none), those of the pool MaskReg keeps
+   where it keeps one (D151), which is left running, else of a pool started for the clips and ended with them,
+   without waiting for workers that are still starting. The run's thread reads on until the first worker has
+   answered (`_ready`: it has started and loaded the module); the workers then read the rest, one clip each at a
+   time (`bounded_results`), and the thread takes their clips in the images' order. If the workers cannot be
+   started, or one of them ends or has too little memory before they have read their clips (`WORKERS_FAIL`), the
+   thread reads the clips left, and the log says so with `!!`. Only kept workers of which one has ended
+   (`BrokenProcessPool`) fail the run, as in every other step, so that MaskReg starts new ones (D151). Threads would
+   not do: KLayout keeps Python's lock while it works. The clips are the same to the last bit whoever reads them
+   (`tests/test_release_contour_design.py`).
    Every closed outline (a drawn shape's, or one of its holes': a clip that draws the area around contacts has one
    shape whose holes are the contacts) on its own: its area centroid, whether the frame cuts it (`whole`: no point
    left out), and per point the distance along its side to the nearer end that is a corner (`to_corner`: the outline
@@ -1635,8 +1652,10 @@ work in brackets: the clips' stitching as the images', the image-on-its-own-clip
 grid cells and candidate offsets compared, the placement its lining up; the stitching's work, the images' too,
 counts its `grid_cells`), the status bar counts the images while the design is placed and the patterns measured, and
 the run's last line gives each stage's time (contour extraction, stitching, design comparison, calibration) and names
-the slowest. Reading the clips (D224), after *Design clips: …*: the seconds of finding the layer, opening the files,
-merging the shapes, taking their corners and making the edge points; what the clips hold (the edge points along
+the slowest. Reading the clips (D224, D226), after *Design clips: …*: how many clips the run's thread read and how
+many the worker processes, and how long after they were asked for the first of these was ready; the seconds of
+opening the files, finding the layer, merging the shapes, taking their corners and making the edge points (added up
+over the processes: more than the time that passed); what the clips hold (the edge points along
 their outlines and how many of them lie inside the fields: a clip that draws far beyond its field shows there, and in
 how far one clip's shapes reach); the median and the slowest clip with its own steps and counts (the edge points made
 among them, D225: those inside the field and a few around it); the machine's CPU and memory meanwhile; the step that
