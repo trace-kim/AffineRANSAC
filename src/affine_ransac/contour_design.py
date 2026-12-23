@@ -76,12 +76,14 @@ def corner_distances(side: np.ndarray, length: np.ndarray, which: np.ndarray, al
     return np.minimum(to_start, to_end)
 
 
-def design_edges(shapes: list[list[np.ndarray]], fov_nm, pixel_nm: float) -> DesignEdges:
+def design_edges(shapes: list[list[np.ndarray]], fov_nm, pixel_nm: float, log: StepLog | None = None
+                 ) -> DesignEdges:
     """A clip's drawn shapes (io.design.drawn_shapes: per shape its outline, then the outline of each hole; tile-local
     nm) as edge points at most a pixel apart along each side, each facing out of its shape. A point sits inside its side,
     never on a corner, so the way it faces is that of its side. The points closer than FRAME_PX pixels to the field's
     border, or outside the field, are left out: a shape cut by the clip's frame ends there, which is no edge on the mask
-    (as an image's contours leave out its outermost pixels)."""
+    (as an image's contours leave out its outermost pixels). log optionally counts the outlines, their corners and the
+    edge points made along them and kept."""
     xy, normals, owner, corners = [], [], [], []
     for rings in shapes:
         for r, ring in enumerate(rings):
@@ -107,6 +109,11 @@ def design_edges(shapes: list[list[np.ndarray]], fov_nm, pixel_nm: float) -> Des
     xy, normals, owner, corners = (np.concatenate(part) for part in (xy, normals, owner, corners))
     keep = np.zeros(len(xy), bool)
     keep[points_in_box(xy, tile_box((0.0, 0.0), fov_nm), -FRAME_PX * pixel_nm)] = True
+    if log is not None:
+        log.count("outlines", sum(len(rings) for rings in shapes))
+        log.count("corners", sum(len(ring) for rings in shapes for ring in rings))
+        log.count("edge points made", len(xy))
+        log.count("edge points kept", int(keep.sum()))
     stretch, end = stretches(owner, keep)
     return DesignEdges(EdgePoints(xy[keep], normals[keep], pixel_nm), corners[keep], stretch[keep], end[keep])
 

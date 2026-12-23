@@ -22,7 +22,7 @@ from affine_ransac.contour_islands import AllAtOnce
 from affine_ransac.contour_stitching import ContourChoice
 from affine_ransac.io.design import drawn_shapes, load_layout
 from affine_ransac.release.analysis import (AnalysisFailed, all_at_once_text, analyse_folder, read_contours,
-                                            stitched_clips)
+                                            stitched_clips, tied_text)
 from affine_ransac.release.cache import load_cache, save_cache
 from affine_ransac.release.views import PLACED_DESIGN, StitchingView
 from affine_ransac.step_log import StepLog
@@ -129,6 +129,21 @@ def test_the_log_names_what_placing_all_at_once_is_not_sure_of():
     assert "1 overlap(s) whose edges do not lie on each other" in warnings[1] and warnings[1].endswith("['A / C']")
 
 
+def test_the_log_says_how_clearly_the_stage_position_chose_between_tied_positions():
+    """One image after the other: after the !! line on the tied images, how far the position taken and the next one
+    lie from the stage position, and how far every image moved."""
+    choices = [ContourChoice(0, np.array([3.0, 4.0]), 900, 0.5, 2, 2, 45.0),
+               ContourChoice(1, np.array([1.0, 0.0]), 900, 0.5, 1, 2),
+               ContourChoice(2, np.array([0.0, 20.0]), 900, 0.5, 3, 2, 30.0)]
+    warning, detail = tied_text(choices, ["A", "B", "C"])
+    assert warning.startswith("!! 2 image(s) where positions apart fit equally well") and warning.endswith("['A', 'C']")
+    assert "taken lies a median 12.5 nm from the stage position (largest 20.0)" in detail
+    assert "the next one that fits as well a median 37.5 nm (nearest 30.0)" in detail
+    assert "the closest call C, 20.0 against 30.0 nm" in detail and detail.endswith("moved a median 5.0 nm from its "
+                                                                                    "stage position")
+    assert tied_text(choices[1:2], ["A", "B", "C"]) == []
+
+
 @pytest.mark.parametrize("way", [ALL_AT_ONCE, ONE_BY_ONE])
 def test_the_design_clips_are_stitched_the_chosen_way_and_only_those_in_doubt_are_named(way):
     """D220: outlines without noise, each file some nm off and one image without a clip. Equal holes 40 nm apart, the
@@ -209,6 +224,16 @@ def test_the_patterns_measured_are_calibrated_and_the_run_saved(tmp_path):
     for step in ("read the clips", "stitch the clips", "join the outlines across the clips",
                  "place every image's design", "cut the outlines into units", "measure the units"):
         assert f"Design comparison time: {step}: " in text
+    # where reading the clips took its time, step by step, what they hold, the slowest clip and step
+    assert re.search(r"Design clips read, one after the other on one thread: find the layer \(every clip opened "
+                     r"once\) [\d.]+ s, open the file [\d.]+ s, merge the shapes [\d.]+ s, take their corners "
+                     r"[\d.]+ s, make the edge points [\d.]+ s", text)
+    kept = re.search(r"their outlines give (\d+) edge points", text)[1]
+    assert re.search(rf"Design clips hold: [\d.]+ MiB of files; \d+ shapes drawn, \d+ after merging, \d+ outlines with "
+                     rf"\d+ corners; \d+ edge points made along them, {kept} kept inside the fields", text)
+    assert re.search(r"Design clips: median [\d.]+ s per clip; slowest T\d [\d.]+ s \(open the file", text)
+    assert "Design clips: the machine while they were read: " in text
+    assert re.search(r"Design clips read, slowest step: .+ \([\d.]+ s of [\d.]+ s\)", text)
     stages = re.search(r"Pattern contours run time: contour extraction [\d.]+ s, stitching [\d.]+ s, design "
                        r"comparison [\d.]+ s, calibration [\d.]+ s; slowest: (.+)", text)
     assert stages and stages[1] in ("contour extraction", "stitching", "design comparison", "calibration")

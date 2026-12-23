@@ -195,6 +195,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   once, not one after the other, many times faster; the log says so. The patterns' errors differ a little from those of
   a run without a GPU: nearly all in the last digits only; on synthetic images 4 of 38,851 patterns by more than
   0.01 nm, the largest by 0.34 nm (D223). **Analysis 19**.
+- Pattern contours: the log says where reading the design clips takes its time (finding the layer, opening, merging,
+  corners, edge points; what the clips hold, the slowest clip, the machine's memory meanwhile), and, one image after
+  the other, how clearly the stage position chose for the images where repeats fit equally well. Results unchanged
+  (D224).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

@@ -315,6 +315,21 @@ def separate_groups(fitting: np.ndarray) -> int:
     return int(ndimage.label(joined, structure=np.ones((3, 3)))[1])
 
 
+def second_nearest(fitting: np.ndarray, bin_nm: float) -> float:
+    """How far from the stage position (the grid's middle) the nearest fitting shift of another group than the nearest
+    one lies, nm (the groups of separate_groups); NaN with one group. For the log only."""
+    reach = int(np.ceil(GATE_PX))
+    joined = ndimage.binary_dilation(fitting, structure=np.ones((2 * reach + 1, 2 * reach + 1), bool))
+    label, groups = ndimage.label(joined, structure=np.ones((3, 3)))
+    if groups < 2:
+        return np.nan
+    rows, columns = np.nonzero(fitting)
+    middle = (fitting.shape[0] - 1) // 2
+    nearest = np.full(groups, np.inf)
+    np.minimum.at(nearest, label[rows, columns] - 1, np.hypot(columns - middle, rows - middle) * bin_nm)
+    return float(np.sort(nearest)[1])
+
+
 def thinned(points: "EdgePoints", bin_nm: float, most: int = 600) -> "EdgePoints":
     """Edge points far enough apart along their contours not to share noise (SHARED_NOISE_PX pixels), at most
     `most` of them, evenly."""
@@ -456,6 +471,8 @@ class ContourChoice:
     positions: int          # separate groups of shifts that fit as well as the best (separate_groups); > 1: the edges cannot tell
                             # them apart (a repeating pattern), the one nearest the stage position was taken
     directions: int         # ways the edges fixed its position: 2, or 1 (across straight edges; along from the stage)
+    next_nm: float = np.nan  # positions > 1, one image after the other: how far from the stage position the nearest
+                             # shift of the next group lies (second_nearest), for the log
 
 
 def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.ndarray, search_nm: float,
@@ -620,7 +637,8 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         # A provisional choice: refine only when its priority puts it first. Its overlap points are kept for that
         # only until the next round's choices (built); for an earlier round's choice they are rebuilt then, rather
         # than retaining large trees/arrays for every waiting tile.
-        return ContourChoice(k, nearest, 0, np.nan, groups, 0)
+        next_nm = second_nearest(exact, bin_nm) if groups > 1 else np.nan
+        return ContourChoice(k, nearest, 0, np.nan, groups, 0, next_nm)
 
     place(int(np.argmax([sum(shared[k, o] for o in neighbours[k]) for k in range(n)])), 0.0)
     while True:
@@ -650,7 +668,7 @@ def placed_by_contours(edges: list[EdgePoints], centers: np.ndarray, fovs: np.nd
         if pairs < MIN_POINTS:
             options[k] = placed, None  # retry only after another neighbour is placed, as before
             continue
-        choices.append(ContourChoice(k, shift, pairs, rms, candidate.positions, directions))
+        choices.append(ContourChoice(k, shift, pairs, rms, candidate.positions, directions, candidate.next_nm))
         place(k, shift)
         progress(len(choices) + 1, n)
 

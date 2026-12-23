@@ -134,6 +134,22 @@ it stays as built at the user's wish (2026-11-12) and is not to be extended.
 
 ## Known problems, not fixed
 
+- **After D220–D223, on the real data: other results one image after the other, and reading the clips slow** (user,
+  2026-12-23, from the remote agent's runs and a test area of their own). All at once could not run: too little
+  memory, another program holding much of it. One image after the other against a version before: other placements;
+  tied images 1 → 35; the design placed about 14 times faster, the whole run about twice; neighbours whose offsets
+  from the design step by more than `design_tolerance_nm` 54 → 118; images with whole patterns without a contour
+  1 → 20. Test area: 90 % in 3 minutes, then 8 minutes to 91 % with *Reading the design clip of image …* showing.
+  **From the code:** D221 changed the placement one after the other on purpose; repeats the pixel grid passes are now
+  judged exactly on at most 600 thinned edge points per image, a weaker test than the grid's, so more ties go to the
+  stage position (whether the new or the old choice is right is not known). The measurement gives the same numbers
+  for the same placement (D222), so its 20 images come from the placement (the stitching or the design at once).
+  Reading the clips has not changed since D216 and runs one clip at a time on one thread; a few hundred to a few
+  thousand shapes take 0.05–0.4 s a clip on this PC, so about 9 s a clip there comes from their clips or their
+  machine. **Built:** D224, log lines only. **Asked** (2026-12-23): the D224 lines of one run; the remote agent's
+  run of the same data with *CPU only* (one after the other on the design too: separates D221 from D223); whether
+  the images placed differently moved by about a repeat or by under a nanometre.
+
 - **A contour 3–7 px inside an image's border lies off, and the stitching by contours takes it** (seen 2026-12-21 on
   the synthetic four-image folder of `tests/test_release_contour_design.py` only; its cause not looked into). There
   one bar's edge lies 1.35 nm off where one image sees it near its border (every other edge two images see within

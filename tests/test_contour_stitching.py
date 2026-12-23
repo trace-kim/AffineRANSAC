@@ -102,6 +102,17 @@ def test_lines_a_pitch_apart_are_tied_and_the_nearest_position_is_taken():
     off = (moved[1 - stayed] - (errors[1 - stayed] - errors[stayed]))[0]
     assert abs(off) == pytest.approx(PITCH, abs=0.2)
     assert choices[0].positions > 1
+    # for the log: the next row that fits as well lies the rest of a pitch away on the other side
+    assert choices[0].next_nm == pytest.approx(PITCH - abs(choices[0].correction[0]), abs=PIXEL + 0.2)
+
+
+def test_second_nearest_is_the_nearest_shift_of_the_next_group():
+    fitting = np.zeros((41, 41), bool)
+    fitting[20, 22:24] = True  # 2 and 3 px right of the stage position
+    fitting[35, 20] = True     # 15 px below it
+    assert stitching.second_nearest(fitting, 2.0) == 30.0
+    fitting[35, 20] = False
+    assert np.isnan(stitching.second_nearest(fitting, 2.0))
 
 
 def test_edge_roughness_tells_the_rows_apart_and_gives_the_position_along_the_lines():

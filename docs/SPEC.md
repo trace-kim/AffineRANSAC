@@ -1216,7 +1216,9 @@ along them the image stays at its stage position, for lack of anything else (§1
 roughness** tells the shifts along the lines apart (then to the search grid, a pixel); on a **repeating pattern**
 whose repeats the edges cannot tell apart (neither the roughness nor the differences between the lines seen twice
 are above the noise), shifts apart fit equally: the nearest is taken, the smallest correction, and the image is
-logged with !! (`ContourChoice.positions` > 1, `separate_groups`: groups of fitting shifts two gates or more apart).
+logged with !! (`ContourChoice.positions` > 1, `separate_groups`: groups of fitting shifts two gates or more apart);
+a line after it says how clearly the stage position chose for them (D224): how far from it the position taken and the
+next one that fits as well lie (`ContourChoice.next_nm`, `second_nearest`), and how far every image moved.
 This is the order of question 14 in one criterion: the roughness and the residuals of the lines seen twice are both
 in the distance across the edges; tied → smallest correction, logged. Images with one group are placed first, so
 that an undecided one does not decide for its neighbours. An image sharing fewer than `MIN_POINTS` edge points with
@@ -1623,7 +1625,9 @@ work in brackets: the clips' stitching as the images', the image-on-its-own-clip
 grid cells and candidate offsets compared, the placement its lining up; the stitching's work, the images' too,
 counts its `grid_cells`), the status bar counts the images while the design is placed and the patterns measured, and
 the run's last line gives each stage's time (contour extraction, stitching, design comparison, calibration) and names
-the slowest.
+the slowest. Reading the clips (D224), after *Design clips: …*: the seconds of finding the layer, opening the files,
+merging the shapes, taking their corners and making the edge points; what the clips hold; the median and the slowest
+clip with its own steps and counts; the machine's CPU and memory meanwhile; the step that took most.
 
 **The RANSAC affine with values measured one way (D218), built** (S7). Synthetic
 (`tests/test_release_contour_design.py`): on the four-image folder the affine leaves the patterns measured both ways

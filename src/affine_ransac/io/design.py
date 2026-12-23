@@ -6,6 +6,7 @@ exactly as stored in the file (no shift). Our per-tile .oas files are centred on
 The cell hierarchy is flattened, so every returned polygon is at its final position.
 """
 
+import time
 from pathlib import Path
 
 import klayout.db as kdb
@@ -220,18 +221,31 @@ def contact_outlines(
     return [_polygon_vertices(p) * nm_per_dbu for p in polygons]
 
 
-def drawn_shapes(layout: kdb.Layout, layer: int, datatype: int) -> list[list[np.ndarray]]:
+def drawn_shapes(layout: kdb.Layout, layer: int, datatype: int, log=None) -> list[list[np.ndarray]]:
     """Every drawn shape on (layer, datatype), the shapes that touch or overlap merged into one, as its rings in nm:
     its outline first, then the outline of each hole in it. For filling the drawn area: cv2.fillPoly given a shape's
-    rings together leaves its holes empty. A clip without the layer (a blank clip) has none."""
+    rings together leaves its holes empty. A clip without the layer (a blank clip) has none.
+    log (step_log.StepLog) optionally records the time of the merge and of taking the corners, and how many shapes
+    were drawn (flat, before the merge)."""
     if layout.find_layer(layer, datatype) is None:
         return []
     nm_per_dbu = layout.dbu * 1000.0
+    start = time.perf_counter()
+    region = kdb.Region(_shape_iterator(layout, layer, datatype, None))
+    if log is not None:
+        log.count("shapes drawn", region.count())
+    merged = list(region.merged().each())
+    middle = time.perf_counter()
+    if log is not None:
+        log.count("shapes merged", len(merged))
     shapes = []
-    for polygon in _merged_polygons(layout, layer, datatype, None):
+    for polygon in merged:
         holes = [np.array([(p.x, p.y) for p in polygon.each_point_hole(i)], dtype=np.float64)
                  for i in range(polygon.holes())]
         shapes.append([ring * nm_per_dbu for ring in [_polygon_vertices(polygon)] + holes])
+    if log is not None:
+        log.add("merge the shapes", middle - start)
+        log.add("take their corners", time.perf_counter() - middle)
     return shapes
 
 

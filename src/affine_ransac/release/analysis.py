@@ -78,6 +78,7 @@ from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
 from affine_ransac.geometry.polygon import polygon_centroid
 from affine_ransac.intrafield import IntrafieldMap, correct_points
 from affine_ransac.io.design import contact_outlines, drawn_shapes, list_layers, load_layout
+from affine_ransac.machine import MachineLoad, memory_gb
 from affine_ransac.io.contour_csv import read_contour_folder
 from affine_ransac.io.sem_image import load_sem_image
 from affine_ransac.pipeline import (StitchResult, TileResult, design_outlines, design_shapes_px, find_contours,
@@ -824,22 +825,21 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
     if not any(r.oas_path is not None and Path(r.oas_path).is_file() for r in records):
         record("!! Not compared with the design: no image has an .oas clip")
         return None
+    started, machine, memory_before = time.perf_counter(), MachineLoad(), memory_gb()
     try:
         layer = detect_layer(records)
     except ValueError as error:
         record(f"!! Not compared with the design: {error}")
         return None
+    finding = time.perf_counter() - started
     s, timing = replace(s, layer=layer[0], datatype=layer[1]), StepLog()
-    clips = []
     with timed(timing, "read the clips"):
-        for k, r in enumerate(records):
-            has_clip = r.oas_path is not None and Path(r.oas_path).is_file()
-            clips.append(design_edges(drawn_shapes(load_layout(r.oas_path), *layer), sizes[k], pixel_nm)
-                         if has_clip else None)
-            progress(0.2 * (k + 1) / n, f"Reading the design clip of image {k + 1} of {n}")
+        clips, reading = read_clips(records, layer, sizes, pixel_nm, progress)
     record(f"Design clips: {sum(c is not None for c in clips)} of {n} images have one (layer {layer[0]}/{layer[1]}, "
            f"the only layer with shapes); their outlines give {sum(len(c.points.xy) for c in clips if c)} edge "
            f"points, those along the clips' frames left out")
+    for line in clip_reading_text(reading, finding, tile_ids, sizes, machine, memory_before):
+        record(line)
 
     def took(step, work: StepLog | None = None):  # each step's time as soon as it is done, so that a run stopped
         detail = ""                                   # later still says it; with work, where it went
@@ -916,6 +916,83 @@ def placed_on_design(records: list, s: Settings, edges: list[EdgePoints], center
         record(line)
     took("measure the units")
     return s, design_corrections, placement, fits
+
+
+CLIP_STEPS = ("open the file", "merge the shapes", "take their corners", "make the edge points")
+
+
+@dataclass
+class ClipReading:
+    """Where the time of reading the design clips went (read_clips), for the log."""
+    work: StepLog              # every step's seconds (CLIP_STEPS) and the counts, over all clips
+    logs: list                 # per image its clip's StepLog; None: no clip
+    seconds: np.ndarray        # (n,) per image its clip's seconds; NaN: no clip
+    extent_nm: float = 0.0     # the largest width or height of one clip's drawn shapes
+    file_bytes: int = 0
+
+
+def read_clips(records: list, layer: tuple[int, int], sizes: np.ndarray, pixel_nm: float, progress
+               ) -> tuple[list, ClipReading]:
+    """Every image's .oas clip as edge points (contour_design.design_edges of io.design.drawn_shapes; None: no clip),
+    one after the other on this thread, progress(fraction of the design comparison, stage) after each; and where the
+    time went, clip by clip and step by step (ClipReading)."""
+    n, clips = len(records), []
+    reading = ClipReading(StepLog(), [None] * n, np.full(n, np.nan))
+    for k, r in enumerate(records):
+        clip = None
+        if r.oas_path is not None and Path(r.oas_path).is_file():
+            one = StepLog()
+            with timed(one, "open the file"):
+                layout = load_layout(r.oas_path)
+            shapes = drawn_shapes(layout, *layer, log=one)
+            with timed(one, "make the edge points"):
+                clip = design_edges(shapes, sizes[k], pixel_nm, one)
+            rings = [ring for rings in shapes for ring in rings]
+            if rings:
+                reading.extent_nm = max(reading.extent_nm, float(np.ptp(np.concatenate(rings), axis=0).max()))
+            reading.file_bytes += Path(r.oas_path).stat().st_size
+            reading.logs[k], reading.seconds[k] = one, sum(one.seconds.values())
+            for name, seconds in one.seconds.items():
+                reading.work.add(name, seconds)
+            for name, value in one.counts.items():
+                reading.work.count(name, value)
+        clips.append(clip)
+        progress(0.2 * (k + 1) / n, f"Reading the design clip of image {k + 1} of {n}")
+    return clips, reading
+
+
+def clip_reading_text(reading: ClipReading, finding_s: float, tile_ids: list[str], sizes: np.ndarray,
+                      machine: MachineLoad, memory_before) -> list[str]:
+    """Where the time of reading the design clips went (read_clips; finding_s: the seconds detect_layer took before,
+    which opens every clip too), in words, one line each: the steps' seconds over all clips; what the clips hold; the
+    slowest clip with its own steps and counts; the machine's CPU and memory meanwhile (machine: MachineLoad made when
+    the reading started; memory_before: memory_gb() then); the step that took the most."""
+    if not np.isfinite(reading.seconds).any():
+        return []
+    steps = {"find the layer (every clip opened once)": finding_s,
+             **{step: reading.work.seconds.get(step, 0.0) for step in CLIP_STEPS}}
+    counts = {name: reading.work.counts.get(name, 0)
+              for name in ("shapes drawn", "shapes merged", "outlines", "corners", "edge points made", "edge points kept")}
+    k = int(np.nanargmax(reading.seconds))
+    slowest = reading.logs[k]
+    before = ("unknown" if memory_before is None else
+              f"RAM in use {memory_before[0]:.0f} of {memory_before[1]:.0f} GB, committed {memory_before[2]:.0f} of "
+              f"{memory_before[3]:.0f} GB")
+    longest = max(steps, key=steps.get)
+    return [
+        "Design clips read, one after the other on one thread: "
+        + ", ".join(f"{step} {seconds:.1f} s" for step, seconds in steps.items()),
+        f"Design clips hold: {reading.file_bytes / 2 ** 20:.1f} MiB of files; {counts['shapes drawn']} shapes drawn, "
+        f"{counts['shapes merged']} after merging, {counts['outlines']} outlines with {counts['corners']} corners; "
+        f"{counts['edge points made']} edge points made along them, {counts['edge points kept']} kept inside the "
+        f"fields; one clip's shapes reach up to {reading.extent_nm / 1000:.2f} µm across (fields up to "
+        f"{sizes.max() / 1000:.2f} µm)",
+        f"Design clips: median {np.nanmedian(reading.seconds):.2f} s per clip; slowest {tile_ids[k]} "
+        f"{reading.seconds[k]:.1f} s ("
+        + ", ".join(f"{step} {seconds:.1f} s" for step, seconds in slowest.seconds.items()) + "; "
+        + ", ".join(f"{name} {value}" for name, value in slowest.counts.items()) + ")",
+        f"Design clips: the machine while they were read: {machine.text() or 'unknown'} (at the start: {before})",
+        f"Design clips read, slowest step: {longest} ({steps[longest]:.1f} s of {sum(steps.values()):.1f} s)"]
 
 
 def named(ids: list[str], most: int = 10) -> str:
@@ -1147,10 +1224,27 @@ def contour_stitching_text(s: Settings, choices: list, corrections: np.ndarray, 
 
 
 def tied_text(choices: list, tile_ids: list[str]) -> list[str]:
-    """One image after the other: the images several positions fitted equally well, with !!."""
-    tied = [tile_ids[c.tile] for c in choices if c.positions > 1]
-    return [f"!! {len(tied)} image(s) where positions apart fit equally well (a repeating pattern): the one nearest "
-            f"the stage position was taken, which can be a whole pitch off: {named(tied, 20)}"] if tied else []
+    """One image after the other: the images several positions fitted equally well, with !!; then how clearly the
+    stage position chose for them: how far from it the position taken and the next one that fits as well lie (the
+    image where the two are nearest alike named), and how far every image placed moved from its stage position."""
+    tied = [c for c in choices if c.positions > 1]
+    if not tied:
+        return []
+    names = named([tile_ids[c.tile] for c in tied], 20)
+    lines = [f"!! {len(tied)} image(s) where positions apart fit equally well (a repeating pattern): the one nearest "
+             f"the stage position was taken, which can be a whole pitch off: {names}"]
+    taken = np.array([np.linalg.norm(c.correction) for c in tied])
+    after = np.array([c.next_nm for c in tied])
+    known = np.isfinite(after)
+    if known.any():
+        close = np.flatnonzero(known)[np.argmax(taken[known] / after[known])]
+        every = np.linalg.norm([c.correction for c in choices], axis=1)
+        lines.append(f"Those images: the position taken lies a median {np.median(taken):.1f} nm from the stage "
+                     f"position (largest {taken.max():.1f}), the next one that fits as well a median "
+                     f"{np.median(after[known]):.1f} nm (nearest {after[known].min():.1f}); the closest call "
+                     f"{tile_ids[tied[close].tile]}, {taken[close]:.1f} against {after[close]:.1f} nm. Every image "
+                     f"placed moved a median {np.median(every):.1f} nm from its stage position")
+    return lines
 
 
 def all_at_once_text(found: AllAtOnce, tile_ids: list[str], what: str = "image") -> list[str]:
