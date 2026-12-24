@@ -17,12 +17,13 @@ from pyqtgraph.Qt import QtCore, QtWidgets
 from affine_ransac.analysis import RANSAC_AFFINE
 from affine_ransac.pipeline import RejectedPair
 from affine_ransac.release import agent, app as release_app
+from affine_ransac.release.analysis import TileContours
 from affine_ransac.release.areas import Area
 from affine_ransac.release.cache import (BACKUPS, CACHE_NAME, load_cache, load_run_file, run_arrays, save_cache,
                                          write_run)
 from affine_ransac.release.pins import Pin
 from affine_ransac.release.store import STORE_NAME
-from affine_ransac.release.views import StitchingView
+from affine_ransac.release.views import CONTOURS, StitchingView
 from test_analysis import write_contour_folder
 from test_release import make_window, wait
 from test_release_store import GRID, grid_run, write_grid_folder, write_settings
@@ -200,7 +201,8 @@ def test_text_of_a_run_is_shown_as_it_is_written_never_read_as_formatting(tmp_pa
     tagged = replace(run, tile_ids=[f"{tag}{name}" for name in run.tile_ids], image_paths=images, version=tag, analysis=0,
                      areas=[everywhere], pins=[Pin(Path(images[0]).name, (0.0, 0.0), rest_of_stripe=True)],
                      slipped=[(0, 1)], log=run.log + [f"!! {tag}"], folder=str(tmp_path / tag),
-                     settings=replace(run.settings, stitch_method=tag))
+                     settings=replace(run.settings, stitch_method=tag, detection=tag, refinement=tag, denoise=tag,
+                                      equalize=tag))
     write_run(run_arrays(tagged), path)
     said = []
     monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: said.append(args[2]))
@@ -217,7 +219,11 @@ def test_text_of_a_run_is_shown_as_it_is_written_never_read_as_formatting(tmp_pa
     assert f"by the pin of {tag}" in view.details.toPlainText()
     view.select(("overlap", pair.i, pair.j))
     assert view.details.toPlainText().startswith(f"Overlap {tag}")
-    assert view.selection_legend and all(name.startswith(shown) for _, name in view.selection_legend)
+    outline = np.array([(-9, -9), (9, -9), (9, 9), (-9, -9), (np.nan, np.nan)], dtype=np.float32)
+    view.set_contours(TileContours(np.array([0]), np.array([0, 5]), outline, outline, np.zeros((1, 2)), np.zeros((1, 2))))
+    legend = [label.text for _, label in view.plot.legend.items]  # as drawn: HTML
+    assert {f"{name} ({shown})" for name in CONTOURS} <= set(legend) and not any(tag in text for text in legend)
+    assert f"{shown}{run.tile_ids[pair.i]}: measured contacts in the overlap" in legend
     assert shown in view.status.text() and shown in window.registration_view.summary.text()
     assert tag in window.status.idle.text() and shown_as_formatting(window, tag) == []
 

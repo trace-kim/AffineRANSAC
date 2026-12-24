@@ -699,7 +699,7 @@ class StitchingView(QtWidgets.QWidget):
         self.plot.legend.clear()
         for item, name in self.legend_entries + self.selection_legend:
             if item.isVisible():
-                self.plot.legend.addItem(item, name)
+                self.plot.legend.addItem(item, escaped(name))  # it shows HTML; tiles and settings are named in it
         for sample, _ in self.plot.legend.items:  # a click on an entry hides it: untick its layer to match
             sample.sigClicked.connect(self._legend_clicked)
 
@@ -822,8 +822,7 @@ class StitchingView(QtWidgets.QWidget):
                                              symbolBrush=pg.mkBrush(None), symbolPen=pg.mkPen(ring, width=width))
                              for ring, width in (("w", 4), ("k", 2))]
                 self.selection_items += marks
-                self.selection_legend.append((marks[-1], f"{escaped(r.tile_ids[k])}: {name.lower()} contacts in the "
-                                                         f"overlap"))  # the legend shows HTML
+                self.selection_legend.append((marks[-1], f"{r.tile_ids[k]}: {name.lower()} contacts in the overlap"))
         self.details.setHtml(overlap_details(r, i, j))
         self.details.show()
 
