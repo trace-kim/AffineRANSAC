@@ -10,6 +10,7 @@ import threading
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt starts
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pyqtgraph as pg
@@ -296,6 +297,23 @@ def drag(box, a_um, b_um, finish=True):
     box.mouseDragEvent(Drag(to_scene(a_um), to_scene(b_um), finish))
 
 
+def chosen_areas(areas):
+    """The Areas window, closed with OK having these areas (the list as it is then) and having read no SEM image."""
+    class Window:
+        def __init__(self, result, parent, images):
+            self.sem = SimpleNamespace(all_images=lambda: None)
+
+        def exec(self):
+            return True
+
+        def areas(self):
+            return list(areas)
+
+        def deleteLater(self):
+            pass
+    return Window
+
+
 def test_the_areas_window_draws_names_deletes_saves_and_loads_areas(tmp_path, monkeypatch):
     style.setup()
     pg.mkQApp()
@@ -354,19 +372,7 @@ def test_the_areas_are_saved_with_the_run_and_kept_by_a_restarted_analysis(tmp_p
     view = window.registration_view
     assert not view.area_button.isHidden() and view.area_button.isEnabled()
 
-    class Window:  # the Areas window, closed with OK
-        def __init__(self, result, parent):
-            pass
-
-        def exec(self):
-            return True
-
-        def areas(self):
-            return [LEFT, TOP]
-
-        def deleteLater(self):
-            pass
-    monkeypatch.setattr(release_app, "AreasDialog", Window)
+    monkeypatch.setattr(release_app, "AreasDialog", chosen_areas([LEFT, TOP]))
     window.edit_areas()
     assert window.busy and not view.area_button.isEnabled()  # saving them in the background
     wait(window)
@@ -394,20 +400,7 @@ def test_the_app_calibrates_a_ticked_area_in_the_background(tmp_path, monkeypatc
     wait(window)
     view, every = window.registration_view, len(window.result.design_nm)
     changed = [AREA_LEFT, AREA_RIGHT]
-
-    class AreasWindow:  # the Areas window, closed with OK
-        def __init__(self, result, parent):
-            pass
-
-        def exec(self):
-            return True
-
-        def areas(self):
-            return list(changed)
-
-        def deleteLater(self):
-            pass
-    monkeypatch.setattr(release_app, "AreasDialog", AreasWindow)
+    monkeypatch.setattr(release_app, "AreasDialog", chosen_areas(changed))
     window.edit_areas()
     wait(window)
 

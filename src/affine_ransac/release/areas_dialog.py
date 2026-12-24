@@ -1,7 +1,7 @@
-"""The Areas window of the Registration tab (docs/SPEC.md D190): the run's image outlines, over which the user draws
-areas (Draw area, then a drag), moves them, resizes them by a corner, renames them in the list and deletes them, and
-saves them to an areas file or loads one (which replaces the list). OK hands them to the Registration tab; Cancel
-leaves them as they were. The areas are only what the tab shows apart: nothing is computed again."""
+"""The Areas window of the Registration tab (docs/SPEC.md D190, D229): the run's SEM images and their outlines, over
+which the user draws areas (Draw area, then a drag), moves them, resizes them by a corner, renames them in the list and
+deletes them, and saves them to an areas file or loads one (which replaces the list). OK hands them to the Registration
+tab, which calibrates those ticked on their own (D228); Cancel leaves them as they were."""
 
 import numpy as np
 import pyqtgraph as pg
@@ -10,8 +10,8 @@ from pyqtgraph.Qt import QtCore, QtWidgets
 from affine_ransac.release import style
 from affine_ransac.release.analysis import ReleaseResult
 from affine_ransac.release.areas import Area, area_between, read_areas, write_areas
-from affine_ransac.release.views import mask_plot
-from affine_ransac.view_points import box_outlines, tile_rectangles
+from affine_ransac.release.image_layer import ImageLayer
+from affine_ransac.release.views import mask_plot, placed_image_item, placed_outlines, tile_placements
 
 HINT = ("Click Draw area, then drag a rectangle over the images. Click an area to select it (its name shows), drag "
         "it to move it, a corner to resize it. Double-click a name in the list to rename it.")
@@ -45,7 +45,9 @@ class DrawBox(pg.ViewBox):
 
 
 class AreasDialog(QtWidgets.QDialog):
-    def __init__(self, result: ReleaseResult, parent=None):
+    def __init__(self, result: ReleaseResult, parent=None, images: list | None = None):
+        """images: the run's SEM images where the app has them (analysis.read_display_images); None: read here, for the
+        app to take afterwards (self.sem.all_images)."""
         super().__init__(parent)
         self.setWindowTitle("Areas")
         self.resize(1400, 800)
@@ -55,8 +57,13 @@ class AreasDialog(QtWidgets.QDialog):
 
         self.box = DrawBox(self.add_drawn)
         self.plot = mask_plot(self.origin, "", 1000, self.box)
-        x, y = box_outlines(tile_rectangles((result.centers - self.origin) / 1000, result.sizes / 1000))
+        placements = tile_placements(result, self.origin)  # where the contacts' design positions lie, as the areas
+        x, y = placed_outlines(result, self.origin, placements)
         self.plot.plot(x, y, pen=pg.mkPen(style.TILES, width=1), connect="finite")
+        self.sem = ImageLayer(self.plot, result.image_paths,
+                              lambda k, image, full_shape: None if placements[k] is None else
+                              placed_image_item(result, k, image, full_shape, self.origin, placements[k]), images)
+        self.finished.connect(self.sem.stop)
         graphics = pg.GraphicsLayoutWidget()
         graphics.setBackground("w")
         graphics.addItem(self.plot)
@@ -98,8 +105,11 @@ class AreasDialog(QtWidgets.QDialog):
         body.addLayout(side, stretch=2)
         hint = QtWidgets.QLabel(HINT)
         hint.setWordWrap(True)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(hint, stretch=1)
+        top.addWidget(self.sem)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(hint)
+        layout.addLayout(top)
         layout.addLayout(body, stretch=1)
 
         for area in result.areas:
@@ -128,7 +138,7 @@ class AreasDialog(QtWidgets.QDialog):
         roi.sigClicked.connect(lambda r, *_: self.table.selectRow(self.rois.index(r)))
         roi.sigRegionChanged.connect(self.place_label)
         roi.sigRegionChangeFinished.connect(lambda r: self.fill_row(self.rois.index(r)))
-        label = pg.TextItem(area.name, color=style.AREA_SELECTED, anchor=(0, 1))
+        label = pg.TextItem(area.name, color=style.AREA_SELECTED, anchor=(0, 1), fill="#ffffffd0")  # over the images
         label.hide()  # shown while the area is selected (highlight)
         self.plot.addItem(roi)
         self.plot.addItem(label)

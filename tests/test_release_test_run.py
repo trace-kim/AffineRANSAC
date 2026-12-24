@@ -23,7 +23,7 @@ from affine_ransac.release.store import STORE_NAME
 from test_analysis import write_contour_folder
 from test_pipeline import frame_steps
 from test_release import make_window, row_steps, wait
-from test_release_areas import drag
+from test_release_areas import chosen_areas, drag
 from test_release_store import counted_extraction, write_grid_folder, write_settings
 
 # rows measured forward only (D192): the stitching in measurement order places one row and warns, as known
@@ -35,7 +35,7 @@ CORNER = (0, 1, 3, 4)  # of write_grid_folder's 3 x 3 images: the corner with th
 
 def records_at(steps) -> list:
     """Image records at these positions (in image steps), as the metadata reader gives them, each off by a seeded
-    stage error; no files: the Test run window reads only their centres and fields."""
+    stage error; no files: the Test run window needs only their centres and fields, its images being optional."""
     rng = np.random.default_rng(3)
     return [SimpleNamespace(tile_id=f"T{k}", image_path=f"CD{k:06d}.jpg", oas_path=None,
                             center_x_nm=x * STEP + rng.normal(0, 30), center_y_nm=y * STEP + rng.normal(0, 30),
@@ -212,20 +212,7 @@ def test_a_test_run_leaves_the_folders_saved_run_as_it_was(tmp_path, monkeypatch
     assert "Images: 4 read from the store, 0 extracted" in log_of(window)
 
     drawn = Area("Corner", (-700.0, 0.0), (0.0, 700.0))
-
-    class AreasWindow:  # the Areas window, closed with OK
-        def __init__(self, result, parent):
-            pass
-
-        def exec(self):
-            return True
-
-        def areas(self):
-            return [drawn]
-
-        def deleteLater(self):
-            pass
-    monkeypatch.setattr(release_app, "AreasDialog", AreasWindow)
+    monkeypatch.setattr(release_app, "AreasDialog", chosen_areas([drawn]))
     window.edit_areas()
     assert not window.busy and window.result.areas == [drawn]  # shown, nothing to save
     window.measure_sizes(5.0)

@@ -2006,8 +2006,8 @@ greyed out, without areas): ticked, of the ticked stripes only the contacts whos
 area (`areas.in_areas`; one in two areas belongs to both, as one in two stripes), **after the calibration fitted on
 each area's contacts alone** (D228, below), so the maps, profiles, colour scales, summary (*… of all n stripes in
 area(s) …*) and frequency analysis show them; a choice that leaves nothing is not taken: the areas are unticked and
-the summary says *areas off*. **Areas...** beside it opens the **Areas window** (`release/areas_dialog.AreasDialog`): the run's image
-outlines (nominal), over which *Draw area* and a drag draw a rectangle (`DrawBox`: while drawing is on a left drag
+the summary says *areas off*. **Areas...** beside it opens the **Areas window** (`release/areas_dialog.AreasDialog`):
+the run's SEM images and their outlines (D229, below), over which *Draw area* and a drag draw a rectangle (`DrawBox`: while drawing is on a left drag
 draws instead of panning; one area per click of *Draw area*; named *Area n*); every area a `RectROI` moved by a drag
 and resized by any corner; the list gives per area its name (edited there; empty keeps the old one), its contacts
 and its x and y range (µm); a click on an area or its row selects it (drawn thicker, blue, its name beside its
@@ -2087,6 +2087,23 @@ the summary and with `!!` in the log), is unticked. The other *Calibration* chos
 the ticked areas, still ticked. The SEM images behind the maps (D198) follow: a tile with contacts of a ticked area is
 placed by that area's affine (`area_tile_affines`; of two areas, the one holding most of its contacts), the others by
 the run's. *Areas* is greyed out for a run saved before D193, which lacks the observations.
+
+**Release: the SEM images in the two windows that select a region (D229).** The Areas window (D190) and the Test run
+window (D194) show the SEM images under their outlines (`release/image_layer.ImageLayer`), so that the pattern a
+rectangle takes in is seen while it is drawn. *SEM images*, top right, is ticked when the window opens; unticked, the
+outlines alone, as before. The images are read in a thread of the window's own (`analysis.display_images`:
+`IMAGE_READERS` = 4 at a time, reduced to `IMAGE_BUDGET_PX` as every tab's), each shown as soon as it is read, in the
+order of the image list, with *Reading the SEM images: 84 of 2000* beside the box; the window is used meanwhile and
+closing it stops the reading. An image that cannot be read ends the reading: the row names it, the images before it
+stay, the rectangles work as without images. A run of contour CSVs has no images and no box. Zoomed out, each image is
+averaged down to the screen's pixels. In the **Areas window** an image lies at the Stitching tab's *Stitched + affine*
+(`tile_placements`, as behind the maps, D198), where its contacts' design positions lie, which decide what is in an
+area; its outline lies around it (`placed_outlines`; a tile not stitched: the nominal outline, no image). Images the app
+has already loaded are shown at once; those the window read to the last one are given to the app for every tab (no box
+ticked there) and for the window opened again. In the **Test run window** nothing is stitched yet: an image lies where
+the image list says, inside its outline; the images are read again each time that window opens and let go when it
+closes, before the test run starts. The rectangles are magenta (`style.AREA`), seen on dark and bright images and on
+white; the one selected and the images chosen stay blue.
 
 **Release: Map data (D172).** The Registration tab's *Map data* menu copies CSV or TSV to the clipboard and
 exports either format to a file. The header is `x, y, dx, dy` (with the chosen delimiter). Each row gives a measured
@@ -2223,7 +2240,7 @@ store is never deleted by MaskReg; deleting the folder only makes the next run e
 of a folder (D194).** *Analysis → Test run on part of the folder...* (image folders; another: a message) takes the open
 folder, or with none open the folder asked for as *File → Open folder* does, and reads only its image list
 (`image_records`, in the background; nothing analysed); then the **Test run window** (`release/part_dialog.PartDialog`):
-every image's outline from its centre and field, over which a left drag draws one rectangle (the Areas window's
+every image (D229) and its outline from its centre and field, over which a left drag draws one rectangle (the Areas window's
 `DrawBox`, always drawing; the middle button pans; a new drag replaces it, a click changes nothing); the images whose
 centre lies in it (edges included, `areas.Area.contains`) are chosen, filled in blue, their count in words below
 (*84 of 2000 images*); OK (only with an image chosen) runs them, Cancel changes nothing. The rectangle of the last OK is
@@ -2854,7 +2871,7 @@ AffineRANSAC/
 │  ├─ spectrum.py            # frequency analysis of a registration profile (Lomb–Scargle), D173
 │  ├─ machine.py             # CPU, memory, process creation time (Windows API) for the detailed loading log, D149
 │  ├─ app.py                 # standalone analyzer: python -m affine_ransac.app, D64
-│  ├─ release/               # MaskReg, the minimal app for users: analysis, cache, style, views (+ contact size tab, D95), app (D77), agent (command line for an AI agent, D154), ftp + ftp_dialog + config (D82, D83), folders_dialog (D96), update (D101), contour_dialog (D129), parameters_dialog (D136), log_view (D148), spectrum_window (D173), areas + areas_dialog (D190), part_dialog (D194), pins + align_dialog + pins_dialog (D196)
+│  ├─ release/               # MaskReg, the minimal app for users: analysis, cache, style, views (+ contact size tab, D95), app (D77), agent (command line for an AI agent, D154), ftp + ftp_dialog + config (D82, D83), folders_dialog (D96), update (D101), contour_dialog (D129), parameters_dialog (D136), log_view (D148), spectrum_window (D173), areas + areas_dialog (D190), part_dialog (D194), image_layer (the SEM images in both, D229), pins + align_dialog + pins_dialog (D196)
 │  ├─ view_contact_size.py   # contact size tab: measure on request, maps (area / xCD / yCD), D71, D73, D74
 │  └─ cli.py                 # `affine-ransac run config.yaml`
 └─ tests/

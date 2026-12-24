@@ -332,6 +332,7 @@ def test_the_switch_rearranges_the_tabs_at_once_and_keeps_what_is_set(tmp_path, 
 
     reg.set_areas([Area("Left", (-1e6, 3000.0), (-1e6, 1e6))])
     reg.areas.set_selected([0])
+    wait(window)  # calibrated on its own (D228)
     reg.stripes.set_selected([0, 1])
     reg.values.setCurrentIndex(1)
     reg.cell.setValue(0.5)

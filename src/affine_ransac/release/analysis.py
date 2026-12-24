@@ -45,7 +45,7 @@ import hashlib
 import re
 import time
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field, replace
@@ -137,6 +137,7 @@ LOAD_SHARE = 0.8  # fraction of the progress bar for loading the tiles (images: 
 DESIGN_SHARE = 0.9  # pattern contours: where the progress bar stands when the design is placed on the contours
 CALIBRATION_SHARE = 0.97  # pattern contours: and when the calibration starts
 IMAGE_BUDGET_PX = 4e8  # SEM images shown on request: at most this many pixels in memory (~400 MB)
+IMAGE_READERS = 4  # and how many of them are read at a time
 # The parameters that only the calibration reads (D193): when they alone change, only the calibration is redone
 CALIBRATION = ("moving_window_um", "moving_step_um", "moving_window_per_stripe", "calibration")
 # The RANSAC affine's threshold τ and seed: the research pipeline's (Settings' defaults; τ = 0.5 nm, fixed), never a
@@ -2124,17 +2125,27 @@ def drawable_outlines(contours: list[np.ndarray], closed: list | None = None) ->
                           ).astype(np.float32) if contours else np.empty((0, 2), np.float32)
 
 
-def read_display_images(paths: list[str], progress: Callable[[float, str], None] = lambda fraction, stage: None
-                        ) -> list[tuple[np.ndarray, tuple[int, int]]]:
-    """The SEM images for display: per tile (image, shape of the full image). Downsampled by a whole factor
-    if all of them at full size would exceed IMAGE_BUDGET_PX (judged from the first image)."""
-    first = load_sem_image(paths[0])
-    factor = max(1, int(np.ceil(np.sqrt(first.size * len(paths) / IMAGE_BUDGET_PX))))
-    images = []
-    for k, path in enumerate(paths):
-        image = first if k == 0 else load_sem_image(path)
+def display_images(paths: list[str]):
+    """The SEM images for display, one after the other in the order of paths, read a few at a time: per tile (image,
+    shape of the full image). Downsampled by a whole factor if all of them at full size would exceed IMAGE_BUDGET_PX
+    (judged from the first image). A generator closed early reads only the images in hand to their end."""
+    factor = max(1, int(np.ceil(np.sqrt(load_sem_image(paths[0]).size * len(paths) / IMAGE_BUDGET_PX))))
+
+    def read(path) -> tuple[np.ndarray, tuple[int, int]]:
+        image = load_sem_image(path)
         small = image if factor == 1 else cv2.resize(image, (image.shape[1] // factor, image.shape[0] // factor),
                                                      interpolation=cv2.INTER_AREA)
-        images.append((small, image.shape))
-        progress((k + 1) / len(paths), f"Loading SEM image {k + 1} of {len(paths)}")
+        return small, image.shape
+    with ThreadPoolExecutor(IMAGE_READERS) as pool:
+        yield from pool.map(read, paths)
+
+
+def read_display_images(paths: list[str], progress: Callable[[float, str], None] = lambda fraction, stage: None
+                        ) -> list[tuple[np.ndarray, tuple[int, int]]]:
+    """All of display_images, with progress."""
+    images = []
+    with closing(display_images(paths)) as reading:
+        for image in reading:
+            images.append(image)
+            progress(len(images) / len(paths), f"Loading SEM image {len(images)} of {len(paths)}")
     return images

@@ -1530,6 +1530,17 @@ def placed_image_item(r: ReleaseResult, tile: int, image: np.ndarray, full_shape
     return item
 
 
+def placed_outlines(r: ReleaseResult, origin_nm: np.ndarray, placements: list) -> tuple[np.ndarray, np.ndarray]:
+    """Every tile's outline at its placement (tile_placements; its nominal place if it has none), around its image: x, y
+    as box_outlines gives them, µm relative to origin_nm."""
+    x, y = box_outlines(tile_rectangles(r.centers - origin_nm, r.sizes))  # nominal, nm
+    outlines = np.column_stack([x, y, np.ones(len(x))]).reshape(len(r.centers), -1, 3)
+    to_um = np.diag([1e-3, 1e-3, 1.0])
+    placed = np.concatenate([outline @ (to_um if placement is None else placement).T
+                             for outline, placement in zip(outlines, placements)])
+    return placed[:, 0], placed[:, 1]
+
+
 def backdrop_items(r: ReleaseResult, images: list[tuple[np.ndarray, tuple]], origin_nm: np.ndarray, fits: list = ()
                    ) -> list[pg.ImageItem]:
     """The SEM images (read_display_images) as items of a map whose data is in µm relative to origin_nm (D198), each at

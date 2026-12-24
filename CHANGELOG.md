@@ -217,6 +217,9 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   on its own contacts alone; before, ticking an area only hid the other contacts and kept the run's errors. Several
   areas ticked are each fitted on their own. The run itself and its saved file do not change; *Map data* gives the
   points of the ticked areas after their own affine (D228).
+- The **Areas window** and the **Test run window** show the **SEM images** under the outlines, so that a rectangle can be
+  placed on the pattern itself. They fill in one by one while you work; untick *SEM images* for the outlines alone. The
+  rectangles are magenta, to be seen on the images. *Load SEM images* reads four images at a time (D229).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

@@ -1,7 +1,7 @@
-"""The Test run window (docs/SPEC.md D194): every image's outline from the folder's image list alone (its centre and
-field; nothing is analysed), over which the user drags one rectangle. The images whose centre lies inside it are
-chosen: highlighted, their count in words. A new drag replaces the rectangle. OK runs them as a test run (the app);
-Cancel does nothing."""
+"""The Test run window (docs/SPEC.md D194, D229): every image of the folder and its outline where the image list says
+(its centre and field; nothing is analysed), over which the user drags one rectangle. The images whose centre lies
+inside it are chosen: highlighted, their count in words. A new drag replaces the rectangle. OK runs them as a test run
+(the app); Cancel does nothing."""
 
 import numpy as np
 import pyqtgraph as pg
@@ -10,7 +10,8 @@ from pyqtgraph.Qt import QtCore, QtWidgets
 from affine_ransac.release import style
 from affine_ransac.release.areas import Area, area_between
 from affine_ransac.release.areas_dialog import DrawBox
-from affine_ransac.release.views import mask_plot, rectangles_item
+from affine_ransac.release.image_layer import ImageLayer
+from affine_ransac.release.views import mask_plot, rectangles_item, tile_image_item
 from affine_ransac.view_points import box_outlines, tile_rectangles
 
 HINT = "Drag a rectangle over the images: those whose centre lies inside it are analysed. The middle button pans."
@@ -35,6 +36,10 @@ class PartDialog(QtWidgets.QDialog):
         self.plot = mask_plot(self.origin, "", 1000, self.box)
         x, y = box_outlines(self.boxes)
         self.plot.plot(x, y, pen=pg.mkPen(style.TILES, width=1), connect="finite")
+        places, sizes = (self.centres - self.origin) / 1000, fields / 1000
+        self.sem = ImageLayer(self.plot, [str(r.image_path) for r in records], lambda k, image, full_shape:
+                              tile_image_item(image, places[k], sizes[k][0], full_shape, sizes[k][1]))
+        self.finished.connect(self.sem.release)
         self.chosen_item = None  # the chosen images, filled
         self.frame = QtWidgets.QGraphicsRectItem()  # the rectangle drawn
         self.frame.setPen(pg.mkPen(style.AREA, width=2))
@@ -54,8 +59,11 @@ class PartDialog(QtWidgets.QDialog):
         bottom = QtWidgets.QHBoxLayout()
         bottom.addWidget(self.count, stretch=1)
         bottom.addWidget(buttons)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel(HINT), stretch=1)
+        top.addWidget(self.sem)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel(HINT))
+        layout.addLayout(top)
         layout.addWidget(graphics, stretch=1)
         layout.addLayout(bottom)
 

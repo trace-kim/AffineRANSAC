@@ -754,9 +754,13 @@ class MaskRegWindow(QtWidgets.QMainWindow):
     def edit_areas(self):
         """The Areas window (areas_dialog.py, D190). OK: the Registration tab shows the new areas, and they are saved
         with the run in the background (a reopened folder has them); a test run's are not saved (D194). A ticked area
-        whose rectangle changed is calibrated again, after the saving (one job at a time)."""
-        dialog = AreasDialog(self.result, self)
-        if dialog.exec():
+        whose rectangle changed is calibrated again, after the saving (one job at a time). The SEM images the window
+        read to the last are kept for the tabs, their boxes not ticked, and for the window opened again (D229)."""
+        dialog = AreasDialog(self.result, self, self.images)
+        accepted = dialog.exec()
+        if self.images is None and dialog.sem.all_images() is not None:
+            self.show_images(dialog.sem.all_images())
+        if accepted:
             areas, cache_dir = dialog.areas(), self.cache_dir
             result = replace(self.result, areas=areas)  # the run to save, before the tab takes the areas
             said = f"{len(areas)} area(s) (Registration tab, Areas)"

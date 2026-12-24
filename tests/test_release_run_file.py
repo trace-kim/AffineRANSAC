@@ -26,6 +26,7 @@ from affine_ransac.release.store import STORE_NAME
 from affine_ransac.release.views import CONTOURS, StitchingView
 from test_analysis import write_contour_folder
 from test_release import make_window, wait
+from test_release_areas import chosen_areas
 from test_release_store import GRID, grid_run, write_grid_folder, write_settings
 from test_release_test_run import CORNER, log_of, run_files
 
@@ -38,23 +39,6 @@ def write_part_run(data, records, path, settings=GRID):
     result = grid_run(data, [records[k] for k in CORNER], settings)
     write_run(run_arrays(result), path)
     return result
-
-
-def chosen_areas(areas):
-    """The Areas window, closed with OK having these areas."""
-    class Window:
-        def __init__(self, result, parent):
-            pass
-
-        def exec(self):
-            return True
-
-        def areas(self):
-            return areas
-
-        def deleteLater(self):
-            pass
-    return Window
 
 
 def test_a_run_file_opens_by_itself_and_the_folders_saved_run_stays_as_it_was(tmp_path, monkeypatch):
