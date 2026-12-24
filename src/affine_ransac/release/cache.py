@@ -23,6 +23,9 @@ Backups (D98): a new run moves the run it replaces into the BACKUPS folder next 
 saved; the newest KEEP_BACKUPS are kept. A file is written as <name>.part first and renamed when complete, so a
 failed save leaves the previous run in place.
 
+A run file can also be opened by itself, wherever it lies (D227, load_run_file): one the agent command wrote (D154), or
+a backup. What is added to such a run is saved back into that file, never as the folder's saved run.
+
 Versions (D99): every run file holds the MaskReg version and the ANALYSIS number that made it. Opening checks its
 FORMAT: an older one (or a damaged file) cannot be read, so the folder is analysed again (the old file becomes a
 backup); a newer one raises NewerRunFile, so it is never replaced unless the user restarts the analysis. A run of
@@ -56,6 +59,7 @@ CACHE_NAME = "MaskReg_analysis.npz"
 FORMAT = 3
 BACKUPS = "MaskReg_backups"  # folder of the earlier runs, next to the saved run
 KEEP_BACKUPS = 5
+MAX_NAMES = 20  # arrays named in the log for a file that is no run file (load_run_file)
 
 
 class NewerRunFile(Exception):
@@ -131,11 +135,12 @@ def write_run(arrays: dict, path: Path, backup: bool = False, log=lambda text: N
 def save_cache(result: ReleaseResult, user_cache_dir, backup: bool = True, log=lambda text: None) -> Path:
     """Write the result to the first cache path that can be written; returns it. backup: the result is a new run,
     so the run it replaces is kept as a backup; False: the same run saved again (e.g. with its contact sizes).
+    A run opened from a file of its own (D227) is written to that file only, never as the folder's saved run.
     A test run on part of the folder (D194) is never written: ValueError."""
     if result.part_of:
         raise ValueError("A test run on part of the folder is never saved as the folder's run")
     arrays, errors = run_arrays(result), []
-    for path in cache_paths(result.folder, user_cache_dir):
+    for path in [Path(result.run_file)] if result.run_file else cache_paths(result.folder, user_cache_dir):
         try:
             write_run(arrays, path, backup, log)
             return path
@@ -171,6 +176,29 @@ def load_cache(folder, user_cache_dir, log=lambda text: None) -> tuple[ReleaseRe
                     f"(the file is kept as a backup)")
                 return None
     return None
+
+
+def load_run_file(path, log=lambda text: None) -> tuple[ReleaseResult, str]:
+    """A run file opened by itself (D227), e.g. one the agent command wrote or a backup: the run, marked with the file it
+    came from (run_file), and when it was saved. Its data folder is the one named in it. A file that is no run file
+    this MaskReg can read raises ValueError, in words; what it holds instead is logged."""
+    path = Path(path)
+    try:
+        with np.load(path, allow_pickle=False) as arrays:
+            names = arrays.files
+    except (ValueError, EOFError, zipfile.BadZipFile) as error:
+        raise ValueError(f"{path.name} cannot be read: it is damaged or not an .npz file.") from error
+    if not {"info", "sem_nm", "moving/residuals"} <= set(names):  # a store file or the research app's results, too
+        log(f"!! {path.name} is not a MaskReg run file. It holds {len(names)} arrays: {', '.join(names[:MAX_NAMES])}")
+        raise ValueError(f"{path.name} is not a MaskReg run file. The log lists what it holds.")
+    try:
+        read = read_run(path, None, lambda text: None)
+    except KeyError as error:
+        raise ValueError(f"{path.name} is not a complete MaskReg run file. Missing: {error.args[0]}") from error
+    if read is None:
+        raise ValueError(f"{path.name} was saved in an older file format that this MaskReg cannot read.")
+    read[0].run_file = str(path)
+    return read
 
 
 def read_run(path: Path, folder, log) -> tuple[ReleaseResult, str] | None:

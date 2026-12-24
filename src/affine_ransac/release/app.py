@@ -8,6 +8,10 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
 - File > Open folder: a folder of contour CSVs or of SEM images. If it holds a saved analysis (cache.py), that is
   shown at once; otherwise the folder is analysed (release/analysis.py) with the current parameters and the
   result saved there. File > Open recent: the last folders whose result was shown, opened the same way.
+- File > Open run file (D227): one saved run (.npz) by itself, wherever it lies: one the agent command wrote (agent.py),
+  or a backup. The title and the status bar name the file. The folder's own saved run is left as it is: areas drawn are
+  saved into the opened file, the folder is not added to Open recent, and a restart is a test run (below) of the
+  file's images, not saved; Analysis > Analyse the whole folder runs every image and saves as usual.
 - Analysis > Restart analysis: analyse the open folder again (current parameters) and save the new result; the old
   one is kept as a backup (the last 5, cache.py). Every image run keeps each image's extraction in a store beside the
   run file (store.py, D193): a restart extracts only the images whose extraction would change, and if only the
@@ -80,7 +84,7 @@ from affine_ransac.release.analysis import (ANALYSIS, DEFAULTS, PARAMETERS, Anal
                                            calibration_only, measure_contact_sizes, read_contours,
                                            read_design_images, read_display_images, recalibrated)
 from affine_ransac.release.areas_dialog import AreasDialog
-from affine_ransac.release.cache import FORMAT, load_cache, made_by, save_cache
+from affine_ransac.release.cache import FORMAT, load_cache, load_run_file, made_by, save_cache
 from affine_ransac.release.config import config_path, download_root, read_ftp_config
 from affine_ransac.release.contour_dialog import ContourDialog
 from affine_ransac.release.folders_dialog import FoldersDialog
@@ -277,6 +281,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self._action(file_menu, "open", "&Open folder...", "Ctrl+O", self.choose_folder)
         self.recent_menu = file_menu.addMenu("Open &recent")
         self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
+        self._action(file_menu, "open_run", "Open r&un file (.npz)...", "", self.choose_run_file)  # D227
         self._action(file_menu, "ftp", "Browse &FTP server...", "Ctrl+Shift+O", self.browse_ftp)
         file_menu.addSeparator()
         file_menu.addAction("Fol&ders...", lambda: FoldersDialog(self.preferences, self).exec())
@@ -458,6 +463,30 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 f"kept as a backup.") == QtWidgets.QMessageBox.StandardButton.Yes:
             self.restart()
 
+    def choose_run_file(self):
+        start = self.preferences.value("last_run_folder", "") or self.preferences.value("last_folder", "")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Run file", start, "MaskReg run files (*.npz)")
+        if path:
+            self.preferences.setValue("last_run_folder", str(Path(path).parent))
+            self.open_run_file(path)
+
+    def open_run_file(self, path: str):
+        """Show the run saved in this file by itself (D227). A file that cannot be read leaves the run shown as it was."""
+        self.log(f"=== Opening the run file {path}")
+
+        def work(log, progress):
+            progress(0.0, "Reading the run file")
+            result, saved = load_run_file(path, log)
+            log(f"Run of {saved} opened, made by {made_by(result.version)}: {len(result.tile_ids)} tiles of "
+                f"{result.folder}")
+            return result
+        self.run(f"Opening {Path(path).name}", work, self.show_run_file)
+
+    def show_run_file(self, result):
+        """Show a run opened from its file; a restart then analyses its images again (images_of), as a test run."""
+        self.folder, self.selection = result.folder, images_of(result)
+        self.show_new_result(result)
+
     def restart(self, from_images: bool = False, files_changed: bool = False, pins: list | None = None):
         """Analyse the open folder again with the current parameters (D193): if only the calibration's differ from
         those of the run shown, only its calibration is redone; else the images are read from the store where stored
@@ -550,7 +579,10 @@ class MaskRegWindow(QtWidgets.QMainWindow):
     def _recalibrate_and_save(self, shown, settings, log, progress):
         """The run shown calibrated again with the new calibration parameters (release.analysis.recalibrated; in the
         background thread), saved as a new run (the run it replaces kept as a backup); a failed save is only logged.
-        A test run stays one (part_of) and is not saved (D194)."""
+        A test run stays one (part_of) and is not saved (D194). A run opened from its file (D227) becomes a test run of
+        its images, so that the file keeps the run it held."""
+        if shown.run_file:
+            shown = replace(shown, run_file="", part_of=len(image_records(shown.folder)) if shown.image_paths else 0)
         result = recalibrated(shown, settings, log, progress)
         if result.part_of:
             log(f"{run_mark(result)}, {NOT_SAVED}")
@@ -585,6 +617,8 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         folder's run uses the store of its extractions (D193; from_images: not read, every image stored anew), whose
         place and size are logged last. selection: a test run's image files (D194): only those of the image list are
         analysed, and the result (a failed run's too) is marked as a test run (part_of) and not saved."""
+        if not Path(folder).is_dir():  # e.g. a run file (D227) whose data folder is not on this PC
+            raise ValueError(f"The data folder {folder} is not there.")
         kind = folder_kind(Path(folder))
         log(f"Analysing a {kind} folder with MaskReg {__version__} (analysis {ANALYSIS})")
         records = image_records(folder) if kind == "images" else None
@@ -883,7 +917,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
     def show_new_result(self, result):
         self.images = self.design = self.contours = None  # those of another result
         self.show_result(result)
-        if not result.part_of:  # Open recent opens the folder's saved run, which a test run is not (D194)
+        if not run_mark(result):  # Open recent opens the folder's saved run, which a test run (D194) or a run file is not
             self.remember_folder(result.folder)
 
     def show_images(self, images, tab=None):
@@ -929,13 +963,13 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(tabs)
         self.result, self.failure = result, failure
         name, drawing = Path(result.folder).name, f"drawing on the {'GPU' if use_opengl else 'CPU'}"
-        mark = run_mark(result)  # a test run is named so, in words (D194)
+        mark = run_mark(result)  # a test run is named so, in words (D194), a run opened from its file by it (D227)
         titled, said = (f"{name} - {mark}", f"{name}: {mark}, ") if mark else (name, f"{name}: ")
         if failure is None:
             self.setWindowTitle(f"{TITLE} - {titled}")
             features = ("L/S centres" if result.horizontal_ls else
                         "patterns" if result.settings.pattern == "contours" else "contacts")
-            self.status.set_idle(said + ("not saved  |  " if mark else "") +
+            self.status.set_idle(said + ("not saved  |  " if result.part_of else "") +
                                  f"{len(result.tile_ids)} tiles, {len(result.design_nm)} {features} "
                                  f"({result.kind} folder)  |  {drawing}" + run_note(result))
         elif failure.stitched_only:  # pattern contours: no further yet (D156)
@@ -1001,6 +1035,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
 
     def update_actions(self):
         self.actions["open"].setEnabled(not self.busy)
+        self.actions["open_run"].setEnabled(not self.busy)
         self.recent_menu.menuAction().setEnabled(not self.busy)
         self.actions["ftp"].setEnabled(not self.busy)
         self.actions["restart"].setEnabled(not self.busy and self.folder is not None)
@@ -1055,13 +1090,17 @@ def part_text(images: int, total: int) -> str:
 
 
 def run_mark(result) -> str:
-    """The name of a test run (part_text); '' for a run of the whole folder."""
+    """The name of a test run (part_text) or of a run opened from its file (D227: 'run file first.npz'); '' for the
+    folder's own run."""
+    if result.run_file:
+        return f"run file {Path(result.run_file).name}"
     return part_text(len(result.image_paths), result.part_of) if result.part_of else ""
 
 
 def images_of(result) -> list[str] | None:
-    """The image files a test run analysed, which its restart analyses again (D194); None: the whole folder."""
-    return list(result.image_paths) if result.part_of else None
+    """The image files a test run (D194) or a run opened from its file (D227) analysed, which its restart analyses
+    again; None: the whole folder (contour CSVs too)."""
+    return list(result.image_paths) if (result.part_of or result.run_file) and result.image_paths else None
 
 
 def chosen_records(records: list, images: list[str]) -> list:
@@ -1073,7 +1112,8 @@ def chosen_records(records: list, images: list[str]) -> list:
 def run_note(result) -> str:
     """The status bar's note on a run made by another analysis than this MaskReg's ("" for its own)."""
     if result.analysis < ANALYSIS:
-        return f"  |  OUTDATED: made by {made_by(result.version)}; Analysis > Restart analysis updates it"
+        updates = "" if result.run_file else "; Analysis > Restart analysis updates it"  # a file is never updated (D227)
+        return f"  |  OUTDATED: made by {made_by(result.version)}{updates}"
     if result.analysis > ANALYSIS:
         return f"  |  made by {made_by(result.version)}, newer than this MaskReg {__version__}"
     return ""

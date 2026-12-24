@@ -217,6 +217,9 @@ class ReleaseResult:
     # a test run on part of an image folder (D194): how many images the folder has (image_paths: those analysed);
     # never saved (cache.save_cache refuses it). 0: a run of the whole folder
     part_of: int = 0
+    # the run file this run was opened from by itself (File > Open run file, D227; cache.load_run_file): it is saved back
+    # there, never as the folder's saved run; not saved. "": a run of its folder
+    run_file: str = ""
     # the images aligned by hand (D196): where the SEM stitching started them; saved, kept by every restart. Those whose
     # image is not in the run, and all of them in a run they are not for (pins_not_for), are kept, not applied
     pins: list[Pin] = field(default_factory=list)

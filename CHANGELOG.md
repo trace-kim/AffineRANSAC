@@ -209,6 +209,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   If the worker processes cannot start or one fails, the run reads the clips left itself. The numbers are the same.
   The log's first *Design clips read* line says how many clips the worker processes read and how long they took to
   be ready, or why none read any (D226).
+- ***File → Open run file (.npz)...*** shows one saved run by itself, wherever its file lies, such as a run an agent made
+  with the command line, or a backup from `MaskReg_backups`. The title names the file. The folder's own saved run stays
+  as it is: areas you draw are saved into the opened file, and a restart analyses the file's images again as a test run,
+  not saved (D227).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

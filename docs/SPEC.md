@@ -2312,6 +2312,18 @@ files saved before D99: "" and 0, shown as "MaskReg before 1.0.0"). **Checks on 
 | same `FORMAT`, higher `analysis` | shown; status bar "made by MaskReg x, newer than this MaskReg"; no question |
 | same `FORMAT` and `analysis` | shown |
 
+**A run file by itself (D227).** *File → Open run file (.npz)...* (`MaskRegWindow.open_run_file`, `cache.load_run_file`)
+shows one saved run wherever its file lies: one the agent command wrote (below), or a backup. Its data folder is the one
+named in the file; without that folder the run still shows, only what reads the images or clips fails. The title and the
+status bar name the file (*data - run file first.npz*). The folder's saved run is never touched by it
+(`ReleaseResult.run_file`, not saved): `save_cache` writes such a run to its own file only (the areas drawn on it), the
+folder is not added to *Open recent*, and every restart, the choosers' and the calibration-only one included, is a test
+run (D194) of the images in the file with the current parameters, not saved, so the file keeps the run it held.
+*Analysis → Analyse the whole folder* runs every image and saves as the folder's run. A contour CSV run has no image
+list: its restart is the folder's, saved as usual. A lower `analysis` is only flagged in the status bar, no question
+asked. A file that is damaged, holds something else (a store file, the research app's results; the log names its
+arrays), lacks a part or has an older `FORMAT` is refused in words, and the run shown before stays.
+
 **MaskReg for an AI agent (D154).** `release/agent.py`, a command line without a window, for an agent with a shell
 on the data machine (opencode, DS Cowork):
 

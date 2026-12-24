@@ -1,0 +1,172 @@
+"""MaskReg opening one run file by itself (File > Open run file, D227), e.g. one the agent command wrote. Synthetic
+folders: they show what the code does, nothing about the real images."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt starts
+
+import shutil
+
+import numpy as np
+import pytest
+from pyqtgraph.Qt import QtWidgets
+
+from affine_ransac.analysis import RANSAC_AFFINE
+from affine_ransac.release import agent, app as release_app
+from affine_ransac.release.areas import Area
+from affine_ransac.release.cache import BACKUPS, CACHE_NAME, load_cache, load_run_file, run_arrays, write_run
+from affine_ransac.release.store import STORE_NAME
+from test_analysis import write_contour_folder
+from test_release import make_window, wait
+from test_release_store import GRID, grid_run, write_grid_folder, write_settings
+from test_release_test_run import CORNER, log_of, run_files
+
+# rows measured forward only (D192): the stitching in measurement order places one row and warns, as known
+pytestmark = pytest.mark.filterwarnings("ignore:SEM, measurement order stitching incomplete:UserWarning")
+
+
+def write_part_run(data, records, path, settings=GRID):
+    """A run of the images CORNER alone, saved as a run file of its own, as the agent command saves one."""
+    result = grid_run(data, [records[k] for k in CORNER], settings)
+    write_run(run_arrays(result), path)
+    return result
+
+
+def chosen_areas(areas):
+    """The Areas window, closed with OK having these areas."""
+    class Window:
+        def __init__(self, result, parent):
+            pass
+
+        def exec(self):
+            return True
+
+        def areas(self):
+            return areas
+
+        def deleteLater(self):
+            pass
+    return Window
+
+
+def test_a_run_file_opens_by_itself_and_the_folders_saved_run_stays_as_it_was(tmp_path, monkeypatch):
+    """A run of 4 of the folder's 9 images opens from its file with its own numbers. Areas drawn go into that file; the
+    calibration chooser and Restart analysis give test runs of the same 4 images and leave the file as it is; the
+    folder's saved run changes only when the whole folder is analysed."""
+    data, path = tmp_path / "data", tmp_path / "runs" / "part.npz"
+    records = write_grid_folder(data)
+    monkeypatch.setattr(release_app, "image_records", lambda folder: records)
+    window = make_window(tmp_path)
+    write_settings(window)
+    window.open_folder(str(data))
+    wait(window)
+    saved, recent = (data / CACHE_NAME).read_bytes(), window.recent_folders()
+    part = write_part_run(data, records, path, window.settings())
+
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window.actions["open_run"].trigger()
+    wait(window)
+    images = [str(records[k].image_path) for k in CORNER]
+    assert window.result.image_paths == images and window.result.tile_ids == ["T0", "T1", "T3", "T4"]
+    np.testing.assert_array_equal(window.result.moving.residuals, part.moving.residuals)
+    assert window.windowTitle().endswith("data - run file part.npz")
+    assert window.status.idle.text().startswith("data: run file part.npz, 4 tiles, ")
+    assert window.recent_folders() == recent and window.preferences.value("last_run_folder") == str(path.parent)
+    assert window.actions["whole_folder"].isEnabled()
+
+    drawn = Area("Corner", (-700.0, 0.0), (0.0, 700.0))
+    monkeypatch.setattr(release_app, "AreasDialog", chosen_areas([drawn]))
+    window.edit_areas()
+    wait(window)
+    assert load_run_file(path)[0].areas == [drawn] and f"saved with the run: {path}" in log_of(window)
+    assert (data / CACHE_NAME).read_bytes() == saved
+    kept = path.read_bytes()
+
+    window.choose("calibration", RANSAC_AFFINE)  # the calibration alone
+    wait(window)
+    assert "Redone: the calibration (calibration moving window → RANSAC affine)" in log_of(window)
+    assert window.result.part_of == 9 and window.result.run_file == "" and window.result.areas == [drawn]
+    assert window.windowTitle().endswith("data - Test run: 4 of 9 images")
+
+    window.open_run_file(str(path))
+    wait(window)
+    window.actions["restart"].trigger()  # RANSAC affine is the current parameter now: the calibration alone again
+    wait(window)
+    window.open_run_file(str(path))
+    wait(window)
+    window.actions["restart_images"].trigger()
+    wait(window)
+    assert window.result.part_of == 9 and window.result.run_file == "" and window.result.image_paths == images
+    assert path.read_bytes() == kept and not (path.parent / BACKUPS).exists()
+    assert (data / CACHE_NAME).read_bytes() == saved and not (data / BACKUPS).exists()
+    assert run_files(data, tmp_path) == [data / CACHE_NAME] and window.recent_folders() == recent
+
+    window.actions["whole_folder"].trigger()
+    wait(window)
+    assert window.result.part_of == 0 and len(load_cache(data, tmp_path / "user cache")[0].tile_ids) == 9
+    assert (data / BACKUPS).exists() and path.read_bytes() == kept
+    window.close()
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")  # the measuring tool's summary table, left out
+def test_what_the_agent_command_writes_opens(tmp_path, capsys):
+    """On a contour CSV folder, which has no image list to choose from: its restart is the whole folder's."""
+    data, path = tmp_path / "data", tmp_path / "first.npz"
+    data.mkdir()
+    write_contour_folder(data)
+    assert agent.main(["run", str(data), "--out", str(path)]) == 0
+    window = make_window(tmp_path)
+    window.open_run_file(str(path))
+    wait(window)
+    assert len(window.result.tile_ids) == 6 and window.windowTitle().endswith("data - run file first.npz")
+    assert window.selection is None and run_files(data, tmp_path) == [] and window.recent_folders() == []
+    window.close()
+
+
+def test_a_file_that_is_no_run_file_is_refused_in_words_and_the_run_shown_stays(tmp_path, monkeypatch):
+    data, path = tmp_path / "data", tmp_path / "part.npz"
+    records = write_grid_folder(data)
+    result = write_part_run(data, records, path)
+    arrays = run_arrays(result)
+    (tmp_path / "damaged.npz").write_bytes(path.read_bytes()[:2000])
+    np.savez(tmp_path / "other.npz", dx=np.zeros(3), dy=np.zeros(3))
+    np.savez(tmp_path / "lacks.npz", **{name: a for name, a in arrays.items() if name != "centers"})
+    grid_run(data, records[:4], store=release_app.store_for(data, None, print))
+    shutil.copy(next((data / STORE_NAME).glob("*.npz")), tmp_path / "image.npz")
+    said = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: said.append(args[2]))
+    window = make_window(tmp_path)
+    window.open_run_file(str(path))
+    wait(window)
+    shown = window.result
+
+    for name in ("damaged", "other", "lacks", "image"):
+        window.open_run_file(str(tmp_path / f"{name}.npz"))
+        wait(window)
+    assert said == ["damaged.npz cannot be read: it is damaged or not an .npz file.",
+                    "other.npz is not a MaskReg run file. The log lists what it holds.",
+                    "lacks.npz is not a complete MaskReg run file. Missing: centers is not a file in the archive",
+                    "image.npz is not a MaskReg run file. The log lists what it holds."]
+    assert "!! other.npz is not a MaskReg run file. It holds 2 arrays: dx, dy" in log_of(window)
+    assert window.result is shown and window.folder == str(data)
+    window.close()
+
+
+def test_a_run_file_opens_without_its_data_folder_and_a_restart_says_what_is_missing(tmp_path, monkeypatch):
+    data, path = tmp_path / "data", tmp_path / "part.npz"
+    records = write_grid_folder(data)
+    write_part_run(data, records, path)
+    data.rename(tmp_path / "moved")
+    said = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: said.append(args[2]))
+    window = make_window(tmp_path)
+    write_settings(window, max_match_nm=60.0)
+    window.open_run_file(str(path))
+    wait(window)
+    assert len(window.result.tile_ids) == 4 and window.result.settings.moving_window_um == GRID.moving_window_um
+
+    window.actions["restart"].trigger()
+    wait(window)
+    assert said == [f"The data folder {data} is not there."] and not data.exists()
+    assert window.result.run_file == str(path)
+    window.close()
