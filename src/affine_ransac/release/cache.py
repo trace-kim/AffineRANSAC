@@ -35,7 +35,6 @@ another ANALYSIS is shown, and the window flags it.
 import contextlib
 import json
 import os
-import re
 import time
 import zipfile
 from dataclasses import asdict
@@ -61,7 +60,6 @@ FORMAT = 3
 BACKUPS = "MaskReg_backups"  # folder of the earlier runs, next to the saved run
 KEEP_BACKUPS = 5
 MAX_NAMES = 20  # arrays named in the log for a file that is no run file (load_run_file)
-MARKUP = re.compile(r"<[A-Za-z/!?]")  # an HTML tag, not a name like "x < 10" (load_run_file)
 
 
 class NewerRunFile(Exception):
@@ -194,10 +192,6 @@ def load_run_file(path, log=lambda text: None) -> tuple[ReleaseResult, str]:
         log(f"!! {path.name} is not a MaskReg run file. It holds {len(names)} arrays: {', '.join(names[:MAX_NAMES])}")
         raise ValueError(f"{path.name} is not a MaskReg run file. The log lists what it holds.")
     try:
-        with np.load(path, allow_pickle=False) as arrays:
-            told = {name: value for name, value in json.loads(str(arrays["info"])).items() if name != "log"}
-        if MARKUP.search(json.dumps(told)):  # the window would show it as formatted text, and load what it links to
-            raise ValueError(f"{path.name} holds formatting code in its names, so it is not opened.")
         read = read_run(path, None, lambda text: None)
     except KeyError as error:
         raise ValueError(f"{path.name} is not a complete MaskReg run file. Missing: {error.args[0]}") from error

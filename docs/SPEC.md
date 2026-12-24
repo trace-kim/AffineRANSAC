@@ -2324,8 +2324,10 @@ needs no data folder, is named *run again from a run file, not saved*. *Analysis
 everything and saves as the folder's run. Opening reads nothing but the file: the folder named in it is read only by
 *Load SEM images*, *Load design*, *Load contours* and the restarts. A lower `analysis` is only flagged in the status
 bar, no question asked. A file that is damaged, holds something else (a store file, the research app's results; the log
-names its arrays), lacks a part, has an older `FORMAT` or holds an HTML tag in its names or settings (`cache.MARKUP`:
-the window would show it as formatted text) is refused in words, and the run shown before stays.
+names its arrays), lacks a part or has an older `FORMAT` is refused in words, and the run shown before stays. Text that
+comes from a run, however it was opened (names of tiles, images and areas, log lines, settings, the version, the
+folder), is shown as it is written, never read as HTML: escaped where the window builds HTML (`views.escaped`,
+`app.message_text` for message boxes), plain text elsewhere.
 
 **MaskReg for an AI agent (D154).** `release/agent.py`, a command line without a window, for an agent with a shell
 on the data machine (opencode, DS Cowork):

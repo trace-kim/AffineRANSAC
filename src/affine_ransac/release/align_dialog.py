@@ -166,7 +166,8 @@ class AlignDialog(QtWidgets.QDialog):
         side.addWidget(QtWidgets.QLabel("Its neighbours, where the stitching placed them:"))
         side.addWidget(self.counts)
         if unplaced:
-            side.addWidget(QtWidgets.QLabel("Not stitched, not shown: " + ", ".join(r.tile_ids[o] for o in unplaced)))
+            side.addWidget(QtWidgets.QLabel("Not stitched, not shown: " + ", ".join(r.tile_ids[o] for o in unplaced),
+                                            textFormat=QtCore.Qt.TextFormat.PlainText))
         side.addWidget(QtWidgets.QLabel("The pin covers:"))
         side.addWidget(self.this_image)
         side.addWidget(self.rest_of_stripe)

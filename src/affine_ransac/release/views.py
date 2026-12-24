@@ -59,6 +59,7 @@ Everything is drawn relative to an origin in whole µm (OpenGL works in float32)
 """
 
 import csv
+import html
 import io
 from collections import Counter
 from pathlib import Path
@@ -175,14 +176,21 @@ def not_matched_in(r: ReleaseResult, i: int, j: int) -> list[str]:
             if isinstance(e := overlaps_of(stitch(r), i).get(j), RejectedPair) and e.failed]
 
 
+def escaped(text) -> str:
+    """Text of a run (a tile's or area's name, a log line, a setting) for use in HTML: shown as it is written, never read
+    as formatting, which could load a file or address it names (D227)."""
+    return html.escape(str(text), quote=False)
+
+
 def pin_line(r: ReleaseResult, tile: int) -> list[str]:
-    """A tile aligned by hand (D196), in words: where its pin started its stitching, and whose pin it is if another
+    """A tile aligned by hand (D196), in words (HTML): where its pin started its stitching, and whose pin it is if another
     image's (the rest of its stripe); [] for a tile no pin covers."""
     source = pin_sources_in(r)[tile]
     if source < 0:
         return []
     pin = r.pins[source]
-    whose = "" if pin.image == Path(r.image_paths[tile]).name else f", by the pin of {pin.image} (the rest of its stripe)"
+    whose = "" if pin.image == Path(r.image_paths[tile]).name else \
+        f", by the pin of {escaped(pin.image)} (the rest of its stripe)"
     return [f"aligned by hand: {offset_text(pin.offset_nm)}{whose}"]
 
 
@@ -209,16 +217,16 @@ def tile_details(r: ReleaseResult, tile: int, not_measured: dict | None = None) 
             if np.isnan(c).any() else f"({c[0]:+.1f}, {c[1]:+.1f}) nm"
 
     def where(k):
-        return f"{r.tile_ids[k]} ({direction(r.centers[k] - r.centers[tile])})"
+        return f"{escaped(r.tile_ids[k])} ({direction(r.centers[k] - r.centers[tile])})"
     x, y = r.centers[tile] / 1000
-    lines = [f"<span style='font-size:13pt'><b>{r.tile_ids[tile]}</b></span>",
+    lines = [f"<span style='font-size:13pt'><b>{escaped(r.tile_ids[tile])}</b></span>",
              f"stripe {int(r.stripe[tile]) + 1}, centre ({x:.3f}, {y:.3f}) µm",
              f"Shift from the stitching: measured {shift(r.stitch.corrections)}, design "
              f"{shift(r.design_stitch.corrections)}"] + pin_line(r, tile)
     if r.settings.pattern == "contours":  # stitched by contours (D156): no overlaps of paired contacts to tell of
         return "<br>".join(lines[:2] + [f"Shift from the stitching by contours: {shift(r.stitch.corrections)}"])
     if not_measured and tile in not_measured:
-        lines.append(f"<span style='color:{style.FAILURE}'><b>Not measured</b></span>: {not_measured[tile]}")
+        lines.append(f"<span style='color:{style.FAILURE}'><b>Not measured</b></span>: {escaped(not_measured[tile])}")
     overlaps = [overlaps_of(r.stitch, tile), overlaps_of(r.design_stitch, tile)]
     neighbours = sorted(set(overlaps[0]) | set(overlaps[1]), key=lambda k: r.tile_ids[k])
     failed = [(k, not_matched_in(r, tile, k)) for k in neighbours if not_matched_in(r, tile, k)]
@@ -257,7 +265,7 @@ def overlap_centres(r: ReleaseResult, points: np.ndarray, box, tile: int) -> np.
 def overlap_details(r: ReleaseResult, i: int, j: int) -> str:
     """One overlap in words (HTML, D112): what each stitching made of it (not matched: pairs found and needed, each
     image's contacts in it), how to read the contacts drawn, links back to both tiles (tile:k)."""
-    a, b = r.tile_ids[i], r.tile_ids[j]
+    a, b, min_matched = (escaped(text) for text in (r.tile_ids[i], r.tile_ids[j], r.settings.min_matched))
     corner = pair_kind(r.centers, i, j) == "corner"
     lines = [f"<span style='font-size:13pt'><b>Overlap {a} – {b}</b></span>",
              f"{b} lies {direction(r.centers[j] - r.centers[i])} of {a}"
@@ -271,11 +279,11 @@ def overlap_details(r: ReleaseResult, i: int, j: int) -> str:
             count_a, count_b = (len(overlap_centres(r, points(r)[k], e.box, k)) for k in (i, j))
             if name == "Measured" and r.settings.stitch_method in BY_IMAGE:  # stitch_image_by_image (D139)
                 why = (f"Where the placement image by image put the two images, {e.matched} of the {e.in_box} "
-                       f"contacts both should see pair up; at least half of them and {r.settings.min_matched} "
+                       f"contacts both should see pair up; at least half of them and {min_matched} "
                        f"(min_matched) are needed. A pair is a contact in both {what}, the two within "
                        f"{PAIRING_GATE * contact_spacing(r.sem_points):.3g} nm (a quarter of the contact spacing).")
             else:
-                why = (f"{e.matched} pair(s) found, {r.settings.min_matched} needed (min_matched): a pair is a "
+                why = (f"{e.matched} pair(s) found, {min_matched} needed (min_matched): a pair is a "
                        f"contact in both {what}, the two within {getattr(r.settings, gate):g} nm ({gate}).")
             lines.append(f"<br><b>{name}</b>: <span style='color:{style.CAUTION}'><b>not matched</b></span>. {why} "
                          f"{a} has {count_a} contact(s) in the overlap ({marks[0]}), {b} has {count_b} ({marks[1]}).")
@@ -290,7 +298,7 @@ def overlap_details(r: ReleaseResult, i: int, j: int) -> str:
                          f"{a} (solid outline), hollow for {b} (dashed outline). Filled inside hollow: the contact is in "
                          f"both. Filled or hollow alone: in one only; next to the other's edge this is normal, as each "
                          f"leaves out the contacts its own edge cuts.")
-            pinned = [r.tile_ids[k] for k in (i, j) if pin_sources_in(r)[k] >= 0]
+            pinned = [escaped(r.tile_ids[k]) for k in (i, j) if pin_sources_in(r)[k] >= 0]
             if pinned and "Measured" in not_matched_in(r, i, j):
                 lines.append(f"{' and '.join(pinned)} aligned by hand: measured contacts drawn where the stitching "
                              f"started {'it' if len(pinned) == 1 else 'them'}.")
@@ -529,6 +537,7 @@ class StitchingView(QtWidgets.QWidget):
         self.status = QtWidgets.QLabel(self.status_text())
         self.status.setWordWrap(True)
         self.cursor_label = QtWidgets.QLabel(HINT)
+        self.cursor_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)  # it names tiles (D227)
         self.cursor_label.setStyleSheet(f"color: {style.MUTED}")
         self.plot.scene().sigMouseMoved.connect(self._show_cursor)
         # What a click selected (D112): None, ("tile", k) or ("overlap", i, j); drawn on top, explained beside the plot.
@@ -577,15 +586,15 @@ class StitchingView(QtWidgets.QWidget):
         r, parts = self.result, []
         n = len(r.tile_ids)
         if r.settings.pattern == "contours":  # stitched by contours (D156): its findings from the log, !! in red
-            found = [line for text in r.log if text.startswith(("Stitching by contours", "Overlaps after", "!!"))
-                     for line in text.split("\n")]
+            found = [escaped(line) for text in r.log
+                     if text.startswith(("Stitching by contours", "Overlaps after", "!!")) for line in text.split("\n")]
             return "<br>".join(f"<span style='color:{style.FAILURE}'><b>{line[3:]}</b></span>"
                                if line.startswith("!!") else line for line in found) +                 "<br><i>Load contours</i> and zoom into an overlap: the contours of both images should lie on each other."
         for name, stitch in (("Measured", r.stitch), ("Design", r.design_stitch)):
             failed = sum(f.failed for f in stitch.rejected)
             parts.append(f"{name}: {n - len(stitch.unplaced)} of {n} tiles stitched, {len(stitch.pairs)} overlaps used, "
                          f"{failed} not matched")
-        method = "horizontal L/S centre heights, stage x fixed" if r.horizontal_ls else r.settings.stitch_method
+        method = "horizontal L/S centre heights, stage x fixed" if r.horizontal_ls else escaped(r.settings.stitch_method)
         text = "<br>".join(stitching_verdict(r)) + "<br>" + "; ".join(parts) + f". Method: {method}." + pins_text(r)
         ticks = [f"<i>{name}</i>" for name, shown in
                  (("Overlaps not matched", any(f.failed for f in r.stitch.rejected + r.design_stitch.rejected)),
@@ -596,7 +605,7 @@ class StitchingView(QtWidgets.QWidget):
         if self.not_measured is not None:
             reasons = Counter(self.not_measured.values()).most_common()
             text += f"<br><span style='color:{style.FAILURE}'><b>{len(self.not_measured)} of {n} tiles not " \
-                    f"measured:</b></span> " + "; ".join(f"{reason} ({count})" for reason, count in reasons) + \
+                    f"measured:</b></span> " + "; ".join(f"{escaped(reason)} ({count})" for reason, count in reasons) + \
                     ". Tick <i>Tiles not measured</i> to see where; the line below the plot names the tiles under " \
                     "the cursor."
         return text
@@ -813,7 +822,8 @@ class StitchingView(QtWidgets.QWidget):
                                              symbolBrush=pg.mkBrush(None), symbolPen=pg.mkPen(ring, width=width))
                              for ring, width in (("w", 4), ("k", 2))]
                 self.selection_items += marks
-                self.selection_legend.append((marks[-1], f"{r.tile_ids[k]}: {name.lower()} contacts in the overlap"))
+                self.selection_legend.append((marks[-1], f"{escaped(r.tile_ids[k])}: {name.lower()} contacts in the "
+                                                         f"overlap"))  # the legend shows HTML
         self.details.setHtml(overlap_details(r, i, j))
         self.details.show()
 
@@ -968,7 +978,7 @@ def stitching_verdict(r: ReleaseResult) -> list[str]:
     with a note when overlaps were not matched (left out; every tile still placed through its others)."""
     def line(color, headline, text):
         return f"<span style='color:{color}'><b>{headline}</b></span> {text}"
-    names, n, lines = r.tile_ids, len(r.tile_ids), []
+    names, n, lines = [escaped(name) for name in r.tile_ids], len(r.tile_ids), []
     if r.slipped:
         shown = ", ".join(f"{names[i]} / {names[j]}" for i, j in r.slipped[:3]) + (", ..." if len(r.slipped) > 3 else "")
     if r.slipped and r.settings.stitch_method in BY_IMAGE:
@@ -1880,7 +1890,7 @@ class RegistrationView(QtWidgets.QWidget):
         stripes = f"all {total} stripes" if len(selected) == total else \
             f"stripe(s) {', '.join(str(k + 1) for k in selected)} of {total}"
         if areas:
-            stripes += f" in area{'s' if len(areas) > 1 else ''} {', '.join(r.areas[k].name for k in areas)}"
+            stripes += f" in area{'s' if len(areas) > 1 else ''} {', '.join(escaped(r.areas[k].name) for k in areas)}"
         self.stripes_text = stripes
         if r.horizontal_ls:
             fitted = "per stripe" if s.moving_window_per_stripe else "across stripes"

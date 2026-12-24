@@ -8,17 +8,21 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt s
 import json
 import shutil
 from dataclasses import asdict, replace
+from pathlib import Path
 
 import numpy as np
 import pytest
-from pyqtgraph.Qt import QtWidgets
+from pyqtgraph.Qt import QtCore, QtWidgets
 
 from affine_ransac.analysis import RANSAC_AFFINE
+from affine_ransac.pipeline import RejectedPair
 from affine_ransac.release import agent, app as release_app
 from affine_ransac.release.areas import Area
 from affine_ransac.release.cache import (BACKUPS, CACHE_NAME, load_cache, load_run_file, run_arrays, save_cache,
                                          write_run)
+from affine_ransac.release.pins import Pin
 from affine_ransac.release.store import STORE_NAME
+from affine_ransac.release.views import StitchingView
 from test_analysis import write_contour_folder
 from test_release import make_window, wait
 from test_release_store import GRID, grid_run, write_grid_folder, write_settings
@@ -155,8 +159,6 @@ def test_a_file_that_is_no_run_file_is_refused_in_words_and_the_run_shown_stays(
     (tmp_path / "damaged.npz").write_bytes(path.read_bytes()[:2000])
     np.savez(tmp_path / "other.npz", dx=np.zeros(3), dy=np.zeros(3))
     np.savez(tmp_path / "lacks.npz", **{name: a for name, a in arrays.items() if name != "centers"})
-    tagged = replace(result, tile_ids=["<img src='//host/share/x.png'>"] + result.tile_ids[1:])
-    write_run(run_arrays(tagged), tmp_path / "tagged.npz")
     grid_run(data, records[:4], store=release_app.store_for(data, None, print))
     shutil.copy(next((data / STORE_NAME).glob("*.npz")), tmp_path / "image.npz")
     said = []
@@ -166,16 +168,69 @@ def test_a_file_that_is_no_run_file_is_refused_in_words_and_the_run_shown_stays(
     wait(window)
     shown = window.result
 
-    for name in ("damaged", "other", "lacks", "tagged", "image"):
+    for name in ("damaged", "other", "lacks", "image"):
         window.open_run_file(str(tmp_path / f"{name}.npz"))
         wait(window)
     assert said == ["damaged.npz cannot be read: it is damaged or not an .npz file.",
                     "other.npz is not a MaskReg run file. The log lists what it holds.",
                     "lacks.npz is not a complete MaskReg run file. Missing: centers is not a file in the archive",
-                    "tagged.npz holds formatting code in its names, so it is not opened.",
                     "image.npz is not a MaskReg run file. The log lists what it holds."]
     assert "!! other.npz is not a MaskReg run file. It holds 2 arrays: dx, dy" in log_of(window)
     assert window.result is shown and window.folder == str(data)
+    window.close()
+
+
+def shown_as_formatting(widget, tag) -> list[str]:
+    """The texts of this widget's labels that Qt would read this tag of as formatting."""
+    plain = QtCore.Qt.TextFormat.PlainText
+    return [label.text() for label in widget.findChildren(QtWidgets.QLabel)
+            if tag in label.text() and label.textFormat() != plain]
+
+
+def test_text_of_a_run_is_shown_as_it_is_written_never_read_as_formatting(tmp_path, monkeypatch):
+    """HTML tags in every name, log line and setting of a run, opened by itself and as its folder's saved run (D227):
+    each is shown as written, in the labels, the details, the legend and the message boxes."""
+    tag, data, path = "<img src='x'>", tmp_path / "data", tmp_path / "tagged.npz"
+    records = write_grid_folder(data)
+    run = grid_run(data, [records[k] for k in CORNER])
+    pair = run.stitch.pairs.pop(0)
+    run.stitch.rejected.append(RejectedPair(pair.i, pair.j, pair.box, 9, 1, True))  # one overlap not matched
+    everywhere = Area(tag, (-1e6, 1e6), (-1e6, 1e6))
+    images = [str(data / f"{tag}{Path(p).name}") for p in run.image_paths]
+    tagged = replace(run, tile_ids=[f"{tag}{name}" for name in run.tile_ids], image_paths=images, version=tag, analysis=0,
+                     areas=[everywhere], pins=[Pin(Path(images[0]).name, (0.0, 0.0), rest_of_stripe=True)],
+                     slipped=[(0, 1)], log=run.log + [f"!! {tag}"], folder=str(tmp_path / tag),
+                     settings=replace(run.settings, stitch_method=tag))
+    write_run(run_arrays(tagged), path)
+    said = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: said.append(args[2]))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *args: said.append(args[2]))
+    window = make_window(tmp_path)
+    window.open_run_file(str(path))
+    wait(window)
+    window.registration_view.areas.set_selected([0])
+    view, shown = window.stitching_view, "&lt;img src='x'&gt;"
+    for tile in range(4):
+        view.select(("tile", tile))
+        assert view.details.toPlainText().startswith(f"{tag}{run.tile_ids[tile]}")
+    view.select(("tile", 1))  # measured after the first image in its stripe
+    assert f"by the pin of {tag}" in view.details.toPlainText()
+    view.select(("overlap", pair.i, pair.j))
+    assert view.details.toPlainText().startswith(f"Overlap {tag}")
+    assert view.selection_legend and all(name.startswith(shown) for _, name in view.selection_legend)
+    assert shown in view.status.text() and shown in window.registration_view.summary.text()
+    assert tag in window.status.idle.text() and shown_as_formatting(window, tag) == []
+
+    contours = replace(window.result, settings=replace(run.settings, pattern="contours"))
+    assert shown in StitchingView(contours, False).status_text()  # its findings are log lines
+
+    window.actions["restart"].trigger()  # the message names the folder
+    wait(window)
+    write_run(run_arrays(tagged), data / CACHE_NAME)
+    window.open_folder(str(data))  # made by another version: the question names it
+    wait(window)
+    assert len(said) == 2 and all(shown in text and tag not in text for text in said)
+    assert shown_as_formatting(window, tag) == []
     window.close()
 
 

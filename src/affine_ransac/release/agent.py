@@ -18,6 +18,7 @@ stopped after the stitching (AnalysisFailed; nothing is saved, as in MaskReg).
 """
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -86,7 +87,7 @@ def review(r: ReleaseResult, saved: str = "") -> dict:
     found = {"folder": r.folder, "kind": r.kind, "saved": saved, "maskreg_version": r.version, "analysis": r.analysis,
              "tiles": len(r.tile_ids), "stripes": int(r.stripe.max()) + 1,
              "parameters_changed_from_default": changed,
-             "stitching": {"verdict": [re.sub(r"<[^>]+>", "", line) for line in stitching_verdict(r)],
+             "stitching": {"verdict": [html.unescape(re.sub(r"<[^>]+>", "", line)) for line in stitching_verdict(r)],
                            "measured": stitching_review(r, r.stitch), "design": stitching_review(r, r.design_stitch),
                            "overlaps_that_do_not_line_up": slipped},
              "contacts_measured": len(r.design_nm),

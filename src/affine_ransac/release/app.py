@@ -57,6 +57,7 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
 """
 
 import configparser
+import html
 import json
 import multiprocessing
 import os
@@ -460,7 +461,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         analyse the folder again."""
         self.show_new_result(result)
         if result.analysis < ANALYSIS and QtWidgets.QMessageBox.question(
-                self, TITLE, f"This analysis was made by {made_by(result.version)}. MaskReg {__version__} analyses "
+                self, TITLE, f"This analysis was made by {message_text(made_by(result.version))}. MaskReg {__version__} analyses "
                 f"differently, so its numbers may differ.\n\nAnalyse the folder again now? The saved analysis is "
                 f"kept as a backup.") == QtWidgets.QMessageBox.StandardButton.Yes:
             self.restart()
@@ -1013,9 +1014,9 @@ class MaskRegWindow(QtWidgets.QMainWindow):
         self.update_actions()
         last = text.strip().splitlines()[-1]  # "SomeError: message"; the log has the whole traceback
         if stitched_only:
-            QtWidgets.QMessageBox.information(self, TITLE, str(error))
+            QtWidgets.QMessageBox.information(self, TITLE, message_text(str(error)))
         else:
-            QtWidgets.QMessageBox.critical(self, TITLE, last.partition(": ")[2] or last)
+            QtWidgets.QMessageBox.critical(self, TITLE, message_text(last.partition(": ")[2] or last))
         self.offer_update()
 
     def cancel_job(self):
@@ -1085,6 +1086,12 @@ class MaskRegWindow(QtWidgets.QMainWindow):
 
 
 NOT_SAVED = "not saved (the folder's saved run, if any, stays as it was)"  # said once per test run (D194)
+
+
+def message_text(text: str) -> str:
+    """Text that names a file, folder or version, for a message box: Qt would read an HTML tag in it as formatting, and
+    load what it names (D227). Text without "<" is always shown as it is."""
+    return html.escape(text, quote=False) if "<" in text else text
 
 
 def part_text(images: int, total: int) -> str:
