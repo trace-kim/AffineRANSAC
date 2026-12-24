@@ -2317,12 +2317,15 @@ shows one saved run wherever its file lies: one the agent command wrote (below),
 named in the file; without that folder the run still shows, only what reads the images or clips fails. The title and the
 status bar name the file (*data - run file first.npz*). The folder's saved run is never touched by it
 (`ReleaseResult.run_file`, not saved): `save_cache` writes such a run to its own file only (the areas drawn on it), the
-folder is not added to *Open recent*, and every restart, the choosers' and the calibration-only one included, is a test
-run (D194) of the images in the file with the current parameters, not saved, so the file keeps the run it held.
-*Analysis → Analyse the whole folder* runs every image and saves as the folder's run. A contour CSV run has no image
-list: its restart is the folder's, saved as usual. A lower `analysis` is only flagged in the status bar, no question
-asked. A file that is damaged, holds something else (a store file, the research app's results; the log names its
-arrays), lacks a part or has an older `FORMAT` is refused in words, and the run shown before stays.
+folder is not added to *Open recent*, and what is made again from it is never saved (`ReleaseResult.unsaved`, which
+`save_cache` refuses), so the file keeps the run it held: a restart is a test run (D194) of the images in the file with
+the current parameters (a contour CSV run has no image list: every CSV again), and a calibration redone alone, which
+needs no data folder, is named *run again from a run file, not saved*. *Analysis → Analyse the whole folder* runs
+everything and saves as the folder's run. Opening reads nothing but the file: the folder named in it is read only by
+*Load SEM images*, *Load design*, *Load contours* and the restarts. A lower `analysis` is only flagged in the status
+bar, no question asked. A file that is damaged, holds something else (a store file, the research app's results; the log
+names its arrays), lacks a part, has an older `FORMAT` or holds an HTML tag in its names or settings (`cache.MARKUP`:
+the window would show it as formatted text) is refused in words, and the run shown before stays.
 
 **MaskReg for an AI agent (D154).** `release/agent.py`, a command line without a window, for an agent with a shell
 on the data machine (opencode, DS Cowork):

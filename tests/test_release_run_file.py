@@ -5,7 +5,9 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # must be set before Qt starts
 
+import json
 import shutil
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
@@ -14,7 +16,8 @@ from pyqtgraph.Qt import QtWidgets
 from affine_ransac.analysis import RANSAC_AFFINE
 from affine_ransac.release import agent, app as release_app
 from affine_ransac.release.areas import Area
-from affine_ransac.release.cache import BACKUPS, CACHE_NAME, load_cache, load_run_file, run_arrays, write_run
+from affine_ransac.release.cache import (BACKUPS, CACHE_NAME, load_cache, load_run_file, run_arrays, save_cache,
+                                         write_run)
 from affine_ransac.release.store import STORE_NAME
 from test_analysis import write_contour_folder
 from test_release import make_window, wait
@@ -85,8 +88,12 @@ def test_a_run_file_opens_by_itself_and_the_folders_saved_run_stays_as_it_was(tm
     window.choose("calibration", RANSAC_AFFINE)  # the calibration alone
     wait(window)
     assert "Redone: the calibration (calibration moving window → RANSAC affine)" in log_of(window)
-    assert window.result.part_of == 9 and window.result.run_file == "" and window.result.areas == [drawn]
-    assert window.windowTitle().endswith("data - Test run: 4 of 9 images")
+    assert window.result.unsaved and window.result.run_file == "" and window.result.areas == [drawn]
+    assert window.windowTitle().endswith("data - run again from a run file")
+    assert window.status.idle.text().startswith("data: run again from a run file, not saved  |  4 tiles")
+    monkeypatch.setattr(release_app, "AreasDialog", chosen_areas([]))
+    window.edit_areas()  # areas drawn on it are not saved either
+    assert not window.busy and window.result.areas == [] and path.read_bytes() == kept
 
     window.open_run_file(str(path))
     wait(window)
@@ -109,17 +116,34 @@ def test_a_run_file_opens_by_itself_and_the_folders_saved_run_stays_as_it_was(tm
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning")  # the measuring tool's summary table, left out
-def test_what_the_agent_command_writes_opens(tmp_path, capsys):
-    """On a contour CSV folder, which has no image list to choose from: its restart is the whole folder's."""
+def test_what_the_agent_command_writes_opens_and_is_never_saved_as_the_folders_run(tmp_path, capsys):
+    """On a contour CSV folder, which has no image list: the calibration redone and the restart (of every CSV) are not
+    saved either, until the whole folder is analysed."""
     data, path = tmp_path / "data", tmp_path / "first.npz"
     data.mkdir()
     write_contour_folder(data)
     assert agent.main(["run", str(data), "--out", str(path)]) == 0
     window = make_window(tmp_path)
+    window.open_folder(str(data))
+    wait(window)
+    saved, kept = (data / CACHE_NAME).read_bytes(), path.read_bytes()
     window.open_run_file(str(path))
     wait(window)
     assert len(window.result.tile_ids) == 6 and window.windowTitle().endswith("data - run file first.npz")
-    assert window.selection is None and run_files(data, tmp_path) == [] and window.recent_folders() == []
+
+    window.choose("calibration", RANSAC_AFFINE)  # the calibration alone
+    wait(window)
+    assert "Redone: the calibration" in log_of(window) and window.result.unsaved
+    window.choose("max_match_nm", 60.0)  # from the stitching
+    wait(window)
+    assert window.result.settings.max_match_nm == 60.0 and window.result.unsaved and len(window.result.tile_ids) == 6
+    assert (data / CACHE_NAME).read_bytes() == saved and path.read_bytes() == kept and not (data / BACKUPS).exists()
+    with pytest.raises(ValueError, match="never saved"):
+        save_cache(window.result, tmp_path / "user cache")
+
+    window.actions["whole_folder"].trigger()
+    wait(window)
+    assert not window.result.unsaved and (data / CACHE_NAME).read_bytes() != saved and (data / BACKUPS).exists()
     window.close()
 
 
@@ -131,6 +155,8 @@ def test_a_file_that_is_no_run_file_is_refused_in_words_and_the_run_shown_stays(
     (tmp_path / "damaged.npz").write_bytes(path.read_bytes()[:2000])
     np.savez(tmp_path / "other.npz", dx=np.zeros(3), dy=np.zeros(3))
     np.savez(tmp_path / "lacks.npz", **{name: a for name, a in arrays.items() if name != "centers"})
+    tagged = replace(result, tile_ids=["<img src='//host/share/x.png'>"] + result.tile_ids[1:])
+    write_run(run_arrays(tagged), tmp_path / "tagged.npz")
     grid_run(data, records[:4], store=release_app.store_for(data, None, print))
     shutil.copy(next((data / STORE_NAME).glob("*.npz")), tmp_path / "image.npz")
     said = []
@@ -140,12 +166,13 @@ def test_a_file_that_is_no_run_file_is_refused_in_words_and_the_run_shown_stays(
     wait(window)
     shown = window.result
 
-    for name in ("damaged", "other", "lacks", "image"):
+    for name in ("damaged", "other", "lacks", "tagged", "image"):
         window.open_run_file(str(tmp_path / f"{name}.npz"))
         wait(window)
     assert said == ["damaged.npz cannot be read: it is damaged or not an .npz file.",
                     "other.npz is not a MaskReg run file. The log lists what it holds.",
                     "lacks.npz is not a complete MaskReg run file. Missing: centers is not a file in the archive",
+                    "tagged.npz holds formatting code in its names, so it is not opened.",
                     "image.npz is not a MaskReg run file. The log lists what it holds."]
     assert "!! other.npz is not a MaskReg run file. It holds 2 arrays: dx, dy" in log_of(window)
     assert window.result is shown and window.folder == str(data)
@@ -169,4 +196,10 @@ def test_a_run_file_opens_without_its_data_folder_and_a_restart_says_what_is_mis
     wait(window)
     assert said == [f"The data folder {data} is not there."] and not data.exists()
     assert window.result.run_file == str(path)
+
+    window.preferences.setValue("settings", json.dumps(asdict(window.result.settings)))
+    window.choose("calibration", RANSAC_AFFINE)  # the calibration alone needs nothing but the file
+    wait(window)
+    assert window.result.settings.calibration == RANSAC_AFFINE and window.result.unsaved and len(said) == 1
+    assert not data.exists()
     window.close()
