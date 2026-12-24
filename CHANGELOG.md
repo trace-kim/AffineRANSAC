@@ -26,7 +26,7 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   ticked (off at start, as in the Registration tab), its **mean per column** below it; the tick boxes still show any
   of the maps side by side (D188, D189).
 - Registration tab, **Areas**: draw named rectangles over the run's images (*Areas...*), then tick areas beside
-  *Stripes* to show only their contacts on the maps, the means and the summary; the errors are the run's own. The
+  *Stripes* to show only their contacts on the maps, the means and the summary (their affine: D228, below). The
   areas are saved with the run and can be saved to a file for the next dataset of the same layout (D190). Runs saved
   before open with none.
 - **Analysis 11.** The **stripes come from the measurement order** (the file numbers), whichever way they run: rows
@@ -213,6 +213,10 @@ Every change goes under **Unreleased** in the commit that makes it. Say when sav
   with the command line, or a backup from `MaskReg_backups`. The title names the file. The folder's own saved run stays
   as it is: areas you draw are saved into the opened file, and a restart analyses the file's images again as a test run,
   not saved (D227).
+- Registration tab, **Areas**: a ticked area now has the affine chosen in *Calibration* (moving window or RANSAC) fitted
+  on its own contacts alone; before, ticking an area only hid the other contacts and kept the run's errors. Several
+  areas ticked are each fitted on their own. The run itself and its saved file do not change; *Map data* gives the
+  points of the ticked areas after their own affine (D228).
 
 - **Frequency analysis** of every mean per row and per column of the Registration tab: the button over its top-right
   corner (or *Frequency analysis...* in its right-click menu) opens the profile and its amplitude spectrum in a

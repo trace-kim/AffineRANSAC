@@ -211,6 +211,7 @@ def test_text_of_a_run_is_shown_as_it_is_written_never_read_as_formatting(tmp_pa
     window.open_run_file(str(path))
     wait(window)
     window.registration_view.areas.set_selected([0])
+    wait(window)  # calibrated on its own (D228)
     view, shown = window.stitching_view, "&lt;img src='x'&gt;"
     for tile in range(4):
         view.select(("tile", tile))

@@ -2003,10 +2003,10 @@ runs; *Map data* (D172) still holds every point); D190: **Areas**, after *Stripe
 (`StripeSelector(noun="Areas", keep_one=False)`) of the areas the user drew (`release/areas.Area`: a name and an x and
 y range in mask nm), **none ticked at start** (*Areas: off*: every contact, the tab as before; *Areas: none drawn*,
 greyed out, without areas): ticked, of the ticked stripes only the contacts whose design position lies in a ticked
-area (`areas.in_areas`; one in two areas belongs to both, as one in two stripes), so the maps, profiles, colour
-scales, summary (*… of all n stripes in area(s) …*) and frequency analysis show them, the errors still the run's
-(nothing fitted again); a choice that leaves nothing is not taken: the areas are unticked and the summary says *areas
-off*. **Areas...** beside it opens the **Areas window** (`release/areas_dialog.AreasDialog`): the run's image
+area (`areas.in_areas`; one in two areas belongs to both, as one in two stripes), **after the calibration fitted on
+each area's contacts alone** (D228, below), so the maps, profiles, colour scales, summary (*… of all n stripes in
+area(s) …*) and frequency analysis show them; a choice that leaves nothing is not taken: the areas are unticked and
+the summary says *areas off*. **Areas...** beside it opens the **Areas window** (`release/areas_dialog.AreasDialog`): the run's image
 outlines (nominal), over which *Draw area* and a drag draw a rectangle (`DrawBox`: while drawing is on a left drag
 draws instead of panning; one area per click of *Draw area*; named *Area n*); every area a `RectROI` moved by a drag
 and resized by any corner; the list gives per area its name (edited there; empty keeps the old one), its contacts
@@ -2068,10 +2068,31 @@ of n*) at most every `RANSAC_REPORT_S` = 0.2 s, where Cancel stops it. Horizonta
 window whatever the setting (`horizontal_settings`; logged), and a change of the setting alone is no change there.
 All samples degenerate (no model): `AnalysisFailed`, as when no contact gets a correction.
 
+**Release: an area calibrated on its own (D228).** An area ticked in the Registration tab gets the run's kind of
+calibration fitted on its contacts alone (`release/analysis.calibrated_area`): the run cut down to the contacts whose
+design position lies in the area and the observations they merge (`only_contacts`), then `calibrated` as for any run.
+So with the moving window the windows run from the area's first contact to its last along the direction of travel (an
+area shorter than a window: one affine for it all), per stripe or per group of stripes as the run's; with the RANSAC
+affine the area has its own inliers and terms (τ and the seed the run's); horizontal L/S its y-only windows. Nothing is
+stitched again, and the run's own calibration, the *Stitching* tab and the run file stay as they are. An area holding
+every contact gives the run's calibration to the last bit. Several areas ticked: each fitted on its own, a contact in
+two of them the mean of both errors (`mean_errors`, as one seen by two groups of stripes, D192). The stripes ticked only
+filter what is shown. The summary says *fitted on this area's contacts alone* and gives each area's RANSAC terms. The
+app calibrates an area ticked for the first time in the background (`MaskRegWindow.fit_areas`, one job, with progress
+and Cancel), the maps staying as they are until it is done; the results are kept until the tab is made again
+(`RegistrationView.area_fits`, by rectangle, so a renamed area keeps its own and a changed one is fitted again), never
+saved: an area ticked in a run opened again is fitted again. An area ticked while a job runs follows when it has ended;
+one whose job was cancelled, or on which no affine can be fitted (fewer than 3 contacts, or all on one line: said in
+the summary and with `!!` in the log), is unticked. The other *Calibration* chosen: the run is calibrated again, then
+the ticked areas, still ticked. The SEM images behind the maps (D198) follow: a tile with contacts of a ticked area is
+placed by that area's affine (`area_tile_affines`; of two areas, the one holding most of its contacts), the others by
+the run's. *Areas* is greyed out for a run saved before D193, which lacks the observations.
+
 **Release: Map data (D172).** The Registration tab's *Map data* menu copies CSV or TSV to the clipboard and
 exports either format to a file. The header is `x, y, dx, dy` (with the chosen delimiter). Each row gives a measured
-point's stitched design position in mask µm (y up) and its moving-window `SEM − design` residual in nm. It uses
-the full run at point resolution, including all stripes and points outside the viewport in either *Values* mode.
+point's stitched design position in mask µm (y up) and its `SEM − design` residual after the run's calibration in nm. It
+uses the full run at point resolution, including all stripes and points outside the viewport in either *Values* mode;
+with areas ticked (D228), every point of those areas after their own calibration, as the maps show them.
 Horizontal L/S rows have a blank `dx` field because only the vertical error is measured.
 
 **Release: frequency analysis of a profile (D173).** A small button over the top-right corner of every mean per row

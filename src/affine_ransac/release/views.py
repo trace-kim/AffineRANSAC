@@ -34,9 +34,10 @@ range (max − min) over all rows, of its largest ramp and between two lines dra
 when ticked (RangeLines, D127). Every mean per row and per column opens its frequency analysis in a window of its own
 (SpectrumButton, D173). Mean per row over at least (D219): the points of the means per row averaged over fewer
 contacts are left out of them; the maps and the means per column keep every contact.
-Stripes (StripeSelector): the maps and profiles show the contacts of the stripes ticked; Areas (D190, the same
-drop-down, none ticked at start): of those, only the contacts in the areas ticked, which the user draws in the Areas
-window (areas_dialog.py, opened by the app). Copy profiles / Export
+Stripes (StripeSelector): the maps and profiles show the contacts of the stripes ticked; Areas (the same drop-down,
+none ticked at start; D190, D228): of those, only the contacts in the areas ticked, their errors after the run's kind
+of affine fitted on each area's contacts alone (release.analysis.calibrated_areas, by the app in the background). The
+user draws the areas in the Areas window (areas_dialog.py, opened by the app). Copy profiles / Export
 profiles CSV give both profiles as a table; Copy / Save image the whole figure, the graphs of dx and dy together
 (D116) or one graph (also in each graph's right-click menu and its Copy button, D120).
 SEM images behind the maps (SEMBackdrop, D198; also in the Contact size and L/S CD tabs): off at start, enabled once
@@ -79,8 +80,8 @@ from affine_ransac.pipeline import (PAIRING_GATE, PairResult, RejectedPair, Stit
 from affine_ransac.registration import band_means, error_summary, grid_means, largest_ramp, noise_sigma, row_means
 from affine_ransac.release import horizontal_ls, style
 from affine_ransac.fitting.moving_window import corrected, error_vectors
-from affine_ransac.release.analysis import (ReleaseResult, pin_sources_in, pins_not_for, ransac_text, stitching_points,
-                                           tile_affines)
+from affine_ransac.release.analysis import (ReleaseResult, area_tile_affines, calibrated_areas, mean_errors,
+                                           pin_sources_in, pins_not_for, ransac_text, stitching_points, tile_affines)
 from affine_ransac.release.areas import Area, in_areas
 from affine_ransac.release.pins import offset_text
 from affine_ransac.release.spectrum_window import MIN_POINTS, SpectrumWindow
@@ -1503,27 +1504,51 @@ class StripeSelector(QtWidgets.QPushButton):
             self.setText(f"{self.noun}: off" if total else f"{self.noun}: none drawn")
 
 
-def backdrop_items(r: ReleaseResult, images: list[tuple[np.ndarray, tuple]], origin_nm: np.ndarray
-                   ) -> list[pg.ImageItem]:
-    """The SEM images (read_display_images) as items of a map whose data is in µm relative to origin_nm (D198): each
-    tile's image where the Stitching tab's placement Stitched + affine puts it (D142), its stitching shift and then its
-    tile's affine (tile_affines), as the registration errors correct the measured contacts, so that each contact's
-    image lies under its dot at its design position, off by its error at most (and, near a step between two windows,
-    by the step: D142). A tile not stitched has no position: no image."""
+def tile_placements(r: ReleaseResult, origin_nm: np.ndarray, fits: list = ()) -> list[np.ndarray | None]:
+    """Per tile the (3, 3) transform from its nominal place (nm relative to origin_nm) to where the Stitching tab's
+    placement Stitched + affine puts it (D142), µm relative to origin_nm: its stitching shift and then its tile's affine
+    (tile_affines; fits: areas calibrated on their own, whose tiles take their area's, area_tile_affines), as the
+    registration errors correct the measured contacts. None: a tile not stitched, which has no position."""
     sem_shift = placement_corrections(r.stitch.corrections, r.design_stitch.corrections)["mean"][0]
-    affines = tile_affines(r)
     to_um = np.diag([1e-3, 1e-3, 1.0])
-    items = []
-    for k, (image, full_shape) in enumerate(images):
-        if not np.isfinite(sem_shift[k]).all():
-            continue
-        item = tile_image_item(image, r.centers[k] - origin_nm, r.sizes[k][0], full_shape,
-                               r.sizes[k][1] if r.horizontal_ls else None)  # at its nominal place, nm
+    placements = []
+    for shift_nm, affine in zip(sem_shift, area_tile_affines(r, fits)):
         shift = np.eye(3)
-        shift[:2, 2] = sem_shift[k]
-        item.setTransform(qtransform(to_um @ recentre(affines[k], origin_nm) @ shift @ matrix_of(item.transform())))
-        items.append(item)
-    return items
+        shift[:2, 2] = shift_nm
+        placements.append(to_um @ recentre(affine, origin_nm) @ shift if np.isfinite(shift_nm).all() else None)
+    return placements
+
+
+def placed_image_item(r: ReleaseResult, tile: int, image: np.ndarray, full_shape, origin_nm: np.ndarray,
+                      placement: np.ndarray) -> pg.ImageItem:
+    """A tile's SEM image (read_display_images) as an item of a map whose data is in µm relative to origin_nm, at its
+    placement (tile_placements). item.nominal: its pixels to its nominal place, to place it again (place_images)."""
+    item = tile_image_item(image, r.centers[tile] - origin_nm, r.sizes[tile][0], full_shape,
+                           r.sizes[tile][1] if r.horizontal_ls else None)  # at its nominal place, nm
+    item.nominal = matrix_of(item.transform())
+    item.setTransform(qtransform(placement @ item.nominal))
+    return item
+
+
+def backdrop_items(r: ReleaseResult, images: list[tuple[np.ndarray, tuple]], origin_nm: np.ndarray, fits: list = ()
+                   ) -> list[pg.ImageItem]:
+    """The SEM images (read_display_images) as items of a map whose data is in µm relative to origin_nm (D198), each at
+    its placement (tile_placements), so that each contact's image lies under its dot at its design position, off by its
+    error at most (and, near a step between two windows, by the step: D142). A tile not stitched: no image."""
+    return [placed_image_item(r, k, *images[k], origin_nm, placement)
+            for k, placement in enumerate(tile_placements(r, origin_nm, fits)) if placement is not None]
+
+
+def place_images(items: list[pg.ImageItem], r: ReleaseResult, origin_nm: np.ndarray, fits: list):
+    """The items of backdrop_items moved to where other areas' fits place them (not made again: slow, D74)."""
+    placed = [placement for placement in tile_placements(r, origin_nm, fits) if placement is not None]
+    for item, placement in zip(items, placed, strict=True):
+        item.setTransform(qtransform(placement @ item.nominal))
+
+
+def area_key(area: Area) -> tuple:
+    """What an area's own calibration (D228) depends on: its rectangle, not its name."""
+    return area.x_nm, area.y_nm
 
 
 class SEMBackdrop(QtWidgets.QWidget):
@@ -1538,6 +1563,7 @@ class SEMBackdrop(QtWidgets.QWidget):
         """on_load(): called by Load SEM images (None, or a result without images: the button disabled)."""
         super().__init__()
         self.result, self.images, self.busy = result, None, False
+        self.fits = []  # the areas calibrated on their own that the maps show (place); none: the run's calibration
         self.items = {}  # map (PlotItem) -> its image items
         self.box = QtWidgets.QCheckBox("SEM images")
         self.box.setToolTip("The SEM images behind the maps, where the run's affine puts their contacts (the Stitching "
@@ -1582,12 +1608,21 @@ class SEMBackdrop(QtWidgets.QWidget):
         """The opacity of the colour maps: as chosen while the images are shown, else opaque."""
         return self.opacity.value() / 100 if self.shown() else 1.0
 
+    def place(self, fits: list, origin_nm: np.ndarray):
+        """The images of the tiles of these areas (calibrated on their own, D228) placed by their area's affine, those
+        of every map made so far and those to come; none: every tile by the run's, as at start."""
+        if len(fits) == len(self.fits) and all(new is old for new, old in zip(fits, self.fits)):
+            return
+        self.fits = fits
+        for items in self.items.values():
+            place_images(items, self.result, origin_nm, fits)
+
     def show_in(self, plots: list[pg.PlotItem], origin_nm: np.ndarray):
         """The images behind each of these maps (data in µm relative to origin_nm) while shown, made the first time;
         else hidden."""
         for plot in plots:
             if self.shown() and plot not in self.items:
-                self.items[plot] = backdrop_items(self.result, self.images, origin_nm)
+                self.items[plot] = backdrop_items(self.result, self.images, origin_nm, self.fits)
                 for item in self.items[plot]:
                     plot.addItem(item, ignoreBounds=True)
                     item.setZValue(-200)  # below the colours; after addItem, which lifts it to its view box's -100
@@ -1601,11 +1636,13 @@ class SEMBackdrop(QtWidgets.QWidget):
 
 class RegistrationView(QtWidgets.QWidget):
     def __init__(self, result: ReleaseResult, use_opengl: bool = True, edit_areas=None, on_calibration=None,
-                 stacked: bool = False, on_load_images=None):
+                 stacked: bool = False, on_load_images=None, on_fit_areas=None):
         """edit_areas(): opens the Areas window (the app's; None: no Areas... button). on_calibration(calibration):
         called when the other calibration is chosen in Calibration (D195; the app redoes it; None: no such chooser).
         stacked: the maps one above the other (View > Maps one above the other, D197; set_stacked). on_load_images():
-        called by Load SEM images (D198; the app reads them, then calls set_images; None: that button disabled)."""
+        called by Load SEM images (D198; the app reads them, then calls set_images; None: that button disabled).
+        on_fit_areas(areas): called when areas not calibrated on their own yet are ticked (D228; the app calibrates them
+        in the background, then calls set_area_fits; None: calibrated here, at once)."""
         super().__init__()
         r = result
         self.result, self.stacked = r, stacked
@@ -1614,8 +1651,12 @@ class RegistrationView(QtWidgets.QWidget):
         self.pitch_nm = float(np.median(distance[:, 1]))
         self.dot_um = 0.4 * self.pitch_nm / 1000  # a disk of ~0.4 x the pitch when zoomed in
         self.in_stripe = contact_stripes(r.design_nm, r.centers, r.sizes, r.stripe)
-        self.corrected = corrected(r.moving)  # D192: a contact with no window of 3 has no error
         self.in_area = in_areas(r.design_nm, r.areas)
+        # The areas calibrated on their own so far (D228): area_key -> its result (analysis.calibrated_area). Not saved:
+        # made again when the area is ticked in the run opened again
+        self.area_fits, self.on_fit_areas, self.busy = {}, on_fit_areas, False
+        self.asked_areas = []  # those the app is calibrating now
+        self.area_note = ""    # why a ticked area could not be calibrated, said once in the summary
 
         # One figure: the arrow map (arrows coloured by their length dr, profiles of dr, its own colour bar), then
         # the dx and dy colour maps (profiles of their own component, one shared colour bar). Same area in all.
@@ -1684,10 +1725,10 @@ class RegistrationView(QtWidgets.QWidget):
         across = 1 - stripe_axes(r)  # each stripe named by its range across it (D192)
         self.stripes = StripeSelector([f"Stripe {k + 1}  ({'xy'[a]} {low[k, a] / 1000:.1f} to {high[k, a] / 1000:.1f} µm)"
                                        for k, a in enumerate(across)], self.select_stripes)
-        # The areas the user drew (D190): none ticked at start (every contact); ticked, only their contacts
-        self.areas = StripeSelector([area.name for area in r.areas], self.select_stripes, "Areas", keep_one=False,
-                                    tip="The areas whose contacts the maps and profiles show (a contact in two areas "
-                                        "belongs to both). None ticked: every contact")
+        # The areas the user drew (D190): none ticked at start (every contact, the run's errors); ticked, only their
+        # contacts, after an affine fitted on each area alone (D228)
+        self.areas = StripeSelector([area.name for area in r.areas], self.tick_areas, "Areas", keep_one=False)
+        self.enable_areas()
         self.area_button = QtWidgets.QPushButton("Areas...")
         self.area_button.setToolTip("Draw, name, save or load the areas")
         if edit_areas is None:
@@ -1718,7 +1759,8 @@ class RegistrationView(QtWidgets.QWidget):
         self.calibration.setToolTip(
             "Horizontal L/S is calibrated by the moving window along y" if r.horizontal_ls else
             "The affine removed before the errors are shown: a moving window along the stripes, or one RANSAC affine "
-            "for the whole run. Choosing the other redoes only the calibration")
+            "for the whole run. The areas ticked in Areas each get their own. Choosing the other redoes only the "
+            "calibration")
         self.update_state(busy=False)
         if on_calibration is None:
             self.calibration_label.hide()
@@ -1770,8 +1812,8 @@ class RegistrationView(QtWidgets.QWidget):
         export_profiles = QtWidgets.QPushButton("Export profiles CSV...")
         export_profiles.clicked.connect(self.export_profiles)
         map_data = QtWidgets.QPushButton("Map data")
-        map_data.setToolTip("All measured points across the run. x and y are mask coordinates in µm, "
-                            "dx and dy are registration errors in nm.")
+        map_data.setToolTip("All measured points across the run; with areas ticked, those of the areas, after their own "
+                            "affine. x and y are mask coordinates in µm, dx and dy are registration errors in nm.")
         map_menu = QtWidgets.QMenu(map_data)
         map_menu.addAction("Copy TSV", lambda: self.copy_map_data("\t"))
         map_menu.addAction("Copy CSV", lambda: self.copy_map_data(","))
@@ -1824,28 +1866,36 @@ class RegistrationView(QtWidgets.QWidget):
 
     def select_stripes(self):
         """Show the contacts of the ticked stripes (and of the ticked areas, if any, D190; horizontal L/S: and the
-        lines, spaces or both chosen in Show, D186): their maps, profiles, colour scales and summary, the view on them. The errors stay those of the run's
-        calibration (the moving-window affine, every contact or per stripe, or the RANSAC affine), not fitted again."""
+        lines, spaces or both chosen in Show, D186): their maps, profiles, colour scales and summary, the view on them.
+        The errors are those of the run's calibration (the moving-window affine, every contact or per stripe, or the
+        RANSAC affine), not fitted again for the stripes; with areas ticked, those of the same kind of calibration
+        fitted on each area's contacts alone (D228), an area still to be calibrated (tick_areas) left out until it is."""
         r, s = self.result, self.result.settings
         selected = self.stripes.selected()
         shown = self.in_stripe[:, selected].any(axis=1)
-        note = ""
-        if not (shown & self.corrected).any():  # as the last ticked stripe, a choice that leaves nothing is not taken
-            note = "No contact of the ticked stripes is corrected: every stripe shown. "
+        note, self.area_note = self.area_note, ""
+        if not (shown & corrected(r.moving)).any():  # as the last ticked stripe, a choice that leaves nothing is not taken
+            note += "No contact of the ticked stripes is corrected: every stripe shown. "
             selected = list(range(self.in_stripe.shape[1]))
             self.stripes.set_selected(selected, notify=False)
             shown = self.in_stripe.any(axis=1)
-        uncorrected = int((shown & ~self.corrected).sum())
-        shown &= self.corrected  # D192: a contact without a window of 3 contacts has no error to show
-        areas = self.areas.selected()
+        areas = [k for k in self.areas.selected() if area_key(r.areas[k]) in self.area_fits]
+        fits = [self.area_fits[area_key(r.areas[k])] for k in areas]
+        errors = mean_errors(fits) if areas else r.moving  # of every contact; NaN outside the areas
         if areas:  # D190: only the contacts of the ticked areas
             inside = shown & self.in_area[:, areas].any(axis=1)
-            if inside.any():
+            if (inside & corrected(errors)).any():
                 shown = inside
             else:  # as the last ticked stripe, a choice that would leave nothing is not taken
-                note = "Nothing of the ticked stripes lies in the ticked areas: areas off. "
-                areas = []
+                note += "Nothing of the ticked stripes lies in the ticked areas: areas off. "
+                areas, fits, errors = [], [], r.moving
                 self.areas.set_selected([], notify=False)
+        self.errors = errors
+        self.data_rows = self.in_area[:, areas].any(axis=1) if areas else np.ones(len(r.design_nm), bool)  # Map data's
+        self.backdrop.place(fits, self.origin)
+        has_error = corrected(errors)
+        uncorrected = int((shown & ~has_error).sum())
+        shown &= has_error  # D192: a contact without a window of 3 contacts has no error to show
         self.band = None if r.line_space_cd is None else SHOW_BANDS[self.show_band.currentIndex()][2]
         if self.band is not None:  # a centre known as neither line nor space is shown only with both
             one = shown & (r.line_space_cd.band == self.band)
@@ -1862,12 +1912,12 @@ class RegistrationView(QtWidgets.QWidget):
         self.min_contacts.setSpecialValueText(f"1 {self.features[:-1]}")
         # Pattern contours (D217): a contact measured one way only has dx or dy alone (along an axis) or neither
         # (oblique), NaN where not measured; its arrow is its value along its way, and it has no dr
-        self.design_nm, self.error_nm = r.design_nm[shown], r.moving.residuals[shown]
-        self.arrow_nm = error_vectors(r.moving, r.across)[shown]
+        self.design_nm, self.error_nm = r.design_nm[shown], errors.residuals[shown]
+        self.arrow_nm = error_vectors(errors, r.across)[shown]
         if r.horizontal_ls:
             self.error_nm[:, 0] = 0  # draw vertical arrows; the run keeps the unmeasured x residual as NaN
             self.arrow_nm = self.error_nm
-        one_way = np.isfinite(r.moving.across_nm[shown]) if len(r.moving.across_nm) else np.zeros(len(self.error_nm), bool)
+        one_way = np.isfinite(errors.across_nm[shown]) if len(errors.across_nm) else np.zeros(len(self.error_nm), bool)
         self.position_um = (self.design_nm - self.origin) / 1000
         length = np.linalg.norm(self.error_nm, axis=1)
         self.values_nm = np.column_stack([self.error_nm, length])  # dx, dy, dr of every contact (NaN: not measured)
@@ -1878,18 +1928,19 @@ class RegistrationView(QtWidgets.QWidget):
         self.color_bar.setLevels((-limit, limit))
         self.dr_bar.setLevels((0.0, finite_percentile(np.linalg.norm(self.arrow_nm, axis=1), 99) or 1.0))
 
-        along = windows_along(r.moving)
+        along = windows_along(errors)
         window = f"moving-window affine: window {s.moving_window_um:g} µm, step {s.moving_step_um:g} µm" + \
             (f", along {along}" if along != "y" else "")
         fitted = "fitted per stripe, every image by its own stripe's windows" if s.moving_window_per_stripe else \
-            "fitted per group of stripes side by side, every image by its own group's windows" if len(r.moving.group) \
+            "fitted per group of stripes side by side, every image by its own group's windows" if len(errors.group) \
             else "fitted on every contact"
         measured = "measured (SEM, in-image distortion removed)" if r.intrafield is not None else "measured (SEM)"
         total = self.in_stripe.shape[1]
         stripes = f"all {total} stripes" if len(selected) == total else \
             f"stripe(s) {', '.join(str(k + 1) for k in selected)} of {total}"
+        names = [escaped(r.areas[k].name) for k in areas]
         if areas:
-            stripes += f" in area{'s' if len(areas) > 1 else ''} {', '.join(escaped(r.areas[k].name) for k in areas)}"
+            stripes += f" in area{'s' if len(areas) > 1 else ''} {', '.join(names)}"
         self.stripes_text = stripes
         if r.horizontal_ls:
             fitted = "per stripe" if s.moving_window_per_stripe else "across stripes"
@@ -1911,6 +1962,15 @@ class RegistrationView(QtWidgets.QWidget):
         if s.calibration == RANSAC_AFFINE:  # one affine for the run (D195): its inliers and terms are the run's
             calibration = "RANSAC affine, one for the whole run"
             about = f" RANSAC affine: {ransac_text(r.moving, r.design_nm, r.across)}."
+        if areas:  # D228: fitted on their contacts, not on the run's
+            whose = "this area's contacts alone" if len(areas) == 1 else "the contacts of each of these areas alone"
+            per = " per stripe" if s.moving_window_per_stripe else \
+                " per group of stripes side by side" if len(errors.group) else ""
+            calibration = f"{window}, <b>fitted{per} on {whose}</b>"
+            if s.calibration == RANSAC_AFFINE:
+                calibration = f"RANSAC affine, <b>fitted on {whose}</b>"
+                about = "".join(f" RANSAC affine of {name}: {ransac_text(m, r.design_nm, r.across)}."
+                                for name, m in zip(names, fits))
         self.summary.setText(f"{note}<b>{len(self.error_nm)} {self.features}</b> of {stripes}, {len(self.contact_rows[0])} rows, "
                              f"{len(self.contact_columns[0])} columns. Error = {measured} − design after the "
                              f"{calibration}: {summary}.{about}")
@@ -1920,13 +1980,19 @@ class RegistrationView(QtWidgets.QWidget):
     def update_state(self, busy: bool):
         """The Calibration chooser (D195): disabled while a job runs and for horizontal L/S (y only, by the moving
         window); between jobs it shows the run's calibration, so that a choice whose run was cancelled or failed goes
-        back to it. And Load SEM images (D198)."""
+        back to it. And Load SEM images (D198). Between jobs too, the areas whose calibration was cancelled or failed are
+        unticked, and those ticked while a job ran are calibrated (D228)."""
+        self.busy = busy
         self.calibration.setEnabled(not busy and not self.result.horizontal_ls)
         if not busy:
             self.calibration.blockSignals(True)
             self.calibration.setCurrentIndex(CALIBRATIONS.index(self.result.settings.calibration))
             self.calibration.blockSignals(False)
         self.backdrop.update_state(busy)
+        if not busy and (self.asked_areas or self.areas_to_fit()):
+            self.untick(self.asked_areas)
+            self.asked_areas = []
+            self.tick_areas()
 
     def set_images(self, images: list[tuple[np.ndarray, tuple]], show: bool):
         """The SEM images, loaded by the app (D198): the box enabled, and ticked if this tab asked for them."""
@@ -1939,13 +2005,59 @@ class RegistrationView(QtWidgets.QWidget):
         self.draw_maps()
 
     def set_areas(self, areas: list[Area]):
-        """New areas (the Areas window's OK; D190): in the chooser, those ticked before by name still ticked."""
+        """New areas (the Areas window's OK; D190): in the chooser, those ticked before by name still ticked, calibrated
+        again where their rectangle changed."""
         ticked = {self.result.areas[k].name for k in self.areas.selected()}
         self.result.areas = areas
         self.in_area = in_areas(self.result.design_nm, areas)
         self.areas.set_labels([area.name for area in areas],
                               [k for k, area in enumerate(areas) if area.name in ticked])
+        self.enable_areas()
+        self.select_stripes()  # at once without the areas gone; those still to be calibrated once they are
+        if self.areas_to_fit():
+            self.tick_areas()
+
+    def enable_areas(self):
+        """Areas greyed out without areas, and for a run saved before D193, which lacks what calibrating a part of it
+        takes."""
+        known = self.result.observations is not None
+        self.areas.setEnabled(bool(self.result.areas) and known)
+        self.areas.setToolTip(
+            "Fit the affine chosen in Calibration on the contacts of each ticked area alone and show only them (a "
+            "contact in two areas: the mean of both). None ticked: every contact, the run's affine" if known else
+            "This run was saved before MaskReg kept what an area's own affine takes. Restart the analysis")
+
+    def areas_to_fit(self) -> list[Area]:
+        """The ticked areas not calibrated on their own yet."""
+        return [self.result.areas[k] for k in self.areas.selected()
+                if area_key(self.result.areas[k]) not in self.area_fits]
+
+    def tick_areas(self):
+        """The ticks of Areas changed (D228): an area ticked for the first time is calibrated on its own (by the app in
+        the background; one ticked while a job runs, once that has ended, update_state), then the ticked ones shown."""
+        missing = self.areas_to_fit()
+        if not missing:
+            self.select_stripes()
+        elif self.on_fit_areas is None:
+            self.set_area_fits(missing, calibrated_areas(self.result, missing))
+        elif not self.busy:
+            self.asked_areas = missing
+            self.on_fit_areas(missing)
+
+    def set_area_fits(self, areas: list[Area], fits: list):
+        """These areas calibrated on their own (analysis.calibrated_areas): shown as far as they are still ticked. One
+        that could not be is unticked, and the summary says why."""
+        self.asked_areas = []
+        failed = [(area, why) for area, why in zip(areas, fits) if isinstance(why, str)]
+        self.area_fits.update({area_key(area): fit for area, fit in zip(areas, fits) if not isinstance(fit, str)})
+        self.untick([area for area, _ in failed])
+        self.area_note = "".join(f"Area {escaped(area.name)} not calibrated: {escaped(why)}. " for area, why in failed)
         self.select_stripes()
+
+    def untick(self, areas: list[Area]):
+        keys = {area_key(area) for area in areas}
+        self.areas.set_selected([k for k in self.areas.selected() if area_key(self.result.areas[k]) not in keys],
+                                notify=False)
 
     def grid_mode(self) -> bool:
         return self.values.currentIndex() == 1
@@ -2210,11 +2322,12 @@ class RegistrationView(QtWidgets.QWidget):
                 f.write(self.profiles_text(","))
 
     def write_map_data(self, out: TextIO, delimiter: str):
-        """Write the full-resolution run in mask µm and residual nm, independent of the view controls."""
+        """Write the full-resolution run in mask µm and residual nm, independent of the view controls; with areas shown,
+        every contact of theirs after their own affine (D228), so that the file holds the errors the maps show."""
         writer = csv.writer(out, delimiter=delimiter, lineterminator="\n")
         writer.writerow(("x", "y", "dx", "dy"))
-        positions_um = self.result.design_nm / 1000
-        errors_nm = self.result.moving.residuals
+        positions_um = self.result.design_nm[self.data_rows] / 1000
+        errors_nm = self.errors.residuals[self.data_rows]
         unmeasured_x = self.result.horizontal_ls
         writer.writerows((x, y, None if unmeasured_x or np.isnan(dx) else dx, None if np.isnan(dy) else dy)
                          for (x, y), (dx, dy) in zip(positions_um, errors_nm, strict=True))  # blank: not corrected

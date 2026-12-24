@@ -1,7 +1,7 @@
-"""Areas (docs/SPEC.md D190): named rectangles in mask coordinates, drawn by the user over a run's layout, to show
-the Registration tab's maps, profiles and summary of part of the run (its sections). Only a filter of what is
-shown: the run's errors are not computed again. A contact belongs to every area whose rectangle holds its design
-position, so one in two rectangles (a corner of a frame) belongs to both.
+"""Areas (docs/SPEC.md D190, D228): named rectangles in mask coordinates, drawn by the user over a run's layout. An area
+ticked in the Registration tab has the run's kind of affine fitted on its contacts alone, and the tab shows their maps,
+profiles and summary (release.analysis.calibrated_areas); the run itself stays as it is. A contact belongs to every
+area whose rectangle holds its design position, so one in two rectangles (a corner of a frame) belongs to both.
 
 Saved with the run (its info, cache.run_arrays) and to an areas file (JSON, nm) for the next dataset of the same
 layout: the areas are in mask coordinates, so they fit every dataset measured on the same design."""

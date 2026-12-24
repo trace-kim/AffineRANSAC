@@ -15,7 +15,8 @@ progress(fraction, stage) reports how far the run is, 0..1, for the status bar.
 The store (release/store.py, D193): an image stored with the key of what its extraction would be sent is read from
 it instead of extracted again. The calibration (calibrated) is split from the rest, so that when only its parameters
 change (calibration_only) the run shown is calibrated again on its own contacts (recalibrated), nothing read or
-stitched again.
+stitched again. An area of the run (areas.Area, D228) is calibrated the same way on its contacts alone
+(calibrated_area), for the Registration tab.
 
 For the Stitching tab's placement Stitched + affine (D142): each tile's moving-window affine (tile_affines).
 
@@ -71,9 +72,9 @@ from affine_ransac.contour_design import FRAME_PX, DesignPlacement, clip_tone, d
 from affine_ransac.contour_units import (MIN_OUTLINE_PAIRS, PIECE, TOGETHER, WHOLE, JoinedOutlines, UnitFits, Units,
                                          design_units, joined_outlines, measured_units, unit_observations)
 from affine_ransac.contour_memory import bounded_results, clip_workers, contour_workers
-from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, corrected, moving_window_affine,
-                                                 moving_window_per_group, moving_window_per_stripe, one_way,
-                                                 one_way_residuals)
+from affine_ransac.fitting.moving_window import (AXIS_TOLERANCE, MovingWindowResult, corrected, mean_per_contact,
+                                                 moving_window_affine, moving_window_per_group,
+                                                 moving_window_per_stripe, one_way, one_way_residuals)
 from affine_ransac.fitting.ransac import ransac_affine_steps, ransac_result
 from affine_ransac.geometry.affine import TERMS, report_terms, told_terms
 from affine_ransac.geometry.frames import pixel_to_tile_nm, tile_nm_to_pixel
@@ -202,7 +203,8 @@ class ReleaseResult:
     intrafield: IntrafieldMap | None = None
     # horizontal L/S: the CD of every centre, line or space (D182); saved. None: other patterns, or a run before D182
     line_space_cd: horizontal_ls.LineSpaceCD | None = None
-    # the areas the user drew (D190): what the Registration tab can show apart; saved, kept by a restarted analysis
+    # the areas the user drew (D190): what the Registration tab can calibrate and show on its own (calibrated_area,
+    # D228); saved, kept by a restarted analysis
     areas: list[Area] = field(default_factory=list)
     # (n_stripes, 2) unit vector along each stripe, its larger component positive (D192); empty: every stripe along y
     # (runs saved before)
@@ -550,6 +552,87 @@ def recalibrated(shown: ReleaseResult, settings: Settings, log: Callable[[str], 
     new.moving = calibrated(new, record, progress=progress)
     progress(1.0, "Done")
     return new
+
+
+def only_contacts(r: ReleaseResult, rows: np.ndarray) -> ReleaseResult:
+    """The run with only these contacts (rows of r.design_nm) and the observations they merge: what `calibrated` takes
+    to calibrate them on their own (D228). Its tiles, stripes and stitchings stay the run's."""
+    o = r.observations
+    kept = np.unique(np.concatenate([r.members[k] for k in rows]))
+    at = np.full(len(o.tile), -1)
+    at[kept] = np.arange(len(kept))
+    observations = Observations(o.tile[kept], o.sem_nm[kept], o.design_nm[kept],
+                                o.across[kept] if len(o.across) else o.across)
+    return replace(r, sem_nm=r.sem_nm[rows], design_nm=r.design_nm[rows], observations=observations,
+                   members=[at[r.members[k]] for k in rows], across=r.across[rows] if len(r.across) else r.across,
+                   moving=None)
+
+
+def calibrated_area(r: ReleaseResult, area: Area, log=lambda text: None,
+                    progress: Callable[[float, str], None] = lambda fraction, stage: None) -> MovingWindowResult:
+    """The run's calibration (settings.calibration: the moving window or the RANSAC affine) fitted on the contacts of
+    one area alone (by design position, D228), as if only they had been measured: the windows run from the area's
+    first contact to its last, the RANSAC affine is the area's own. One row per contact of the run, those outside the
+    area without an error (NaN). Nothing is stitched again and r is not changed. ValueError, in words, if no affine
+    can be fitted on them."""
+    rows = np.flatnonzero(area.contains(r.design_nm))
+    if len(rows) < 3:
+        raise ValueError(f"it holds {len(rows)} {'L/S centres' if r.horizontal_ls else 'contacts'}, an affine needs 3")
+    try:
+        found = calibrated(only_contacts(r, rows), log, progress=progress)
+    except AnalysisFailed:  # its message is about a whole run
+        raise ValueError("no affine can be fitted on its contacts (too few in every window, or all on one "
+                         "line)") from None
+
+    def of_the_run(values: np.ndarray, missing) -> np.ndarray:  # per contact of the area -> per contact of the run
+        every = np.full((len(r.design_nm), *values.shape[1:]), missing, dtype=values.dtype)
+        every[rows] = values
+        return every
+    across_nm = found.across_nm
+    if len(r.across):  # pattern contours (D217): given in every area, one without a contact measured one way too
+        across_nm = of_the_run(across_nm if len(across_nm) else np.full(len(rows), np.nan), np.nan)
+    return replace(found, residuals=of_the_run(found.residuals, np.nan), window=of_the_run(found.window, -1),
+                   inliers=of_the_run(found.inliers, False) if len(found.inliers) else found.inliers,
+                   across_nm=across_nm)
+
+
+def calibrated_areas(r: ReleaseResult, areas: list[Area], log=lambda text: None,
+                     progress: Callable[[float, str], None] = lambda fraction, stage: None
+                     ) -> list[MovingWindowResult | str]:
+    """Each area calibrated on its own (calibrated_area), or in words why it could not be; logged."""
+    found = []
+    for k, area in enumerate(areas):
+        report = lambda fraction, stage, k=k, area=area: progress((k + fraction) / len(areas), f"{area.name}: {stage}")
+        report(0.0, "calibrating its contacts")  # Cancel is seen here too, between two areas
+        log(f"Area {area.name}: {int(area.contains(r.design_nm).sum())} contacts, calibrated on their own")
+        try:
+            found.append(calibrated_area(r, area, log, report))
+        except ValueError as error:
+            log(f"!! Area {area.name} not calibrated: {error}")
+            found.append(str(error))
+    return found
+
+
+def mean_errors(fits: list[MovingWindowResult]) -> MovingWindowResult:
+    """The errors of areas each calibrated on its own, together: a contact in two of them gets the mean of its errors
+    in both, as one seen by two groups of stripes (D192). One area: its own result. Several: the windows of each in
+    turn, a contact's window that of its first area, an inlier one of any of them."""
+    if len(fits) == 1:
+        return fits[0]
+    n = len(fits[0].residuals)
+    contact = np.tile(np.arange(n), len(fits))
+
+    def mean(parts: list[np.ndarray]) -> np.ndarray:
+        return mean_per_contact(np.concatenate(parts), contact, n)
+    window, first = np.full(n, -1), np.cumsum([0] + [len(m.centres_nm) for m in fits])
+    for m, start in reversed(list(zip(fits, first))):
+        window = np.where(m.window >= 0, m.window + start, window)
+    joined = {name: np.concatenate([getattr(m, name) for m in fits])
+              for name in ("centres_nm", "models", "references", "counts", "stripe", "direction", "group", "skipped")}
+    return MovingWindowResult(
+        np.column_stack([mean([m.residuals[:, c] for m in fits]) for c in (0, 1)]), window, **joined,
+        inliers=np.any([m.inliers for m in fits], axis=0) if len(fits[0].inliers) else fits[0].inliers,
+        across_nm=mean([m.across_nm for m in fits]) if len(fits[0].across_nm) else fits[0].across_nm)
 
 
 def _edge_tile(image_path, fov_nm, options: dict, log: StepLog | None = None,
@@ -1617,13 +1700,15 @@ def ransac_text(m: MovingWindowResult, design_nm: np.ndarray, across: np.ndarray
     """A RANSAC affine (ransac_calibration) in words: its inliers among the contacts and its terms as SPEC §8.2 reports
     them (geometry.affine.report_terms: translation in nm, magnification in ppm, rotation and orthogonality in degrees;
     each but the translations with how far it alone moves the furthest contact). across: the one way each contact is
-    measured (pattern contours, D218): a term its inliers' values cannot tell is "not measured", never a number."""
-    n, fitted = int(corrected(m).sum()), int(m.inliers.sum())
+    measured (pattern contours, D218): a term its inliers' values cannot tell is "not measured", never a number. Of an
+    area calibrated on its own (calibrated_area, D228), its own contacts only."""
+    own = corrected(m)
+    n, fitted = int(own.sum()), int(m.inliers.sum())
     told = dict.fromkeys(TERMS, True)
     if across is not None and len(across) and np.isfinite(across[:, 0]).any():
         told = told_terms(design_nm[m.inliers] - m.references[0], across[m.inliers])
     terms = []
-    for (label, value, edge), key in zip(report_terms(m.models[0], design_nm - m.references[0]), TERMS):
+    for (label, value, edge), key in zip(report_terms(m.models[0], design_nm[own] - m.references[0]), TERMS):
         name, unit = label[:-1].split(" (")  # "Mx (ppm)" -> "Mx", "ppm"
         if not told[key]:
             terms.append(f"{name} not measured")
@@ -1798,6 +1883,22 @@ def tile_affines(r: ReleaseResult) -> np.ndarray:
             centre[k, 0] * m.direction[windows, 0] + centre[k, 1] * m.direction[windows, 1]
         affines.append(window_affine(m, windows[np.argmin(np.abs(m.centres_nm[windows] - along))]))
     return np.array(affines)
+
+
+def area_tile_affines(r: ReleaseResult, fits: list[MovingWindowResult]) -> np.ndarray:
+    """tile_affines while areas calibrated on their own (calibrated_area, D228) are shown: a tile with contacts of an
+    area by that area's affine (of several areas, the one holding most of its contacts), any other tile by the run's."""
+    affines = tile_affines(r)
+    if not fits:
+        return affines
+    of_contact = np.repeat(np.arange(len(r.members)), [len(m) for m in r.members])
+    tile = r.observations.tile[np.concatenate(r.members)]  # the tile of each contact's observations
+    count = np.array([np.bincount(tile[corrected(m)[of_contact]], minlength=len(affines)) for m in fits])
+    for k, m in enumerate(fits):
+        mine = (count.argmax(axis=0) == k) & (count[k] > 0)
+        if mine.any():
+            affines[mine] = tile_affines(replace(r, moving=m))[mine]
+    return affines
 
 
 def read_design_images(result: ReleaseResult, progress: Callable[[float, str], None] = lambda fraction, stage: None

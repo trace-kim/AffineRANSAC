@@ -31,6 +31,8 @@ Start it with:  python -m affine_ransac.release.app [folder]   (or maskreg [fold
 - The tabs' choosers (D195): Method on the Stitching tab (the stitching method; a failed run's too) and Calibration on
   the Registration tab (moving window or RANSAC affine). A choice is kept as the current parameter and restarts the
   analysis at once, as a parameter change whose restart was accepted: from the stitching, or the calibration alone.
+- Areas on the Registration tab (D190, D228): an area ticked there has the calibration chosen fitted on its contacts
+  alone, in the background (Cancel leaves it unticked); shown, not saved.
 - SEM images (D198): Load SEM images on the Stitching, Registration and Contact size (L/S CD) tabs reads them once
   for every tab; they show in the tab that asked, behind the maps in the last two, and the other tabs' box is enabled.
 - Alignment by hand (D196; image folders of contacts): Stitching tab, one image selected, Align by hand... opens a
@@ -82,7 +84,7 @@ from affine_ransac.release import ftp as remote
 from affine_ransac.release import style
 from affine_ransac.release.align_dialog import AlignDialog
 from affine_ransac.release.analysis import (ANALYSIS, DEFAULTS, PARAMETERS, AnalysisFailed, analyse_folder,
-                                           calibration_only, measure_contact_sizes, read_contours,
+                                           calibrated_areas, calibration_only, measure_contact_sizes, read_contours,
                                            read_design_images, read_display_images, recalibrated)
 from affine_ransac.release.areas_dialog import AreasDialog
 from affine_ransac.release.cache import FORMAT, load_cache, load_run_file, made_by, save_cache
@@ -599,10 +601,13 @@ class MaskRegWindow(QtWidgets.QMainWindow):
 
     def show_recalibrated(self, result):
         """Show a run whose calibration alone was redone: the SEM images, design and contours loaded stay, being those
-        of the same tiles and stitching."""
+        of the same tiles and stitching; so do the areas ticked, calibrated on their own the new way (D228)."""
+        ticked = self.registration_view.areas.selected()
         self.show_result(result)
         if not result.unsaved:  # Open recent opens the folder's saved run, which a test run is not (D194)
             self.remember_folder(result.folder)
+        if ticked:
+            self.registration_view.areas.set_selected(ticked)
 
     def _release_tiles(self):
         """Let go of the tiles the shown result keeps before another run loads its own: both at once could exhaust
@@ -748,11 +753,12 @@ class MaskRegWindow(QtWidgets.QMainWindow):
 
     def edit_areas(self):
         """The Areas window (areas_dialog.py, D190). OK: the Registration tab shows the new areas, and they are saved
-        with the run in the background (a reopened folder has them); a test run's are not saved (D194)."""
+        with the run in the background (a reopened folder has them); a test run's are not saved (D194). A ticked area
+        whose rectangle changed is calibrated again, after the saving (one job at a time)."""
         dialog = AreasDialog(self.result, self)
         if dialog.exec():
-            areas, result, cache_dir = dialog.areas(), self.result, self.cache_dir
-            self.registration_view.set_areas(areas)  # result.areas too
+            areas, cache_dir = dialog.areas(), self.cache_dir
+            result = replace(self.result, areas=areas)  # the run to save, before the tab takes the areas
             said = f"{len(areas)} area(s) (Registration tab, Areas)"
 
             def work(log, progress):
@@ -765,7 +771,21 @@ class MaskRegWindow(QtWidgets.QMainWindow):
                 self.status.set_idle(said)
             else:
                 self.run("Saving the areas", work, lambda _: self.status.set_idle(said))
+            self.registration_view.set_areas(areas)  # the run's areas too
         dialog.deleteLater()
+
+    def fit_areas(self, areas: list):
+        """Areas ticked in the Registration tab: the run's kind of calibration fitted on the contacts of each alone
+        (release.analysis.calibrated_areas, D228), in the background; then shown there. Nothing is saved: the run's own
+        calibration stays, and the areas are calibrated again when ticked in the run opened again."""
+        result, view, names = self.result, self.registration_view, ", ".join(area.name for area in areas)
+        self.log(f"=== Calibrating on their own the contacts of {names}")
+
+        def show(fits):
+            if view is self.registration_view:  # not drawn again meanwhile (GPU switched): the new tab has none ticked
+                view.set_area_fits(areas, fits)
+            self.status.set_idle(self.status.idle.text())  # the run's line, as before; the tab's summary has the result
+        self.run("Calibrating the areas", lambda log, progress: calibrated_areas(result, areas, log, progress), show)
 
     def show_sizes(self, sizes):
         self.result.contact_sizes = sizes
@@ -957,7 +977,7 @@ class MaskRegWindow(QtWidgets.QMainWindow):
             self.registration_view = RegistrationView(result, use_opengl, self.edit_areas,
                                                       lambda calibration: self.choose("calibration", calibration),
                                                       self.stack_action.isChecked(),
-                                                      lambda: self.read_images(self.registration_view))
+                                                      lambda: self.read_images(self.registration_view), self.fit_areas)
             if self.images is not None:
                 self.registration_view.set_images(self.images, show=False)
             tabs.addTab(self.registration_view, "Registration")
